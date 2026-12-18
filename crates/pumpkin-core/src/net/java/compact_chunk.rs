@@ -205,10 +205,10 @@ impl RangeEncoder {
     }
 }
 
-fn unpack_longs_i64(longs: &[i64], count: usize, bits: u8) -> Vec<u16> {
+fn unpack_longs_i64_into(longs: &[i64], count: usize, bits: u8, out: &mut Vec<u16>) {
     let per_long = 64 / usize::from(bits);
     let mask = (1u64 << bits) - 1;
-    let mut out = vec![0u16; count];
+    out.resize(count, 0);
     let mut idx = 0usize;
     for &raw in longs {
         let mut val = raw as u64;
@@ -221,7 +221,9 @@ fn unpack_longs_i64(longs: &[i64], count: usize, bits: u8) -> Vec<u16> {
             idx += 1;
         }
     }
-    out
+    if idx < count {
+        out[idx..count].fill(0);
+    }
 }
 
 fn deduplicate_palette(
@@ -488,42 +490,90 @@ fn encode_light_residual(res: &[u8; 4096], sky: bool, rc: &mut RangeEncoder) {
     }
 }
 
-enum SectionBlocks {
-    Uniform(u16),
-    Dense(Vec<u16>),
+enum SectionLightProps {
+    Uniform(u8),
+    Dense(Box<[u8]>),
 }
 
 #[inline]
-fn state_opacity(state_id: u16) -> u8 {
+fn state_light_props(state_id: u16) -> u8 {
     if state_id == 0 {
         0
     } else {
-        BlockStateId::new(state_id).map_or(0, |s| s.to_state().opacity)
+        BlockStateId::new(state_id).map_or(0, |s| {
+            let st = s.to_state();
+            (st.opacity.min(15) << 4) | st.luminance.min(15)
+        })
     }
 }
 
-#[inline]
-fn state_emission(state_id: u16) -> u8 {
-    if state_id == 0 {
-        0
-    } else {
-        BlockStateId::new(state_id).map_or(0, |s| s.to_state().luminance)
+fn section_light_props_from_palette(
+    palette: &[u16],
+    vals: &[u16],
+    pp: &mut Vec<u8>,
+) -> SectionLightProps {
+    pp.clear();
+    let (mut first, mut all_same) = (None, true);
+    for &id in palette {
+        let p = state_light_props(id);
+        pp.push(p);
+        match first {
+            None => first = Some(p),
+            Some(f) if f != p => all_same = false,
+            _ => {}
+        }
+    }
+    if all_same {
+        return SectionLightProps::Uniform(first.unwrap_or(0));
+    }
+    SectionLightProps::Dense(
+        vals.iter()
+            .map(|&s| pp.get(usize::from(s)).copied().unwrap_or(0))
+            .collect(),
+    )
+}
+
+struct LightScratch {
+    op: Vec<u8>,
+    sky: Vec<u8>,
+    blk: Vec<u8>,
+    buckets: [Vec<u32>; 16],
+    queue: Vec<u32>,
+}
+
+impl LightScratch {
+    fn new() -> Self {
+        Self {
+            op: Vec::new(),
+            sky: Vec::new(),
+            blk: Vec::new(),
+            buckets: std::array::from_fn(|_| Vec::new()),
+            queue: Vec::new(),
+        }
     }
 }
 
-/// Exact bucketed 6-neighbor intra-chunk light propagation (`next = lvl - max(1, op[n])`).
-/// Produces the unique deterministic fixed point identically on server and companion client.
-fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
-    let total = height << 8;
-    let mut buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
-    for idx in 0..total {
+fn propagate_light_bfs(
+    light: &mut [u8],
+    op: &[u8],
+    height: usize,
+    y_min: usize,
+    y_max: usize,
+    buckets: &mut [Vec<u32>; 16],
+    queue: &mut Vec<u32>,
+) {
+    if height == 0 || y_min > y_max {
+        return;
+    }
+    for b in &mut buckets[2..] {
+        b.clear();
+    }
+    for idx in (y_min << 8)..((y_max + 1).min(height) << 8) {
         let lvl = light[idx];
         if lvl < 2 {
             continue;
         }
-        let x = idx & 15;
-        let z = (idx >> 4) & 15;
-        let y = idx >> 8;
+        let (x, z, y) = (idx & 15, (idx >> 4) & 15, idx >> 8);
         let has_lower = (x > 0 && light[idx - 1] + 1 < lvl)
             || (x < 15 && light[idx + 1] + 1 < lvl)
             || (z > 0 && light[idx - 16] + 1 < lvl)
@@ -535,15 +585,14 @@ fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
         }
     }
     for lvl in (2usize..=15).rev() {
-        let q = std::mem::take(&mut buckets[lvl]);
-        for idx_u32 in q {
+        queue.clear();
+        std::mem::swap(&mut buckets[lvl], queue);
+        for &idx_u32 in queue.iter() {
             let idx = idx_u32 as usize;
             if usize::from(light[idx]) != lvl {
                 continue;
             }
-            let x = idx & 15;
-            let z = (idx >> 4) & 15;
-            let y = idx >> 8;
+            let (x, z, y) = (idx & 15, (idx >> 4) & 15, idx >> 8);
             let mut relax = |n: usize| {
                 let cost = usize::from(op[n]).max(1);
                 if lvl > cost {
@@ -578,69 +627,131 @@ fn propagate_light_bfs(light: &mut [u8], op: &[u8], height: usize) {
     }
 }
 
-/// Computes deterministic intra-chunk 6-neighbor BFS sky-light and block-light predictions.
-/// Identical on server and companion client (`getLightDampening()` + `getLightEmission()`).
-fn compute_chunk_light_predictions(sections: &[SectionBlocks]) -> (Vec<u8>, Vec<u8>) {
-    let n = sections.len();
-    let total = n << 12;
-    let height = n << 4;
-    let mut op = vec![0u8; total];
-    let mut blk = vec![0u8; total];
-    let mut any_emissive = false;
+#[expect(clippy::too_many_lines)]
+fn compute_chunk_light_predictions(
+    sections: &[SectionLightProps],
+    need_sky: bool,
+    need_blk: bool,
+    scratch: &mut LightScratch,
+) {
+    let (n, total, height) = (sections.len(), sections.len() << 12, sections.len() << 4);
+    scratch.op.resize(total, 0);
+    if need_blk {
+        scratch.blk.resize(total, 0);
+    }
+    let (mut em_min, mut em_max) = (height, 0usize);
     for (s, sec) in sections.iter().enumerate() {
         let base = s << 12;
         match sec {
-            SectionBlocks::Uniform(id) => {
-                if *id != 0 {
-                    let o = state_opacity(*id);
-                    if o != 0 {
-                        op[base..base + 4096].fill(o);
-                    }
-                    let e = state_emission(*id);
+            SectionLightProps::Uniform(p) => {
+                scratch.op[base..base + 4096].fill(*p >> 4);
+                if need_blk {
+                    let e = *p & 0xF;
+                    scratch.blk[base..base + 4096].fill(e);
                     if e != 0 {
-                        blk[base..base + 4096].fill(e);
-                        any_emissive = true;
+                        em_min = em_min.min(s << 4);
+                        em_max = em_max.max((s << 4) | 15);
                     }
                 }
             }
-            SectionBlocks::Dense(ids) => {
-                for (i, &id) in ids.iter().enumerate() {
-                    if id != 0 {
-                        let o = state_opacity(id);
-                        if o != 0 {
-                            op[base + i] = o;
-                        }
-                        let e = state_emission(id);
+            SectionLightProps::Dense(props) => {
+                let op_sec = &mut scratch.op[base..base + 4096];
+                if need_blk {
+                    let blk_sec = &mut scratch.blk[base..base + 4096];
+                    let mut any_e = false;
+                    for ((o, b), &p) in op_sec.iter_mut().zip(blk_sec.iter_mut()).zip(props.iter())
+                    {
+                        *o = p >> 4;
+                        let e = p & 0xF;
+                        *b = e;
                         if e != 0 {
-                            blk[base + i] = e;
-                            any_emissive = true;
+                            any_e = true;
                         }
+                    }
+                    if any_e {
+                        em_min = em_min.min(s << 4);
+                        em_max = em_max.max((s << 4) | 15);
+                    }
+                } else {
+                    for (o, &p) in op_sec.iter_mut().zip(props.iter()) {
+                        *o = p >> 4;
                     }
                 }
             }
         }
     }
-
-    let mut sky = vec![0u8; total];
-    let mut col_lit = [15u8; 256];
-    for s in (0..n).rev() {
-        let base_s = s << 12;
-        for y in (0..16).rev() {
-            let row = base_s | (y << 8);
-            for xz in 0..256 {
-                let o = op[row | xz];
-                if o > 0 {
-                    col_lit[xz] = col_lit[xz].saturating_sub(o);
+    if need_sky {
+        scratch.sky.resize(total, 0);
+        let mut col_lit = [15u8; 256];
+        let (mut all_15, mut top_non_15, mut bot_nz, mut any_nz) = (true, None, height, true);
+        for s in (0..n).rev() {
+            let base_s = s << 12;
+            if !any_nz {
+                scratch.sky[base_s..base_s + 4096].fill(0);
+                continue;
+            }
+            if all_15 && matches!(sections[s], SectionLightProps::Uniform(p) if (p >> 4) == 0) {
+                scratch.sky[base_s..base_s + 4096].fill(15);
+                bot_nz = s << 4;
+                continue;
+            }
+            for y in (0..16).rev() {
+                let (abs_y, row) = ((s << 4) | y, base_s | (y << 8));
+                let (mut r15, mut rnz) = (true, false);
+                for xz in 0..256 {
+                    let o = scratch.op[row | xz];
+                    if o > 0 {
+                        col_lit[xz] = col_lit[xz].saturating_sub(o);
+                    }
+                    let v = col_lit[xz];
+                    scratch.sky[row | xz] = v;
+                    if v < 15 {
+                        r15 = false;
+                    }
+                    if v > 0 {
+                        rnz = true;
+                    }
                 }
-                sky[row | xz] = col_lit[xz];
+                if !r15 && top_non_15.is_none() {
+                    all_15 = false;
+                    top_non_15 = Some(abs_y);
+                }
+                if rnz {
+                    bot_nz = abs_y;
+                } else {
+                    any_nz = false;
+                    if row > base_s {
+                        scratch.sky[base_s..row].fill(0);
+                    }
+                    break;
+                }
             }
         }
+        if let Some(top_y) = top_non_15
+            && bot_nz < height
+        {
+            propagate_light_bfs(
+                &mut scratch.sky,
+                &scratch.op,
+                height,
+                bot_nz,
+                (top_y + 1).min(height - 1),
+                &mut scratch.buckets,
+                &mut scratch.queue,
+            );
+        }
     }
-    propagate_light_bfs(&mut sky, &op, height);
-    if any_emissive {
-        propagate_light_bfs(&mut blk, &op, height);
+    if need_blk && em_min <= em_max && em_min < height {
+        propagate_light_bfs(
+            &mut scratch.blk,
+            &scratch.op,
+            height,
+            em_min,
+            em_max,
+            &mut scratch.buckets,
+            &mut scratch.queue,
+        );
     }
-    (sky, blk)
 }
 
 /// Encodes a batch of chunks into one `moddedmc:compact_chunk` v3 custom-payload body.
@@ -663,7 +774,9 @@ pub fn encode_compact_chunk_batch_payload(
     };
 
     let mut chunk_headers = Vec::with_capacity(chunks.len() * 512);
-    let mut all_decoded: Vec<Vec<SectionBlocks>> = Vec::with_capacity(chunks.len());
+    let mut all_decoded: Vec<Vec<SectionLightProps>> = Vec::with_capacity(chunks.len());
+    let mut vals_scratch: Vec<u16> = vec![0u16; 4096];
+    let mut props_palette: Vec<u8> = Vec::with_capacity(256);
     let mut dedup_seen: FxHashMap<u16, u16> = FxHashMap::default();
     let mut dedup_remap: Vec<u16> = Vec::new();
     let mut mtf_scratch: Vec<u16> = Vec::new();
@@ -673,7 +786,7 @@ pub fn encode_compact_chunk_batch_payload(
         chunk_headers.write_i32_be(chunk.x)?;
         chunk_headers.write_i32_be(chunk.z)?;
 
-        let decoded_sections: Vec<SectionBlocks> = {
+        let decoded_sections: Vec<SectionLightProps> = {
             let block_sections =
                 chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
@@ -709,21 +822,22 @@ pub fn encode_compact_chunk_batch_payload(
                         let d = intern(registry_id);
                         chunk_headers.write_u8(0)?;
                         chunk_headers.write_var_int(&VarInt(d))?;
-                        sec_blocks.push(SectionBlocks::Uniform(registry_id));
+                        sec_blocks.push(SectionLightProps::Uniform(state_light_props(registry_id)));
                     }
                     NetworkPalette::Indirect(palette)
                         if palette.len() > 1
                             && palette.len() <= 256
                             && block_net.bits_per_entry >= 4 =>
                     {
-                        let mut vals = unpack_longs_i64(
+                        unpack_longs_i64_into(
                             &block_net.packed_data,
                             4096,
                             block_net.bits_per_entry,
+                            &mut vals_scratch,
                         );
                         let unique = deduplicate_palette(
                             &palette,
-                            &mut vals,
+                            &mut vals_scratch,
                             &mut dedup_seen,
                             &mut dedup_remap,
                         );
@@ -731,7 +845,8 @@ pub fn encode_compact_chunk_batch_payload(
                             let d = intern(unique[0]);
                             chunk_headers.write_u8(0)?;
                             chunk_headers.write_var_int(&VarInt(d))?;
-                            sec_blocks.push(SectionBlocks::Uniform(unique[0]));
+                            sec_blocks
+                                .push(SectionLightProps::Uniform(state_light_props(unique[0])));
                         } else {
                             let bits = ((unique.len() - 1).ilog2() as u8 + 1).max(4);
                             chunk_headers.write_u8(1)?;
@@ -742,16 +857,17 @@ pub fn encode_compact_chunk_batch_payload(
                                 chunk_headers.write_var_int(&VarInt(d))?;
                             }
                             encode_block_section(
-                                &vals,
+                                &vals_scratch,
                                 unique.len(),
                                 &mut rc,
                                 &mut literal_escapes,
                                 &mut mtf_scratch,
                             );
-                            for slot in &mut vals {
-                                *slot = unique[usize::from(*slot)];
-                            }
-                            sec_blocks.push(SectionBlocks::Dense(vals));
+                            sec_blocks.push(section_light_props_from_palette(
+                                &unique,
+                                &vals_scratch,
+                                &mut props_palette,
+                            ));
                         }
                     }
                     NetworkPalette::Indirect(palette) => {
@@ -765,15 +881,17 @@ pub fn encode_compact_chunk_batch_payload(
                         for packed in &block_net.packed_data {
                             chunk_headers.write_i64_be(*packed)?;
                         }
-                        let mut vals = unpack_longs_i64(
+                        unpack_longs_i64_into(
                             &block_net.packed_data,
                             4096,
                             block_net.bits_per_entry,
+                            &mut vals_scratch,
                         );
-                        for slot in &mut vals {
-                            *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
-                        }
-                        sec_blocks.push(SectionBlocks::Dense(vals));
+                        sec_blocks.push(section_light_props_from_palette(
+                            &palette,
+                            &vals_scratch,
+                            &mut props_palette,
+                        ));
                     }
                     NetworkPalette::Direct => {
                         chunk_headers.write_u8(2)?;
@@ -783,12 +901,18 @@ pub fn encode_compact_chunk_batch_payload(
                         for packed in &block_net.packed_data {
                             chunk_headers.write_i64_be(*packed)?;
                         }
-                        let vals = unpack_longs_i64(
+                        unpack_longs_i64_into(
                             &block_net.packed_data,
                             4096,
                             block_net.bits_per_entry,
+                            &mut vals_scratch,
                         );
-                        sec_blocks.push(SectionBlocks::Dense(vals));
+                        sec_blocks.push(SectionLightProps::Dense(
+                            vals_scratch
+                                .iter()
+                                .map(|&id| state_light_props(id))
+                                .collect(),
+                        ));
                     }
                 }
 
@@ -856,12 +980,25 @@ pub fn encode_compact_chunk_batch_payload(
     let mut light_headers = Vec::with_capacity(chunks.len() * 64);
     let mut nibs = [0u8; 4096];
     let mut res = [0u8; 4096];
+    let mut light_scratch = LightScratch::new();
     for (chunk, decoded_sections) in chunks.iter().zip(all_decoded.iter()) {
-        let (base_sky, base_blk) = compute_chunk_light_predictions(decoded_sections);
         let light_engine = chunk
             .light_engine
             .lock()
             .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
+        let has_non_uniform_full = |sections: &[LightContainer]| {
+            sections.iter().enumerate().any(|(i, sec)| i < decoded_sections.len() && matches!(sec, LightContainer::Full(d) if { let s = d.as_slice(); s.iter().any(|&b| b != s[0]) }))
+        };
+        let need_sky = has_non_uniform_full(&light_engine.sky_light);
+        let need_blk = has_non_uniform_full(&light_engine.block_light);
+        if need_sky || need_blk {
+            compute_chunk_light_predictions(
+                decoded_sections,
+                need_sky,
+                need_blk,
+                &mut light_scratch,
+            );
+        }
         let num_sections = light_engine.sky_light.len();
         light_headers.write_u8(num_sections as u8)?;
 
@@ -879,7 +1016,7 @@ pub fn encode_compact_chunk_batch_payload(
                         light_headers.write_u8(1)?;
                         light_headers.write_u8(first)?;
                     } else if sec_idx < decoded_sections.len() {
-                        let pred = &base_sky[(sec_idx << 12)..((sec_idx + 1) << 12)];
+                        let pred = &light_scratch.sky[(sec_idx << 12)..((sec_idx + 1) << 12)];
                         let mut exact = true;
                         for (bi, &bv) in slice.iter().enumerate().take(2048) {
                             let r0 = (bv & 0xF).wrapping_sub(pred[bi * 2]) & 0xF;
@@ -922,7 +1059,7 @@ pub fn encode_compact_chunk_batch_payload(
                         light_headers.write_u8(1)?;
                         light_headers.write_u8(first)?;
                     } else if sec_idx < decoded_sections.len() {
-                        let pred = &base_blk[(sec_idx << 12)..((sec_idx + 1) << 12)];
+                        let pred = &light_scratch.blk[(sec_idx << 12)..((sec_idx + 1) << 12)];
                         let mut exact = true;
                         for (bi, &bv) in slice.iter().enumerate().take(2048) {
                             let r0 = (bv & 0xF).wrapping_sub(pred[bi * 2]) & 0xF;
@@ -1034,5 +1171,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn fast_light_prediction_matches_full_scan_reference() {
+        use super::{
+            LightScratch, SectionLightProps, compute_chunk_light_predictions, propagate_light_bfs,
+        };
+        let mut s2 = vec![0u8; 4096].into_boxed_slice();
+        for z in 0..16 {
+            for x in 0..16 {
+                if !(x == 7 && z == 7) {
+                    s2[(10 << 8) | (z << 4) | x] = 15 << 4;
+                }
+                if x < 4 {
+                    s2[(6 << 8) | (z << 4) | x] = 2 << 4;
+                }
+            }
+        }
+        s2[(2 << 8) | (3 << 4) | 3] = (15 << 4) | 15;
+        let mut s1 = vec![15u8 << 4; 4096].into_boxed_slice();
+        for y in 4..12 {
+            for z in 2..14 {
+                for x in 2..14 {
+                    s1[(y << 8) | (z << 4) | x] = 0;
+                }
+            }
+        }
+        s1[(6 << 8) | (8 << 4) | 8] = 14;
+        let sections = vec![
+            SectionLightProps::Uniform(15 << 4),
+            SectionLightProps::Dense(s1),
+            SectionLightProps::Dense(s2),
+            SectionLightProps::Uniform(0),
+        ];
+        let mut scratch = LightScratch::new();
+        compute_chunk_light_predictions(&sections, true, true, &mut scratch);
+        let (n, total, height) = (sections.len(), sections.len() << 12, sections.len() << 4);
+        let (mut ref_op, mut ref_blk, mut ref_sky, mut col_lit) = (
+            vec![0u8; total],
+            vec![0u8; total],
+            vec![0u8; total],
+            [15u8; 256],
+        );
+        for (s, sec) in sections.iter().enumerate() {
+            let b = s << 12;
+            match sec {
+                SectionLightProps::Uniform(p) => {
+                    ref_op[b..b + 4096].fill(*p >> 4);
+                    ref_blk[b..b + 4096].fill(*p & 0xF);
+                }
+                SectionLightProps::Dense(pr) => {
+                    for (i, &p) in pr.iter().enumerate() {
+                        ref_op[b + i] = p >> 4;
+                        ref_blk[b + i] = p & 0xF;
+                    }
+                }
+            }
+        }
+        for s in (0..n).rev() {
+            let bs = s << 12;
+            for y in (0..16).rev() {
+                let row = bs | (y << 8);
+                for xz in 0..256 {
+                    let o = ref_op[row | xz];
+                    if o > 0 {
+                        col_lit[xz] = col_lit[xz].saturating_sub(o);
+                    }
+                    ref_sky[row | xz] = col_lit[xz];
+                }
+            }
+        }
+        let (mut rb, mut rq) = (std::array::from_fn(|_| Vec::new()), Vec::new());
+        propagate_light_bfs(
+            &mut ref_sky,
+            &ref_op,
+            height,
+            0,
+            height - 1,
+            &mut rb,
+            &mut rq,
+        );
+        propagate_light_bfs(
+            &mut ref_blk,
+            &ref_op,
+            height,
+            0,
+            height - 1,
+            &mut rb,
+            &mut rq,
+        );
+        assert_eq!(scratch.sky, ref_sky);
+        assert_eq!(scratch.blk, ref_blk);
     }
 }
