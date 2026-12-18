@@ -417,6 +417,12 @@ impl<T: Copy> CompactIdMap<T> {
         }
     }
 
+    fn keys(&self) -> impl Iterator<Item = &str> + '_ {
+        self.entries.iter().filter_map(|&(start, len, _)| {
+            std::str::from_utf8(&self.arena[start as usize..(start + len) as usize]).ok()
+        })
+    }
+
     fn values(&self) -> impl Iterator<Item = T> + '_ {
         self.entries.iter().map(|&(_, _, val)| val)
     }
@@ -491,6 +497,17 @@ impl SavedIds {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self(IdMap::default())),
             Err(err) => Err(err),
         }
+    }
+}
+
+impl SavedIds {
+    /// Every saved block, item and fluid name, so a caller can check each still has a provider.
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        let ids = &self.0;
+        ids.blocks
+            .keys()
+            .chain(ids.items.keys())
+            .chain(ids.fluids.keys())
     }
 }
 
