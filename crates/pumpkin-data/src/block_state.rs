@@ -466,7 +466,7 @@ impl BlockStateId {
             return Some(Self(inner));
         }
         #[cfg(feature = "item")]
-        if crate::content::state(inner).is_some() {
+        if crate::content::has_state(inner) {
             return Some(Self(inner));
         }
         None
@@ -506,7 +506,7 @@ impl BlockStateId {
         #[cfg(feature = "item")]
         {
             if !self.is_vanilla() {
-                return crate::content::state(self.0).map_or(Self::AIR, |entry| entry.carrier);
+                return crate::content::state_carrier(self.0).unwrap_or(Self::AIR);
             }
             crate::content::replace_carrier(self)
         }
@@ -519,9 +519,7 @@ impl BlockStateId {
     pub fn block_display_view(self) -> Self {
         #[cfg(feature = "item")]
         if !self.is_vanilla() {
-            return crate::content::state(self.0).map_or(Self::AIR, |entry| {
-                entry.block_display_carrier.unwrap_or(entry.carrier)
-            });
+            return crate::content::state_block_display_carrier(self.0).unwrap_or(Self::AIR);
         }
         self.vanilla_view()
     }
@@ -678,8 +676,7 @@ impl BlockState {
 pub fn has_random_ticks(id: BlockStateId) -> bool {
     #[cfg(feature = "item")]
     if !id.is_vanilla() {
-        return crate::content::state(id.as_u32())
-            .is_some_and(|entry| entry.state.has_random_ticks());
+        return crate::content::state_ref(id.as_u32()).is_some_and(|s| s.has_random_ticks());
     }
     crate::block_properties::has_random_ticks(id)
 }

@@ -20,6 +20,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomImpl, get_seed};
+use pumpkin_world::chunk::palette::BlockPalette;
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use rand::{RngExt, rng};
@@ -1238,7 +1239,7 @@ pub fn spawn_for_chunk(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn spawn_for_chunk_fast(
     world: &Arc<World>,
     chunk_pos: Vector2<i32>,
@@ -1296,7 +1297,52 @@ pub(crate) fn spawn_for_chunk_fast(
         }
     }
 
-    for &(category, random_pos) in picks[..pick_count].iter().chain(overflow.iter()) {
+    if pick_count == 0 && overflow.is_empty() {
+        return;
+    }
+    let mut non_solid_mask = 0u8;
+    let mut overflow_non_solid: Vec<(&'static MobCategory, BlockPos)> = Vec::new();
+    {
+        let sections = chunk
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let min_y = chunk.section.min_y;
+        let is_non_solid = |pos: BlockPos| -> bool {
+            let rel_y = pos.0.y - min_y;
+            let raw = if rel_y < 0 {
+                Block::AIR.default_state.id
+            } else {
+                let rel_y = rel_y as usize;
+                sections.get(rel_y / BlockPalette::SIZE).map_or(
+                    Block::AIR.default_state.id,
+                    |sec| {
+                        sec.get(
+                            (pos.0.x & 15) as usize,
+                            rel_y % BlockPalette::SIZE,
+                            (pos.0.z & 15) as usize,
+                        )
+                    },
+                )
+            };
+            !BlockState::from_id(raw).is_solid_block()
+        };
+        for (i, &(_, random_pos)) in picks[..pick_count].iter().enumerate() {
+            if is_non_solid(random_pos) {
+                non_solid_mask |= 1u8 << i;
+            }
+        }
+        for &(category, random_pos) in &overflow {
+            if is_non_solid(random_pos) {
+                overflow_non_solid.push((category, random_pos));
+            }
+        }
+    }
+    for (i, &(category, random_pos)) in picks[..pick_count].iter().enumerate() {
+        if (non_solid_mask & (1u8 << i)) == 0 {
+            continue;
+        }
         if category_never_spawns_far(category) {
             let despawn = f64::from(category.despawn_distance);
             if spawn_state
@@ -1313,6 +1359,33 @@ pub(crate) fn spawn_for_chunk_fast(
             random_pos,
             chunk_pos,
             Some(chunk),
+            true,
+            spawn_state,
+            is_thundering,
+            spawn_origin,
+            border,
+            active_chunks,
+            rand_gen,
+        );
+    }
+    for (category, random_pos) in overflow_non_solid {
+        if category_never_spawns_far(category) {
+            let despawn = f64::from(category.despawn_distance);
+            if spawn_state
+                .local_mob_cap_calculator
+                .min_player_dy_sq(world, f64::from(random_pos.0.y))
+                .is_none_or(|dy_sq| dy_sq > despawn * despawn)
+            {
+                continue;
+            }
+        }
+        spawn_category_for_position_fast(
+            category,
+            world,
+            random_pos,
+            chunk_pos,
+            Some(chunk),
+            true,
             spawn_state,
             is_thundering,
             spawn_origin,
@@ -1577,6 +1650,7 @@ pub fn spawn_category_for_position(
         pos,
         chunk_pos,
         None,
+        false,
         spawn_state,
         is_thundering,
         spawn_origin,
@@ -1593,6 +1667,7 @@ fn spawn_category_for_position_fast(
     pos: BlockPos,
     chunk_pos: Vector2<i32>,
     chunk: Option<&ChunkData>,
+    initial_non_solid: bool,
     spawn_state: &SpawnState,
     is_thundering: bool,
     spawn_origin: Option<(i32, i32, i32)>,
@@ -1601,21 +1676,23 @@ fn spawn_category_for_position_fast(
     rand_gen: &mut impl rand::Rng,
 ) {
     let y_start = pos.0.y;
-    let state = if let Some(chunk) = chunk
-        && get_section_cord(pos.0.x) == chunk_pos.x
-        && get_section_cord(pos.0.z) == chunk_pos.y
-    {
-        let raw = chunk.section.get_block_absolute_y(
-            (pos.0.x & 15) as usize,
-            y_start,
-            (pos.0.z & 15) as usize,
-        );
-        BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id))
-    } else {
-        world.get_block_state(&pos)
-    };
-    if state.is_solid_block() {
-        return;
+    if !initial_non_solid {
+        let state = if let Some(chunk) = chunk
+            && get_section_cord(pos.0.x) == chunk_pos.x
+            && get_section_cord(pos.0.z) == chunk_pos.y
+        {
+            let raw = chunk.section.get_block_absolute_y(
+                (pos.0.x & 15) as usize,
+                y_start,
+                (pos.0.z & 15) as usize,
+            );
+            BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id))
+        } else {
+            world.get_block_state(&pos)
+        };
+        if state.is_solid_block() {
+            return;
+        }
     }
 
     let mut cluster_size = 0;

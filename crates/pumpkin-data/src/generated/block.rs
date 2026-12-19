@@ -12234,8 +12234,7 @@ impl BlockState {
     pub fn from_id(id: BlockStateId) -> &'static Self {
         #[cfg(feature = "item")]
         if !id.is_vanilla() {
-            return crate::content::state(id.as_u32())
-                .map_or(Block::AIR.default_state, |entry| entry.state);
+            return crate::content::state_ref(id.as_u32()).unwrap_or(Block::AIR.default_state);
         }
         unsafe { lookup(&mappings::BLOCK_STATES, id.as_u16()) }
     }
@@ -12243,6 +12242,11 @@ impl BlockState {
     #[inline]
     #[must_use]
     pub fn from_id_with_block(id: BlockStateId) -> (&'static Block, &'static Self) {
+        #[cfg(feature = "item")]
+        if !id.is_vanilla() {
+            return crate::content::state_block_and_ref(id.as_u32())
+                .unwrap_or((&Block::AIR, Block::AIR.default_state));
+        }
         let block = Block::from_state_id(id);
         let state = Self::from_id(id);
         (block, state)
@@ -593009,7 +593013,7 @@ impl BlockId {
     pub fn from_state_id(id: BlockStateId) -> BlockId {
         #[cfg(feature = "item")]
         if !id.is_vanilla() {
-            return crate::content::state(id.as_u32()).map_or(Self::AIR, |entry| entry.block.id);
+            return crate::content::state_block_id(id.as_u32()).unwrap_or(Self::AIR);
         }
         unsafe { *lookup(&mappings::BLOCK_ID_FROM_STATE_ID, id.as_u16()) }
     }

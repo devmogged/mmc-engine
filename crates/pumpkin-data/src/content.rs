@@ -490,6 +490,7 @@ pub struct ItemEntry {
 #[derive(Default)]
 pub struct Registry {
     blocks: FxHashMap<u16, &'static Block>,
+    block_slots: Vec<Option<&'static Block>>,
     names: FxHashMap<&'static str, &'static Block>,
     block_metas: Vec<BlockMeta>,
     block_meta_indices: FxHashMap<u16, u16>,
@@ -507,6 +508,8 @@ pub struct Registry {
     connections: FxHashMap<u32, ConnectionOverrides>,
     collision_padding: [[f64; 3]; 2],
     items: FxHashMap<u16, ItemEntry>,
+    item_slots: Vec<u32>,
+    item_entries: Vec<ItemEntry>,
     item_names: FxHashMap<&'static str, &'static Item>,
     entity_names: FxHashMap<&'static str, &'static str>,
     copper: FxHashMap<BlockId, ([BlockId; 8], usize)>,
@@ -1156,6 +1159,7 @@ impl Registry {
         }
         let mut registry = Self {
             blocks: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
+            block_slots: Vec::new(),
             names: FxHashMap::with_capacity_and_hasher(definitions.len(), Default::default()),
             block_metas: Vec::with_capacity(definitions.len()),
             block_meta_indices: FxHashMap::with_capacity_and_hasher(
@@ -1163,6 +1167,8 @@ impl Registry {
                 Default::default(),
             ),
             items: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
+            item_slots: Vec::new(),
+            item_entries: Vec::new(),
             item_names: FxHashMap::with_capacity_and_hasher(live_item_cap, Default::default()),
             state_slots: Vec::with_capacity(state_count),
             states: Vec::with_capacity(state_count),
@@ -1841,7 +1847,50 @@ impl Registry {
         self.scaffolding.shrink_to_fit();
         self.connections.shrink_to_fit();
         self.blocks.shrink_to_fit();
+        if let Some(max_id) = self
+            .blocks
+            .keys()
+            .copied()
+            .filter(|&id| id >= BlockId::COUNT)
+            .max()
+        {
+            let span = usize::from(max_id - BlockId::COUNT) + 1;
+            if span <= self.blocks.len().saturating_mul(2).saturating_add(64) {
+                let mut slots = vec![None; span];
+                for (&id, &block) in &self.blocks {
+                    if let Some(off) = id.checked_sub(BlockId::COUNT) {
+                        slots[usize::from(off)] = Some(block);
+                    }
+                }
+                self.block_slots = slots;
+            }
+        }
         self.names.shrink_to_fit();
+        if let Some(max_id) = self
+            .items
+            .keys()
+            .copied()
+            .filter(|&id| id >= Item::VANILLA_COUNT)
+            .max()
+        {
+            let span = usize::from(max_id - Item::VANILLA_COUNT) + 1;
+            if span <= self.items.len().saturating_mul(2).saturating_add(64) {
+                let mut slots = vec![0u32; span];
+                let mut entries = Vec::with_capacity(self.items.len());
+                let mut sparse = FxHashMap::default();
+                for (id, entry) in self.items.drain() {
+                    if let Some(off) = id.checked_sub(Item::VANILLA_COUNT) {
+                        entries.push(entry);
+                        slots[usize::from(off)] = entries.len() as u32;
+                    } else {
+                        sparse.insert(id, entry);
+                    }
+                }
+                self.items = sparse;
+                self.item_entries = entries;
+                self.item_slots = slots;
+            }
+        }
         self.items.shrink_to_fit();
         self.item_names.shrink_to_fit();
         self.entity_names.shrink_to_fit();
@@ -2212,8 +2261,17 @@ pub fn has_equippable_block_items() -> bool {
 }
 
 #[must_use]
+#[inline]
 pub fn item(id: u16) -> Option<&'static ItemEntry> {
-    CONTENT.get()?.items.get(&id)
+    let registry = CONTENT.get()?;
+    if let Some(off) = id.checked_sub(Item::VANILLA_COUNT)
+        && let Some(&slot) = registry.item_slots.get(usize::from(off))
+    {
+        return slot
+            .checked_sub(1)
+            .and_then(|idx| registry.item_entries.get(idx as usize));
+    }
+    registry.items.get(&id)
 }
 
 /// Return the filled-map color override for a custom state.
@@ -2285,8 +2343,61 @@ pub fn mining_materials() -> impl Iterator<Item = (u16, u16)> {
     })
 }
 
+#[inline]
 pub(crate) fn block_by_id(id: u16) -> Option<&'static Block> {
-    CONTENT.get()?.blocks.get(&id).copied()
+    let registry = CONTENT.get()?;
+    if let Some(off) = id.checked_sub(BlockId::COUNT)
+        && let Some(&slot) = registry.block_slots.get(usize::from(off))
+    {
+        return slot;
+    }
+    registry.blocks.get(&id).copied()
+}
+
+#[inline]
+pub(crate) fn has_state(id: u32) -> bool {
+    CONTENT.get().is_some_and(|r| r.state_index(id).is_some())
+}
+
+#[inline]
+pub(crate) fn state_ref(id: u32) -> Option<&'static BlockState> {
+    let r = CONTENT.get()?;
+    let c = *r.states.get(r.state_index(id)?)?;
+    Some(&r.block_metas[usize::from(c.block_idx)].block.states[usize::from(c.state_offset)])
+}
+
+#[inline]
+pub(crate) fn state_block_id(id: u32) -> Option<BlockId> {
+    let r = CONTENT.get()?;
+    let c = *r.states.get(r.state_index(id)?)?;
+    Some(r.block_metas[usize::from(c.block_idx)].block.id)
+}
+
+#[inline]
+pub(crate) fn state_block_and_ref(id: u32) -> Option<(&'static Block, &'static BlockState)> {
+    let r = CONTENT.get()?;
+    let c = *r.states.get(r.state_index(id)?)?;
+    let meta = r.block_metas[usize::from(c.block_idx)];
+    Some((meta.block, &meta.block.states[usize::from(c.state_offset)]))
+}
+
+#[inline]
+pub(crate) fn state_carrier(id: u32) -> Option<BlockStateId> {
+    let r = CONTENT.get()?;
+    let c = *r.states.get(r.state_index(id)?)?;
+    Some(BlockStateId::registered(u32::from(c.carrier)))
+}
+
+#[inline]
+pub(crate) fn state_block_display_carrier(id: u32) -> Option<BlockStateId> {
+    let r = CONTENT.get()?;
+    let c = *r.states.get(r.state_index(id)?)?;
+    let raw = if c.block_display_carrier != NONE_U16 {
+        c.block_display_carrier
+    } else {
+        c.carrier
+    };
+    Some(BlockStateId::registered(u32::from(raw)))
 }
 
 pub(crate) fn block_by_item(id: u16) -> Option<&'static Block> {

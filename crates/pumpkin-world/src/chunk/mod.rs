@@ -534,6 +534,16 @@ pub struct ChunkHeightmaps {
     pub motion_blocking_no_leaves: Option<Box<[i64; Self::LONGS]>>,
 }
 
+const HEIGHTMAP_INDEX_SHIFT: [(u8, u8); 256] = {
+    let mut table = [(0u8, 0u8); 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = ((i / 7) as u8, ((i % 7) * 9) as u8);
+        i += 1;
+    }
+    table
+};
+
 impl ChunkHeightmaps {
     /// Longs a heightmap occupies: 256 columns of 9 bits, 7 columns per long.
     pub const LONGS: usize = 37;
@@ -556,8 +566,8 @@ impl ChunkHeightmaps {
         // 64 / 9 = 7 values per u64.
         let val = (height - min_y + 1).max(0) as u64;
 
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
+        let (array_idx, shift) = HEIGHTMAP_INDEX_SHIFT[column_idx];
+        let array_idx = usize::from(array_idx);
 
         let mask = 0x1FFu64 << shift;
 
@@ -582,8 +592,8 @@ impl ChunkHeightmaps {
         let local_z = (z & 15) as usize;
         let column_idx = local_z * 16 + local_x;
 
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
+        let (array_idx, shift) = HEIGHTMAP_INDEX_SHIFT[column_idx];
+        let array_idx = usize::from(array_idx);
 
         let current = data[array_idx] as u64;
         let val = (current >> shift) & 0x1FF;

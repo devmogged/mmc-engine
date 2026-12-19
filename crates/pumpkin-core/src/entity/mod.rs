@@ -8670,7 +8670,16 @@ impl Entity {
     }
 
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
-        self.get_custom_data(namespace, key).is_some()
+        let Some(custom_data) = self.custom_data_if_present() else {
+            return false;
+        };
+        let custom_data = custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        custom_data
+            .get(namespace)
+            .and_then(|tag| tag.extract_compound())
+            .is_some_and(|compound| compound.get(key).is_some())
     }
 }
 
