@@ -144,7 +144,7 @@ pub(crate) fn get_world_gen_with_runtime_settings(
             flat_biome,
         )))
     } else {
-        generator::WorldGenerator::Noise(Box::new(VanillaGenerator::new_with_runtime_settings(
+        generator::WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new_with_runtime_settings(
             seed,
             dimension,
             generator_settings,

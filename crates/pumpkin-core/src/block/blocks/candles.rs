@@ -117,6 +117,9 @@ impl BlockBehaviour for CandleBlock {
     }
 
     fn explode(&self, args: ExplodeArgs<'_>) {
+        if !args.explosion.can_trigger_blocks(args.world) {
+            return;
+        }
         let current_block = args.world.get_block(args.position);
         if current_block != args.block {
             return;

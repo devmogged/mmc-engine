@@ -236,6 +236,12 @@ pub fn build() -> TokenStream {
     let biome_count = biomes.len();
     let mut biome_by_id: Vec<Option<u8>> = vec![None; biome_count];
 
+    let charged_entities: std::collections::BTreeSet<_> = biomes
+        .values()
+        .flat_map(|biome| biome.spawn_costs.keys())
+        .map(|name| name.strip_prefix("minecraft:").unwrap().to_owned())
+        .collect();
+
     let biome_ids: BTreeMap<String, u8> = biomes.iter().map(|(k, v)| (k.clone(), v.id)).collect();
 
     for (all_idx, (name, biome)) in biomes.into_iter().enumerate() {
@@ -553,6 +559,12 @@ pub fn build() -> TokenStream {
             }
         }
 
+        impl SpawnCosts {
+            pub fn applies_to(entity_type: &EntityType) -> bool {
+                matches!(entity_type.resource_name, #(#charged_entities)|*)
+            }
+        }
+
         impl Biome {
             #variants
 
@@ -682,7 +694,7 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub const fn distance(&self, target: i64) -> i64 {
-                let above = target - self.max;
+                let above = target - self.max + 1;
                 let below = self.min - target;
                 if above > 0 {
                     above

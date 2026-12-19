@@ -11,6 +11,12 @@ use crate::entity::{EntityBase, mob::Mob};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
+use pumpkin_util::math::vector3::Vector3;
+
+#[cfg(not(test))]
+use self::random_flee_destination as sample_flee_destination;
+#[cfg(test)]
+use self::tests::sample_flee_destination;
 
 const FAST_DISTANCE_SQ: f64 = 49.0;
 const HORIZONTAL_RANGE: i32 = 16;
@@ -18,8 +24,9 @@ const VERTICAL_RANGE: i32 = 7;
 /// Vanilla only looks this far above and below for threats.
 const THREAT_SEARCH_HEIGHT: f64 = 3.0;
 
-/// A check on the threat that was found.
-pub type ThreatFilter = fn(&dyn EntityBase) -> bool;
+fn random_flee_destination(mob: &dyn Mob, threat_pos: Vector3<f64>) -> Option<Vector3<f64>> {
+    default_random_pos::get_pos_away(mob, HORIZONTAL_RANGE, VERTICAL_RANGE, threat_pos)
+}
 
 /// Vanilla's `predicateOnAvoidEntity`, checked on every candidate: fleeing mob, candidate.
 pub type ThreatSelector = fn(&dyn Mob, &dyn EntityBase) -> bool;
@@ -50,7 +57,7 @@ pub struct AvoidEntityGoal {
     path: Option<Path>,
     when: Option<MobFilter>,
     keep_when: bool,
-    confirm: Option<ThreatFilter>,
+    confirm: Option<ThreatSelector>,
     drop_target: bool,
     per_type: Option<ThreatDistances>,
     logical_filter: Option<(String, LogicalThreatFilter)>,
@@ -130,7 +137,7 @@ impl AvoidEntityGoal {
 
     /// The nearest threat must also pass `filter`, else no flee
     #[must_use]
-    pub const fn confirmed_by(mut self, filter: ThreatFilter) -> Self {
+    pub const fn confirmed_by(mut self, filter: ThreatSelector) -> Self {
         self.confirm = Some(filter);
         self
     }
@@ -210,17 +217,8 @@ impl Goal for AvoidEntityGoal {
         let Some(target) = self.find_threat(mob) else {
             return false;
         };
-        if self
-            .confirm
-            .is_some_and(|confirm| !confirm(target.as_ref()))
-        {
-            return false;
-        }
-
         let threat_pos = target.get_entity().pos.load();
-        let Some(flee_pos) =
-            default_random_pos::get_pos_away(mob, HORIZONTAL_RANGE, VERTICAL_RANGE, threat_pos)
-        else {
+        let Some(flee_pos) = sample_flee_destination(mob, threat_pos) else {
             return false;
         };
 
@@ -242,6 +240,13 @@ impl Goal for AvoidEntityGoal {
         let Some(path) = path else {
             return false;
         };
+
+        if self
+            .confirm
+            .is_some_and(|confirm| !confirm(mob, target.as_ref()))
+        {
+            return false;
+        }
 
         self.target = Some(Arc::downgrade(&target));
         self.path = Some(path);

@@ -22,7 +22,12 @@ pub use ice_socket::IceSocket;
 #[cfg(feature = "bedrock")]
 pub use identity::load_or_create_identity_key;
 #[cfg(feature = "bedrock")]
+pub(crate) use session::MAX_FRAME_SIZE;
+#[cfg(feature = "bedrock")]
 pub use session::NetherNetSession;
+/// Matches `session::MAX_FRAME_SIZE` for builds without the Bedrock transport.
+#[cfg(not(feature = "bedrock"))]
+pub(crate) const MAX_FRAME_SIZE: usize = 10_000 * 256;
 
 #[cfg(not(feature = "bedrock"))]
 pub struct NetherNetSession;

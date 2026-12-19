@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -231,6 +232,11 @@ impl CommandExecutor for EntityReplaceExecutor {
                 if let Some(eq) = mapped_eq {
                     replace_living_equipment(living, &[(eq, item_stack.clone())]);
                     modified_count += 1;
+                } else if target
+                    .get_mob()
+                    .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+                {
+                    modified_count += 1;
                 }
             }
         }
@@ -301,7 +307,12 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         argument("target", BlockPosArgumentType).then(
             argument(
                 "slots",
-                ClientParsed::new(SlotArgumentType, JavaClientArgumentType::SlotSource),
+                ClientParsed::new(
+                    SlotArgumentType,
+                    JavaClientArgumentType::SlotSource {
+                        context: context_key_set::COMMAND_SLOT_SOURCE,
+                    },
+                ),
             )
             .then(literal("with").then(block_item_node())),
         ),
@@ -311,7 +322,12 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         argument("target", EntityArgumentType::Entities).then(
             argument(
                 "slots",
-                ClientParsed::new(SlotArgumentType, JavaClientArgumentType::SlotSource),
+                ClientParsed::new(
+                    SlotArgumentType,
+                    JavaClientArgumentType::SlotSource {
+                        context: context_key_set::COMMAND_SLOT_SOURCE,
+                    },
+                ),
             )
             .then(literal("with").then(entity_item_node())),
         ),

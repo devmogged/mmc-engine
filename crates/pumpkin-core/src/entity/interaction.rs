@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError, TryLockError,
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -370,6 +371,10 @@ impl EntityBase for InteractionEntity {
         (limit != 0).then_some(limit)
     }
 
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_float("width", self.get_width());
         nbt.put_float("height", self.get_height());
@@ -490,7 +495,11 @@ impl EntityBase for InteractionEntity {
                 .is_some_and(|behavior| behavior.accepts_damage())
     }
 
-    fn is_immune_to_explosion(&self) -> bool {
+    fn ignore_explosion(
+        &self,
+        _explosion: &crate::world::Explosion<'_>,
+        _world: &crate::world::World,
+    ) -> bool {
         // Vanilla interaction boxes and nonphysical mod actors stay immune.
         // A physical actor with a native damage callback participates in the
         // same exposure, damage and knockback calculation as other entities.

@@ -18,6 +18,9 @@ impl PendingConnection {
                 .await;
             return Some(PacketHandlerResult::Stop);
         }
+        if let Some(compression) = self.requested_compression.take() {
+            self.set_compression(&compression);
+        }
         self.connection_state.store(ConnectionState::Config);
         if self.version.load() != CURRENT_MC_VERSION
             && let Some(reason) = self.missing_extension_reason(server)

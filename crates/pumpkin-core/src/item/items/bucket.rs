@@ -21,6 +21,8 @@ use pumpkin_data::{
     statistic::StatisticCategory,
     tag::{self, Taggable},
 };
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     GameMode, Hand,
@@ -432,7 +434,7 @@ fn take_registered_source(world: &Arc<World>, pos: BlockPos, expected: BlockStat
 pub(crate) fn try_pickup_fluid_at(
     world: &Arc<World>,
     block_pos: BlockPos,
-) -> Option<&'static Item> {
+) -> Option<(FluidPickup, BlockStateId)> {
     let (block, state) = world.get_block_and_state_id(&block_pos);
 
     if let Some(bucket) = registered_source(state) {
@@ -440,34 +442,21 @@ pub(crate) fn try_pickup_fluid_at(
     }
 
     if block == &Block::POWDER_SNOW {
-        world.break_block(
-            &block_pos,
-            None,
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-        );
-        return Some(&Item::POWDER_SNOW_BUCKET);
+        return Some((FluidPickup::PowderSnow, state));
     }
-
+    // Vanilla `BubbleColumnBlock.pickupBlock`.
+    if block == &Block::BUBBLE_COLUMN {
+        return Some((FluidPickup::BubbleColumn, state));
+    }
     if block.is_waterlogged(state) {
-        let state_id = block.set_waterlogged(state, false).unwrap_or(state);
-        world.set_block_state(&block_pos, state_id, BlockFlags::NOTIFY_ALL);
-        world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
-        return Some(&Item::WATER_BUCKET);
+        return Some((FluidPickup::Waterlogged, state));
     }
-
-    if state == Block::LAVA.default_state.id || state == Block::WATER.default_state.id {
-        world.set_block_state(
-            &block_pos,
-            Block::AIR.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
-        return Some(if state == Block::LAVA.default_state.id {
-            &Item::LAVA_BUCKET
-        } else {
-            &Item::WATER_BUCKET
-        });
+    if state == Block::LAVA.default_state.id {
+        return Some((FluidPickup::LavaSource, state));
     }
-
+    if state == Block::WATER.default_state.id {
+        return Some((FluidPickup::WaterSource, state));
+    }
     None
 }
 
@@ -604,7 +593,7 @@ pub fn place_native_fluid(
             if !simulate {
                 let expected = if !target_state.is_air() && !target_state.is_liquid() {
                     if world
-                        .break_block_if_state(&pos, target_state.id, BlockFlags::NOTIFY_ALL)
+                        .break_block_if_state(&pos, target_state.id, BlockFlags::NOTIFY_ALL, None)
                         .is_none()
                     {
                         return refused;
@@ -637,6 +626,7 @@ pub fn place_native_fluid(
 
 fn try_place_powder_snow(
     world: &Arc<World>,
+    item: &Item,
     pos: BlockPos,
     direction: BlockDirection,
 ) -> Option<PlacedLiquid> {
@@ -1053,6 +1043,12 @@ impl ItemBehaviour for EmptyBucketItem {
                 return;
             }
             bucket
+        };
+
+        let Some(filled_item) = remove_fluid_pickup(&world, block_pos, pickup, target_state_id)
+        else {
+            resync_bucket_hand(player, hand);
+            return;
         };
 
         world.play_sound(

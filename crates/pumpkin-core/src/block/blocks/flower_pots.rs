@@ -1,3 +1,4 @@
+use crate::block::blocks::plant::eyeblossom::EyeblossomBlock;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, NormalUseArgs, PathComputationType, RandomTickArgs, UseWithItemArgs,
@@ -112,6 +113,7 @@ impl BlockBehaviour for FlowerPotBlock {
                 next_block.default_state.id,
                 BlockFlags::NOTIFY_ALL,
             );
+            EyeblossomBlock::spawn_transform_particle(args.world, args.position, should_be_open);
             args.world.play_sound_fine(
                 sound,
                 SoundCategory::Blocks,

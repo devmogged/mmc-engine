@@ -1,3 +1,4 @@
+mod disk;
 pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;
@@ -16,10 +17,9 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
-use serde::ser::SerializeMap;
+use pumpkin_util::translation::Locale;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::to_string_pretty;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -269,6 +269,8 @@ pub struct PlayerAdvancement {
     pub progress_changed: HashSet<&'static Advancement>,
     pub manager: Arc<AdvancementManager>,
     pub path: PathBuf,
+    load_failed: bool,
+    unloaded_progress: BTreeMap<Identifier, disk::Progress>,
     pub last_selected_tab: Option<&'static Advancement>,
     /// A weak reference to the player who owns these advancements.
     pub player: Weak<Player>,
@@ -306,6 +308,8 @@ pub enum AdvancementDataError {
     Io(std::io::Error),
     #[error("JSON error: {0}")]
     Json(serde_json::Error),
+    #[error("Unsupported advancement data version: {0}")]
+    Version(i32),
 }
 
 impl PlayerAdvancement {
@@ -315,6 +319,8 @@ impl PlayerAdvancement {
         Self {
             progress: AdvancementProgressMap::default(),
             path: manager.advancement_path.join(format!("{uuid}.json")),
+            load_failed: false,
+            unloaded_progress: BTreeMap::new(),
             manager,
             player: Weak::new(),
             is_first_packet: true,
@@ -368,12 +374,31 @@ impl PlayerAdvancement {
         self.load()
     }
 
+    pub(crate) fn serialize_for_save(&self) -> Result<Option<String>, AdvancementDataError> {
+        if !self.is_save_enabled() || self.load_failed {
+            return Ok(None);
+        }
+        let mut records = self.unloaded_progress.clone();
+        for (&advancement, progress) in &self.progress.map {
+            if !progress.has_progress() && !records.contains_key(&advancement.id) {
+                continue;
+            }
+            let entry = records.entry(advancement.id.clone()).or_default();
+            entry
+                .criteria
+                .extend(progress.criteria.iter().filter_map(|(name, criterion)| {
+                    criterion.0.map(|date| (name.clone(), disk::Date(date)))
+                }));
+            entry.done = progress.is_done();
+        }
+        disk::encode(records).map(Some)
+    }
+
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        if !self.is_save_enabled() {
+        let Some(json) = self.serialize_for_save()? else {
             return Ok(());
-        }
-        let json = to_string_pretty(self).map_err(AdvancementDataError::Json)?;
+        };
         let Some(parent) = self.path.parent() else {
             return Ok(());
         };
@@ -389,27 +414,49 @@ impl PlayerAdvancement {
 
     /// Loads the player's advancement progress from disk.
     pub fn load(&mut self) -> Result<(), AdvancementDataError> {
-        if !self.path.exists() || !self.is_save_enabled() {
+        if !self.is_save_enabled() {
             self.register_all_listeners();
             return Ok(());
         }
 
-        let json = read(&self.path).map_err(AdvancementDataError::Io)?;
+        // Don't replace data we couldn't read or understand.
+        self.load_failed = true;
+        let json = match read(&self.path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.load_failed = false;
+                self.unloaded_progress.clear();
+                self.register_all_listeners();
+                return Ok(());
+            }
+            Err(error) => return Err(AdvancementDataError::Io(error)),
+        };
 
-        let loaded_data: HashMap<String, AdvancementProgress> =
-            serde_json::from_slice(&json).map_err(AdvancementDataError::Json)?;
+        let loaded_data = disk::decode(&json)?;
+        self.load_failed = false;
 
         self.progress.clear();
-        for (advancement_id, mut progress) in loaded_data {
-            if let Some(advancement_ref) = Advancement::from_minecraft_name(&advancement_id) {
-                progress.update(AdvancementRequirement::from_const(
-                    advancement_ref.requirements,
-                ));
-                self.progress.insert(advancement_ref, progress);
-                self.progress_changed.insert(advancement_ref);
-                self.mark_for_visibility_update(advancement_ref);
+        self.unloaded_progress.clear();
+        for (id, mut record) in loaded_data {
+            if let Some(advancement) = Advancement::from_minecraft_name(&id.to_string()) {
+                let mut progress = AdvancementProgress::default();
+                progress.update(AdvancementRequirement::from_const(advancement.requirements));
+                record.criteria.retain(|name, date| {
+                    if let Some(criterion) = progress.criteria.get_mut(name) {
+                        criterion.0 = Some(date.0);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !record.criteria.is_empty() {
+                    self.unloaded_progress.insert(id, record);
+                }
+                self.progress.insert(advancement, progress);
+                self.progress_changed.insert(advancement);
+                self.mark_for_visibility_update(advancement);
             } else {
-                warn!("The Advancement name {} is invalid", advancement_id);
+                self.unloaded_progress.insert(id, record);
             }
         }
         self.register_all_listeners();
@@ -642,7 +689,7 @@ impl PlayerAdvancement {
                 translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
                 vec![
                     player_name.0.to_bedrock_string(),
-                    display.get_title().0.to_bedrock_string(),
+                    format!("{}§r", advancement.name().0.to_bedrock_legacy(Locale::EnUs)),
                 ],
             );
 

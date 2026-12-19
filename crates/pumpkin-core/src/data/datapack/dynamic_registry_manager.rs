@@ -113,6 +113,15 @@ pub struct DynamicRegistryManager {
     freeze_worldgen_registries: AtomicBool,
 }
 
+/// Why [`DynamicRegistryManager::register_entry`] refused an entry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegisterEntryError {
+    /// A client already received the registries.
+    SentToClient,
+    /// A new entry would get a raw ID above the limit.
+    RawIdLimit,
+}
+
 impl Default for DynamicRegistryManager {
     fn default() -> Self {
         Self::new(CURRENT_MC_VERSION)
@@ -143,6 +152,8 @@ impl DynamicRegistryManager {
             freeze_worldgen_registries: AtomicBool::new(false),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
+            has_runtime_entries: AtomicBool::new(false),
+            sent_to_client: AtomicBool::new(false),
         }
     }
 
@@ -154,14 +165,21 @@ impl DynamicRegistryManager {
     /// Merges custom datapack entries into the dynamic registries.
     /// Existing entries update in-place preserving their network ID;
     /// new entries are appended sequentially; new registries are registered.
-    pub fn apply_custom_registries<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
+    pub(super) fn apply_custom_registries(
         &self,
-        custom_registries: &HashMap<String, HashMap<String, RegistryEntryData, S1>, S2>,
-    ) {
+        custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
+    ) -> Result<(), RegisterEntryError> {
         let mut reg_guard = self
             .registries
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.sent_to_client.load(Ordering::SeqCst)
+            || self.has_runtime_entries.load(Ordering::Relaxed)
+        {
+            return Ok(());
+        }
+
         let mut order_guard = self
             .synced_order
             .write()
@@ -181,7 +199,7 @@ impl DynamicRegistryManager {
         (*reg_guard).clone_from(&self.base_registries);
         (*order_guard).clone_from(&self.base_synced_order);
 
-        for (raw_reg_id, custom_entries) in custom_registries {
+        for (raw_reg_id, custom_entries) in &custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
                 raw_reg_id.clone()
             } else {
@@ -214,6 +232,7 @@ impl DynamicRegistryManager {
                 reg_guard.insert(reg_id.clone(), dyn_reg);
                 order_guard.push(reg_id);
             }
+            return Some(existing_id);
         }
         if let Some(registries) = frozen {
             for (key, registry) in registries {
@@ -326,6 +345,15 @@ impl DynamicRegistryManager {
         })
     }
 
+    /// The synced registries as sent to a client. No entries can be registered after this.
+    #[must_use]
+    pub fn get_synced_registries_for_client(&self) -> Vec<Registry> {
+        // A registration that saw the flag unset still holds the write lock, so the snapshot
+        // below waits for it and includes its entry.
+        self.sent_to_client.store(true, Ordering::SeqCst);
+        self.get_synced_registries()
+    }
+
     #[must_use]
     pub fn get_synced_registries(&self) -> Vec<Registry> {
         self.get_synced_registries_for_known_packs(false)
@@ -342,6 +370,10 @@ impl DynamicRegistryManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let reg_guard = self
             .registries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let order_guard = self
+            .synced_order
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 

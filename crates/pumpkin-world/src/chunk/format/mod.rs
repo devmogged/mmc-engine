@@ -21,6 +21,7 @@ use crate::{
     },
     generation::section_coords,
     level::LevelFolder,
+    world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
     tick::{ScheduledTick, TickPriority, scheduler::ChunkTickScheduler},
 };
 use pumpkin_util::math::position::BlockPos;
@@ -136,7 +137,9 @@ fn lowest_biome_section_y(root_tag: &NbtCompound) -> Option<i32> {
     sections
         .iter()
         .filter_map(|tag| match tag {
-            pumpkin_nbt::tag::NbtTag::Compound(compound) if compound.has("biomes") => {
+            pumpkin_nbt::tag::NbtTag::Compound(compound)
+                if compound.has("biomes") || compound.has("noise_biomes") =>
+            {
                 Some(section_y(compound))
             }
             _ => None,
@@ -325,11 +328,22 @@ where
     })
 }
 
+fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
+    if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
+        .contains(&data_version)
+    {
+        Ok(())
+    } else {
+        Err(ChunkParsingError::UnsupportedDataVersion(data_version))
+    }
+}
+
 fn terrain_status(status: &str) -> Option<ChunkStatus> {
     Some(match status.strip_prefix("minecraft:").unwrap_or(status) {
         "empty" => ChunkStatus::Empty,
         "structure_starts" => ChunkStatus::StructureStarts,
         "structure_references" => ChunkStatus::StructureReferences,
+        "noise_biomes" => ChunkStatus::NoiseBiomes,
         "biomes" => ChunkStatus::Biomes,
         "terrain" | "noise" | "surface" | "carvers" => ChunkStatus::Terrain,
         "features" => ChunkStatus::Features,
@@ -353,6 +367,7 @@ const fn pump_terrain_status(status: u8) -> Option<ChunkStatus> {
         7 => ChunkStatus::Light,
         8 => ChunkStatus::Spawn,
         9 => ChunkStatus::Full,
+        10 => ChunkStatus::NoiseBiomes,
         _ => return None,
     })
 }
@@ -404,7 +419,9 @@ fn decode_section_bounds(
                             return Err(inexact_chunk());
                         }
                         block_sections.insert(y);
-                    } else if section_compound.has("block_states") || section_compound.has("biomes")
+                    } else if section_compound.has("block_states")
+                        || section_compound.has("biomes")
+                        || section_compound.has("noise_biomes")
                     {
                         return Err(inexact_chunk());
                     } else {
@@ -498,7 +515,10 @@ fn decode_sections(
                     block_palettes[index] = BlockPalette::default();
                 }
 
-                if let Some(b_compound) = section_compound.get_compound("biomes") {
+                if let Some(b_compound) = section_compound
+                    .get_compound("biomes")
+                    .or_else(|| section_compound.get_compound("noise_biomes"))
+                {
                     let data = b_compound
                         .get_long_array("data")
                         .map(|arr| arr.to_vec().into_boxed_slice());
@@ -656,7 +676,11 @@ impl ChunkData {
         if root.get_int("xPos")? != pos.x || root.get_int("zPos")? != pos.y {
             return None;
         }
-        terrain_status(root.get_string("Status")?)
+        // 26.4 renamed `Status` to `status`.
+        terrain_status(
+            root.get_string("status")
+                .or_else(|| root.get_string("Status"))?,
+        )
     }
 
     fn decode(
@@ -682,7 +706,18 @@ impl ChunkData {
         }
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
 
-        let root_tag = nbt.root_tag;
+        let mut root_tag = nbt.root_tag;
+        let data_version = root_tag.get_int("DataVersion").ok_or_else(|| {
+            ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
+        })?;
+        check_chunk_data_version(data_version)?;
+        let upgraded = data_version < WORLD_DATA_VERSION
+            && pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::Chunk,
+                &mut root_tag,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            );
         if exact && root_tag.get_list("sections").is_none() {
             return Err(inexact_chunk());
         }
@@ -719,7 +754,8 @@ impl ChunkData {
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
         let status = root_tag
-            .get_string("Status")
+            .get_string("status")
+            .or_else(|| root_tag.get_string("Status"))
             .and_then(terrain_status)
             .unwrap_or(ChunkStatus::Empty);
 
@@ -737,7 +773,8 @@ impl ChunkData {
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
             z: position.y,
-            dirty: AtomicBool::new(removed),
+            dirty: AtomicBool::new(removed || upgraded),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             modified_since_gen: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
@@ -818,6 +855,7 @@ impl ChunkData {
             ChunkStatus::Empty => "minecraft:empty",
             ChunkStatus::StructureStarts => "minecraft:structure_starts",
             ChunkStatus::StructureReferences => "minecraft:structure_references",
+            ChunkStatus::NoiseBiomes => "minecraft:noise_biomes",
             ChunkStatus::Biomes => "minecraft:biomes",
             ChunkStatus::Terrain => "minecraft:terrain",
             ChunkStatus::Features => "minecraft:features",
@@ -1049,6 +1087,7 @@ impl ChunkData {
             ChunkStatus::Empty => 0,
             ChunkStatus::StructureStarts => 1,
             ChunkStatus::StructureReferences => 2,
+            ChunkStatus::NoiseBiomes => 10,
             ChunkStatus::Biomes => 3,
             ChunkStatus::Terrain => 4,
             ChunkStatus::Features => 5,
@@ -1201,7 +1240,12 @@ impl ChunkData {
             )));
         }
 
-        let _data_version = buf.get_i32();
+        let data_version = buf.get_i32();
+        check_chunk_data_version(data_version)?;
+        if data_version < WORLD_DATA_VERSION {
+            // Pump payloads store raw numeric IDs tied to a single DataVersion.
+            return Err(ChunkParsingError::UnsupportedDataVersion(data_version));
+        }
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
@@ -1510,6 +1554,7 @@ impl ChunkData {
             x: position.x,
             z: position.y,
             dirty: AtomicBool::new(removed),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             modified_since_gen: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
@@ -1638,12 +1683,22 @@ impl ChunkEntityData {
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
             pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
         );
-        let nbt = if is_named {
+        let mut nbt = if is_named {
             pumpkin_nbt::Nbt::read(&mut reader)
         } else {
             pumpkin_nbt::Nbt::read_unnamed(&mut reader)
         }
         .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?;
+        // shortcut: an entity chunk without DataVersion is read as current, like before 26.4
+        let data_version = nbt.get_int("DataVersion").unwrap_or(WORLD_DATA_VERSION);
+        check_chunk_data_version(data_version)?;
+        let upgraded = data_version < WORLD_DATA_VERSION
+            && pumpkin_datafix::update_to_current(
+                pumpkin_datafix::DataFixType::EntityChunk,
+                &mut nbt.root_tag,
+                data_version,
+                &pumpkin_datafix::FixContext::default(),
+            );
 
         let pos_array = match (nbt.get_int("Position-X"), nbt.get_int("Position-Z")) {
             (Some(x), Some(z)) => [x, z],
@@ -1683,7 +1738,7 @@ impl ChunkEntityData {
             z: position.y,
             data: std::sync::Mutex::new(entities),
             live: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(upgraded),
         })
     }
 

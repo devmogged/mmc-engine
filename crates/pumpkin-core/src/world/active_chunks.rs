@@ -92,7 +92,6 @@ impl ActiveChunkTracker {
         *count -= 1;
         if *count == 0 {
             self.watcher_counts.remove(&pos);
-            self.loaded_active_chunks.remove(&pos);
             active_chunks.remove(&pos);
         }
     }

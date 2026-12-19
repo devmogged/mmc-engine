@@ -474,7 +474,6 @@ pub enum RuinedPortalPlacement {
     Underground,
     InNether,
 }
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuinedPortalSetup {
     pub placement: RuinedPortalPlacement,
@@ -486,7 +485,6 @@ pub struct RuinedPortalSetup {
     pub replace_with_blackstone: bool,
     pub weight: f32,
 }
-
 pub struct Structure {
     pub biomes: &'static str,
     pub step: GenerationStep,
@@ -1580,7 +1578,7 @@ impl Structure {
         setups: &[
             RuinedPortalSetup {
                 placement: RuinedPortalPlacement::Underground,
-                air_pocket_probability: 1.0f32,
+                air_pocket_probability: 1f32,
                 mossiness: 0.2f32,
                 overgrown: false,
                 vines: false,
@@ -1590,7 +1588,7 @@ impl Structure {
             },
             RuinedPortalSetup {
                 placement: RuinedPortalPlacement::OnLandSurface,
-                air_pocket_probability: 0.0f32,
+                air_pocket_probability: 0f32,
                 mossiness: 0.2f32,
                 overgrown: false,
                 vines: false,
@@ -1621,18 +1619,16 @@ impl Structure {
         biome_temp: None,
         cluster_probability: None,
         large_probability: None,
-        setups: &[
-            RuinedPortalSetup {
-                placement: RuinedPortalPlacement::PartlyBuried,
-                air_pocket_probability: 0.0f32,
-                mossiness: 0.0f32,
-                overgrown: false,
-                vines: false,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0f32,
-            },
-        ],
+        setups: &[RuinedPortalSetup {
+            placement: RuinedPortalPlacement::PartlyBuried,
+            air_pocket_probability: 0f32,
+            mossiness: 0f32,
+            overgrown: false,
+            vines: false,
+            can_be_cold: false,
+            replace_with_blackstone: false,
+            weight: 1f32,
+        }],
         structure_type: StructureType::RuinedPortal,
     };
     pub const RUINED_PORTAL_JUNGLE: Self = Structure {
@@ -1655,18 +1651,16 @@ impl Structure {
         biome_temp: None,
         cluster_probability: None,
         large_probability: None,
-        setups: &[
-            RuinedPortalSetup {
-                placement: RuinedPortalPlacement::OnLandSurface,
-                air_pocket_probability: 0.0f32,
-                mossiness: 0.8f32,
-                overgrown: true,
-                vines: true,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0f32,
-            },
-        ],
+        setups: &[RuinedPortalSetup {
+            placement: RuinedPortalPlacement::OnLandSurface,
+            air_pocket_probability: 0f32,
+            mossiness: 0.8f32,
+            overgrown: true,
+            vines: true,
+            can_be_cold: false,
+            replace_with_blackstone: false,
+            weight: 1f32,
+        }],
         structure_type: StructureType::RuinedPortal,
     };
     pub const RUINED_PORTAL_MOUNTAIN: Self = Structure {
@@ -1692,7 +1686,7 @@ impl Structure {
         setups: &[
             RuinedPortalSetup {
                 placement: RuinedPortalPlacement::InMountain,
-                air_pocket_probability: 1.0f32,
+                air_pocket_probability: 1f32,
                 mossiness: 0.2f32,
                 overgrown: false,
                 vines: false,
@@ -1702,7 +1696,7 @@ impl Structure {
             },
             RuinedPortalSetup {
                 placement: RuinedPortalPlacement::OnLandSurface,
-                air_pocket_probability: 0.0f32,
+                air_pocket_probability: 0f32,
                 mossiness: 0.2f32,
                 overgrown: false,
                 vines: false,
@@ -1733,18 +1727,16 @@ impl Structure {
         biome_temp: None,
         cluster_probability: None,
         large_probability: None,
-        setups: &[
-            RuinedPortalSetup {
-                placement: RuinedPortalPlacement::InNether,
-                air_pocket_probability: 0.0f32,
-                mossiness: 0.0f32,
-                overgrown: false,
-                vines: false,
-                can_be_cold: false,
-                replace_with_blackstone: true,
-                weight: 1.0f32,
-            },
-        ],
+        setups: &[RuinedPortalSetup {
+            placement: RuinedPortalPlacement::InNether,
+            air_pocket_probability: 0f32,
+            mossiness: 0f32,
+            overgrown: false,
+            vines: false,
+            can_be_cold: false,
+            replace_with_blackstone: true,
+            weight: 1f32,
+        }],
         structure_type: StructureType::RuinedPortal,
     };
     pub const RUINED_PORTAL_OCEAN: Self = Structure {
@@ -1767,18 +1759,16 @@ impl Structure {
         biome_temp: None,
         cluster_probability: None,
         large_probability: None,
-        setups: &[
-            RuinedPortalSetup {
-                placement: RuinedPortalPlacement::OnOceanFloor,
-                air_pocket_probability: 0.0f32,
-                mossiness: 0.8f32,
-                overgrown: false,
-                vines: false,
-                can_be_cold: true,
-                replace_with_blackstone: false,
-                weight: 1.0f32,
-            },
-        ],
+        setups: &[RuinedPortalSetup {
+            placement: RuinedPortalPlacement::OnOceanFloor,
+            air_pocket_probability: 0f32,
+            mossiness: 0.8f32,
+            overgrown: false,
+            vines: false,
+            can_be_cold: true,
+            replace_with_blackstone: false,
+            weight: 1f32,
+        }],
         structure_type: StructureType::RuinedPortal,
     };
     pub const RUINED_PORTAL_SWAMP: Self = Structure {
@@ -1801,18 +1791,16 @@ impl Structure {
         biome_temp: None,
         cluster_probability: None,
         large_probability: None,
-        setups: &[
-            RuinedPortalSetup {
-                placement: RuinedPortalPlacement::OnOceanFloor,
-                air_pocket_probability: 0.0f32,
-                mossiness: 0.5f32,
-                overgrown: false,
-                vines: true,
-                can_be_cold: false,
-                replace_with_blackstone: false,
-                weight: 1.0f32,
-            },
-        ],
+        setups: &[RuinedPortalSetup {
+            placement: RuinedPortalPlacement::OnOceanFloor,
+            air_pocket_probability: 0f32,
+            mossiness: 0.5f32,
+            overgrown: false,
+            vines: true,
+            can_be_cold: false,
+            replace_with_blackstone: false,
+            weight: 1f32,
+        }],
         structure_type: StructureType::RuinedPortal,
     };
     pub const SHIPWRECK: Self = Structure {

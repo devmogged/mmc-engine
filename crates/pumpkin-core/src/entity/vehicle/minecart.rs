@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
 use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
-use crate::entity::{Entity, EntityBase, living::LivingEntity, player::Player};
+use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use behavior::MinecartBehavior;
@@ -490,29 +490,8 @@ impl AbstractMinecart {
         );
     }
 
-    /// Vanilla `AbstractMinecartContainer.remove` with a destroying reason: a container cart
-    /// spills its items, whatever `doEntityDrops` says (MC-312690).
-    fn spill_contents(&self) {
-        let Some(container) = self.container() else {
-            return;
-        };
-        if !container.claim_drops() {
-            return;
-        }
-        let entity = &self.vehicle.entity;
-        let world = entity.world.load();
-        container.unpack_loot(&crate::world::loot::LootContextParameters {
-            world: Some(&world),
-            position: Some(entity.pos.load()),
-            ..Default::default()
-        });
-        let inventory: Arc<dyn Inventory> = container.clone();
-        world.scatter_inventory(&entity.block_pos.load(), &inventory);
-    }
-
     /// Vanilla `discard`.
     fn discard(&self) {
-        self.spill_contents();
         self.vehicle.entity.remove();
     }
 
@@ -587,33 +566,29 @@ impl AbstractMinecart {
         {
             return;
         }
-        self.spill_contents();
         self.vehicle.kill();
-        if !entity
-            .world
-            .load()
-            .level_info
-            .load()
-            .game_rules
-            .entity_drops
-        {
-            return;
-        }
-        let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
-        let extra = NATIVE_MINECART_HOOKS
-            .get()
-            .and_then(|hooks| (hooks.drop_items)(self, damage_type, &mut stack));
-        if let Some(custom_name) = entity.custom_name.load().as_ref() {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: custom_name.clone(),
-            });
-        }
-        // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
         let world = entity.world.load();
-        let position = entity.pos.load();
-        world.spawn_item_at(position, stack);
-        if let Some(extra) = extra {
-            world.spawn_item_at(position, extra);
+        if world.level_info.load().game_rules.entity_drops {
+            let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
+            let extra = NATIVE_MINECART_HOOKS
+                .get()
+                .and_then(|hooks| (hooks.drop_items)(self, damage_type, &mut stack));
+            if let Some(custom_name) = entity.custom_name.load().as_ref() {
+                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
+                    name: custom_name.clone(),
+                });
+            }
+            // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
+            let position = entity.pos.load();
+            world.spawn_item_at(position, stack);
+            if let Some(extra) = extra {
+                world.spawn_item_at(position, extra);
+            }
+        }
+        if self.container().is_some()
+            && let Some(player) = source.and_then(EntityBase::get_player)
+        {
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
     }
 }
@@ -625,6 +600,16 @@ impl EntityBase for AbstractMinecart {
             IN_WATER_GRAVITY
         } else {
             super::DEFAULT_GRAVITY
+        }
+    }
+
+    fn get_air_drag(&self) -> f64 {
+        f64::from(0.95f32)
+    }
+
+    fn on_remove(&self, reason: crate::entity::RemovalReason) {
+        if let Some(container) = self.container() {
+            container.drop_on_removal(&self.vehicle.entity, reason);
         }
     }
 
@@ -735,11 +720,12 @@ impl EntityBase for AbstractMinecart {
     }
 
     /// Vanilla `MinecartTNT.causeFallDamage`: a long fall sets the cart off.
-    fn cause_fall_damage(
+    fn cause_fall_damage_from(
         &self,
         caller: &dyn EntityBase,
         fall_distance: f64,
         damage_modifier: f32,
+        damage_type: DamageType,
     ) -> bool {
         if let MinecartKind::Tnt(minecart) = &self.kind
             && fall_distance >= tnt::FALL_EXPLODE_DISTANCE
@@ -750,7 +736,7 @@ impl EntityBase for AbstractMinecart {
         // Passengers take the fall too, even when the cart lands off the rails (MC-275743).
         self.vehicle
             .entity
-            .cause_fall_damage(fall_distance, damage_modifier)
+            .cause_fall_damage(fall_distance, damage_modifier, damage_type)
     }
 
     fn get_entity(&self) -> &Entity {
@@ -837,8 +823,8 @@ impl EntityBase for AbstractMinecart {
                 theirs.apply(other_entity);
             }
         } else {
-            this.push_by(push * -1.0);
-            other_entity.push_by(push * 0.25);
+            self.push_by(push * -1.0);
+            other.push_by(push * 0.25);
         }
     }
 
@@ -894,8 +880,7 @@ impl EntityBase for AbstractMinecart {
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
         if let MinecartKind::Tnt(minecart) = &self.kind
             && let Some(arrow) = source.filter(|source| {
-                is_abstract_arrow(source.get_entity().entity_type)
-                    && source.get_entity().is_on_fire()
+                is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
             })
         {
             let world = entity.world.load();
@@ -929,9 +914,8 @@ impl EntityBase for AbstractMinecart {
         true
     }
 
-    /// Vanilla `Entity.kill`, which a container cart's `remove` spills.
+    /// Vanilla `Entity.kill`; a container cart's contents drop in `on_remove`.
     fn kill(&self, _caller: &dyn EntityBase) {
-        self.spill_contents();
         self.vehicle.kill();
     }
 
@@ -966,17 +950,20 @@ impl EntityBase for AbstractMinecart {
     }
 
     /// Vanilla `AbstractMinecart.move`.
-    fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
         let entity = &self.vehicle.entity;
         match self.behavior {
             // Old movement: block effects follow every move.
             MinecartBehavior::Old => {
-                entity.move_entity(caller, motion);
-                entity.tick_block_collisions(caller);
+                entity.move_by(caller, mover, motion);
+                entity.apply_effects_from_blocks(caller);
             }
-            // TODO: vanilla clears `onRails` after a `MoverType.PISTON` move; needs piston
-            // entity moves to tell their mover type apart.
-            MinecartBehavior::New(_) => self.move_new(caller, motion),
+            MinecartBehavior::New(_) => {
+                self.move_new(caller, mover, motion);
+                if mover == MoverType::Piston {
+                    self.on_rails.store(false, Ordering::Relaxed);
+                }
+            }
         }
     }
 

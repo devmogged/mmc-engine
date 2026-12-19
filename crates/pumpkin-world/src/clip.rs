@@ -1,4 +1,5 @@
 use pumpkin_data::block_properties::{FacingHopper, HopperLikeProperties};
+use pumpkin_data::block_properties::ScaffoldingLikeProperties;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};
@@ -13,7 +14,7 @@ pub enum ClipBlock {
     Collider,
     /// Tests outline selection shapes (`BlockState::outline_shapes`).
     Outline,
-    /// Tests visual occlusion shapes (`BlockState::visual_shapes`) for line-of-sight.
+    /// Tests vanilla's visual occlusion shapes, which can differ from physical collision.
     Visual,
     /// Tests full block shape for blocks in `#minecraft:fall_damage_resetting`.
     FallDamageResetting,
@@ -39,6 +40,19 @@ pub struct ClipContext {
     pub to: Vector3<f64>,
     pub block: ClipBlock,
     pub fluid: ClipFluid,
+    visual_viewer: Option<VisualViewer>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VisualViewer {
+    bottom: f64,
+    descending: bool,
+}
+
+impl VisualViewer {
+    fn is_above(self, height: f64) -> bool {
+        self.bottom > height - f64::from(1.0e-5f32)
+    }
 }
 
 impl ClipContext {
@@ -54,7 +68,15 @@ impl ClipContext {
             to,
             block,
             fluid,
+            visual_viewer: None,
         }
+    }
+
+    /// Applies viewer-dependent visual shapes using the viewer's feet and descent input.
+    #[must_use]
+    pub const fn with_visual_viewer(mut self, bottom: f64, descending: bool) -> Self {
+        self.visual_viewer = Some(VisualViewer { bottom, descending });
+        self
     }
 }
 
@@ -219,24 +241,48 @@ pub fn intersects_aabb_with_hit(
 
 fn clip_block_shapes(
     shapes: impl Iterator<Item = BoundingBox>,
-    _state: &BlockState,
     block_pos: &BlockPos,
     from: Vector3<f64>,
     to: Vector3<f64>,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    let delta = to - from;
+    if delta.length_squared() < 1.0e-7 {
+        return None;
+    }
+
+    // VoxelShape.clip tests just inside the ray to distinguish entering a face from leaving it.
+    let probe_fraction = 0.001;
+    let probe = from + delta * probe_fraction;
+    let origin = block_pos.0.to_f64();
     let mut closest_hit: Option<(f64, BlockDirection, Vector3<f64>, bool)> = None;
-
     for shape in shapes {
-        let world_min = shape.min.add(&block_pos.0.to_f64());
-        let world_max = shape.max.add(&block_pos.0.to_f64());
+        let world_min = shape.min + origin;
+        let world_max = shape.max + origin;
+        if world_min.x <= probe.x
+            && probe.x < world_max.x
+            && world_min.y <= probe.y
+            && probe.y < world_max.y
+            && world_min.z <= probe.z
+            && probe.z < world_max.z
+        {
+            // Direction.getApproximateNearest narrows the delta before selecting its opposite face.
+            let face = BlockDirection::get_nearest(
+                f64::from(delta.x as f32),
+                f64::from(delta.y as f32),
+                f64::from(delta.z as f32),
+            )
+            .opposite();
+            return Some((probe_fraction, face, probe, true));
+        }
 
-        if let Some((t, dir, hit_pos, is_inside)) =
-            intersects_aabb_with_hit(from, to, world_min, world_max)
+        if let Some((t, dir, hit_pos, _)) = intersects_aabb_with_hit(from, to, world_min, world_max)
+            && t > 0.0
+            && t < 1.0
             && closest_hit
                 .as_ref()
                 .is_none_or(|(closest_t, _, _, _)| t < *closest_t)
         {
-            closest_hit = Some((t, dir, hit_pos, is_inside));
+            closest_hit = Some((t, dir, hit_pos, false));
         }
     }
 
@@ -250,6 +296,7 @@ fn clip_fluid(
     to: Vector3<f64>,
     fluid_mode: ClipFluid,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    // Vanilla `ClipContext.Fluid.canPick` tests the block state's fluid state.
     let should_clip = match fluid_mode {
         ClipFluid::None => false,
         ClipFluid::SourceOnly => {
@@ -275,6 +322,41 @@ fn clip_fluid(
     intersects_aabb_with_hit(from, to, world_min, world_max)
 }
 
+fn clip_visual_shape(
+    state: &BlockState,
+    block_pos: &BlockPos,
+    context: &ClipContext,
+) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    let block_y = f64::from(block_pos.0.y);
+    if let Some(viewer) = context.visual_viewer
+        && state.id.to_block() == &Block::SCAFFOLDING
+        && (viewer.descending || !viewer.is_above(block_y + 1.0))
+    {
+        // ScaffoldingBlock.getCollisionShape selects the bottom slab for this context.
+        const SHAPE_UNSTABLE_BOTTOM: BoundingBox = BoundingBox {
+            min: Vector3::new(0.0, 0.0, 0.0),
+            max: Vector3::new(1.0, 0.125, 1.0),
+        };
+        let props = ScaffoldingLikeProperties::from_state_id(state.id);
+        if props.distance != 0 && props.bottom && viewer.is_above(block_y) {
+            return clip_block_shapes(
+                std::iter::once(SHAPE_UNSTABLE_BOTTOM),
+                block_pos,
+                context.from,
+                context.to,
+            );
+        }
+        return None;
+    }
+
+    clip_block_shapes(
+        state.get_block_visual_shapes_at(block_pos),
+        block_pos,
+        context.from,
+        context.to,
+    )
+}
+
 fn check_block(
     accessor: &(impl BlockAccessor + ?Sized),
     block_pos: &BlockPos,
@@ -285,20 +367,19 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
-        ClipBlock::Collider | ClipBlock::Visual => clip_block_shapes(
+        ClipBlock::Collider => clip_block_shapes(
             state.get_block_collision_shapes_at(block_pos),
-            state,
             block_pos,
             from,
             to,
         ),
         ClipBlock::Outline => clip_block_shapes(
             state.get_block_outline_shapes_at(block_pos),
-            state,
             block_pos,
             from,
             to,
         ),
+        ClipBlock::Visual => clip_visual_shape(state, block_pos, context),
         ClipBlock::FallDamageResetting => {
             if Block::from_state_id(state.id)
                 .has_tag(&pumpkin_data::tag::Block::MINECRAFT_FALL_DAMAGE_RESETTING)

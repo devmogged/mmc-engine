@@ -218,6 +218,7 @@ macro_rules! from_grid_y {
     };
 }
 
+#[derive(Clone)]
 #[repr(align(32))]
 struct AquiferCellCache {
     px: [i32; 16],
@@ -267,6 +268,7 @@ pub(crate) fn clear_thread_local_aquifer_scratch() {
     });
 }
 
+#[derive(Clone)]
 pub struct WorldAquiferSampler {
     fluid_level_sampler: StandardChunkFluidLevelSampler,
     start_x: i32,

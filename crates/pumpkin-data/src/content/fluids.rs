@@ -131,6 +131,7 @@ impl Registry {
                 default_state_index,
                 flow: def.flow,
                 fast_lava_flow: def.flow,
+                liquid_block_source: None,
             })))
         };
         let source = make(

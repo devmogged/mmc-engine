@@ -226,6 +226,7 @@ pub struct MemoryStore {
     present_mask: u128,
     expiring_mask: u128,
     entries: Vec<(MemoryModuleId, MemorySlot)>,
+    pub(super) attack_target_revision: u64,
 }
 
 impl MemoryStore {
@@ -305,6 +306,13 @@ impl MemoryStore {
             .map(|(_, slot)| slot.time_to_live())
     }
 
+    /// A listener can clear an empty target or restore the same target during the event.
+    fn note_write(&mut self, id: MemoryModuleId) {
+        if id == types::ATTACK_TARGET.id() {
+            self.attack_target_revision = self.attack_target_revision.wrapping_add(1);
+        }
+    }
+
     pub fn set<T: MemoryValue>(&mut self, key: MemoryModuleType<T>, value: T) {
         self.set_with_expiry(key, value, NEVER_EXPIRE);
     }
@@ -326,6 +334,7 @@ impl MemoryStore {
         if (self.registered_mask & bit) == 0 {
             return;
         }
+        self.note_write(key.id);
         if value.is_empty_collection() {
             self.erase(key.id);
             return;
@@ -362,6 +371,9 @@ impl MemoryStore {
 
     pub fn erase(&mut self, id: MemoryModuleId) {
         let bit = id.bit();
+        if (self.registered_mask & bit) != 0 {
+            self.note_write(id);
+        }
         if (self.present_mask & bit) != 0 {
             if let Some(pos) = self
                 .entries
@@ -376,6 +388,7 @@ impl MemoryStore {
     }
 
     pub fn clear_all(&mut self) {
+        self.attack_target_revision = self.attack_target_revision.wrapping_add(1);
         self.entries.clear();
         self.present_mask = 0;
         self.expiring_mask = 0;

@@ -948,10 +948,14 @@ impl TrackedEntity {
                         entity.velocity.load(),
                         entity.yaw.load(),
                         entity.pitch.load(),
+                        entity.head_yaw.load(),
                         on_ground,
                     ),
                     world,
                 );
+                entity
+                    .last_sent_head_yaw
+                    .store(pack_degrees(entity.head_yaw.load()), Relaxed);
             }
         }
         None

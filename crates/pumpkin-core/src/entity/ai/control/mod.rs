@@ -9,6 +9,7 @@ pub mod body_rotation_control;
 pub mod fish_move_control;
 pub mod flying_move_control;
 pub mod ghast_move_control;
+pub mod guardian_move_control;
 pub mod happy_ghast_look_control;
 pub mod jump_control;
 pub mod look_control;
@@ -55,6 +56,7 @@ pub trait LookControlTrait: Control {
         None
     }
     fn tick(&mut self, mob: &dyn Mob);
+    fn is_looking_at_target(&self) -> bool;
 
     fn look_at_with_range(
         &mut self,

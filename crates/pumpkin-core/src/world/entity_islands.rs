@@ -20,23 +20,23 @@ use pumpkin_world::chunk::CHUNK_WIDTH;
 use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::velocity_transfer::PUSH_STRENGTH;
-use crate::entity::{EntityBase, tnt::TNTEntity};
-use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
-use crate::plugin::api::events::entity::{
-    entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
-    entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
-    pig_zombie_anger::PigZombieAngerEvent,
-    strider_temperature_change::StriderTemperatureChangeEvent,
+use crate::entity::{EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity};
+use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
+use crate::plugin::api::events::{
+    block::entity_block_form::EntityBlockFormEvent,
+    entity::{
+        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
+        StriderTemperatureChangeEvent,
+    },
+    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
+    world::GenericGameEvent,
 };
-use crate::plugin::api::events::vehicle::{
-    vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent,
-};
-use crate::plugin::server::packet::PacketSentEvent;
-use crate::server::Server;
+use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
 use crate::world::World;
 
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
-const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
+pub(crate) const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
@@ -165,21 +165,34 @@ impl Schedule {
 
 /// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
 /// so the tick runs in list order.
-// TODO: more events fire during entity ticks, e.g. `GenericGameEvent` from movement emission
-// and the damage and explosion events.
+// TODO: more events fire during entity ticks, e.g. the damage and explosion events.
 #[must_use]
-pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
-    let plugins = &server.plugin_manager;
+pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
+        || plugins.has_handlers::<EntityPoseChangeEvent>()
+        || plugins.has_handlers::<EntitySpawnEvent>()
+        || plugins.has_handlers::<GenericGameEvent>()
+        || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+}
+
+pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+    plugins.has_handlers::<BlockPhysicsEvent>()
+}
+
+/// Block effects another entity can trigger, and any notifications around the owner.
+pub struct PassiveBlockWrites {
+    pub blocks: BoundingBox,
+    pub notification_radius: f64,
 }
 
 /// What one entity can read or change next tick.
@@ -363,7 +376,10 @@ impl AuditedReach {
                         for y in min.y.max(start.y)..=max.y.min(end.y) {
                             for z in min.z.max(start.z)..=max.z.min(end.z) {
                                 let block = world.get_block(&BlockPos::new(x, y, z));
-                                if block.id == Block::END_GATEWAY.id {
+                                // Shrieker warnings can affect players beyond block-update reach.
+                                if block.id == Block::END_GATEWAY.id
+                                    || block.id == Block::SCULK_SHRIEKER.id
+                                {
                                     self.global = true;
                                 } else if changes_on_contact(block) {
                                     self.changes_blocks = true;
@@ -496,7 +512,10 @@ impl EntityReach {
             }
         }
         // Blast power and chained block effects can exceed the configured margins.
-        reach.global = entity.get_mob().is_some_and(|mob| {
+        // Wind charges can hit after gateway contact, and their impacts can trigger remote
+        // damage effects such as death protection teleports.
+        reach.global = entity.cast_any().is::<WindChargeEntity>()
+            || entity.get_mob().is_some_and(|mob| {
             crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
         }) || entity
             .cast_any()
@@ -578,6 +597,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     {
         links.push(leader.get_entity().entity_id);
     }
+    if let Some(bullet) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::shulker_bullet::ShulkerBulletEntity>(
+    ) && let Some(target) = bullet.target()
+    {
+        links.push(target.get_entity().entity_id);
+    }
     if let Some(mob) = entity.get_mob() {
         links.extend(mob.tick_links());
         if let Some(target) = mob.get_mob_entity().get_target() {
@@ -586,11 +612,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     }
     if let Some(living) = entity.get_living_entity() {
         // Kill credit on death.
-        links.extend(
-            living
-                .get_last_hurt_by_player()
-                .map(|player| player.entity_id()),
-        );
+        links.extend(living.player_kill_credit_id());
         links.extend(living.get_last_hurt_by_mob_id().filter(|id| *id != 0));
         // Last damaged target is checked for death during the living tick.
         links.extend(living.get_last_hurt_mob().map(|(id, _)| id));

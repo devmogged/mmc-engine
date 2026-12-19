@@ -1044,7 +1044,5 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             literal(target_name).then(make_target_arg(target_kind, "target").then(target_path_arg)),
         );
     }
-    data_cmd = data_cmd.then(modify_node);
-
-    dispatcher.register(data_cmd);
+    node
 }

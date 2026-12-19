@@ -237,7 +237,7 @@ pub(crate) fn initialize_native_entity(
     let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
         || {
             BLOCK_ENTITY_TYPES
-                .get(new.to_state().block_entity_type as usize)
+                .get(new.to_block().block_entity_type as usize)
                 .map(|name| format!("minecraft:{name}"))
         },
         |entry| entry.entity.map(str::to_owned),

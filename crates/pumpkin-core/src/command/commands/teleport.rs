@@ -1,3 +1,4 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use std::sync::Arc;
 
 use pumpkin_data::translation;
@@ -32,8 +33,8 @@ const ERROR_INVALID_POSITION: CommandErrorType<0> = CommandErrorType::new(
 fn teleport_target(
     target: &dyn EntityBase,
     pos: Vector3<f64>,
-    yaw: f32,
-    pitch: f32,
+    yaw: Option<f32>,
+    pitch: Option<f32>,
     world: &Arc<World>,
 ) -> bool {
     // Command teleports are never passenger transitions. Avoid sending a
@@ -47,7 +48,7 @@ fn teleport_target(
             return false; // A plugin cancelled the dismount.
         }
     }
-    target.teleport(pos, Some(yaw), Some(pitch), world.clone());
+    target.teleport_with_cause(pos, yaw, pitch, world.clone(), TeleportCause::Command);
     true
 }
 
@@ -89,10 +90,9 @@ impl CommandExecutor for SelfToPosExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        let yaw = entity.get_entity().yaw.load();
-        let pitch = entity.get_entity().pitch.load();
+        // Vanilla sends an omitted rotation as relative, so the client keeps its view.
         let world = context.source.world();
-        if !teleport_target(entity.as_ref(), pos, yaw, pitch, world) {
+        if !teleport_target(entity.as_ref(), pos, None, None, world) {
             return Ok(0);
         }
 
@@ -131,7 +131,7 @@ impl CommandExecutor for SelfToEntityExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        if !teleport_target(entity.as_ref(), pos, yaw, pitch, &world) {
+        if !teleport_target(entity.as_ref(), pos, Some(yaw), Some(pitch), &world) {
             return Ok(0);
         }
 
@@ -167,7 +167,7 @@ impl CommandExecutor for EntitiesToEntityExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        targets.retain(|target| teleport_target(target.as_ref(), pos, yaw, pitch, &world));
+        targets.retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), &world));
         if targets.is_empty() {
             return Ok(0);
         }
@@ -202,11 +202,8 @@ impl CommandExecutor for EntitiesToPosExecutor {
         }
 
         let world = context.source.world();
-        targets.retain(|target| {
-            let yaw = target.get_entity().yaw.load();
-            let pitch = target.get_entity().pitch.load();
-            teleport_target(target.as_ref(), pos, yaw, pitch, world)
-        });
+        // Vanilla sends an omitted rotation as relative, so the client keeps its view.
+        targets.retain(|target| teleport_target(target.as_ref(), pos, None, None, world));
         if targets.is_empty() {
             return Ok(0);
         }
@@ -250,7 +247,7 @@ impl CommandExecutor for EntitiesToPosWithRotationExecutor {
         let pitch = rot.x;
         let world = context.source.world();
 
-        targets.retain(|target| teleport_target(target.as_ref(), pos, yaw, pitch, world));
+        targets.retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), world));
         if targets.is_empty() {
             return Ok(0);
         }
@@ -300,7 +297,7 @@ impl CommandExecutor for EntitiesToPosFacingPosExecutor {
             };
             let looking_from = Vector3::new(pos.x, pos.y + eye_offset, pos.z);
             let (yaw, pitch) = yaw_pitch_facing_position(&looking_from, &facing_pos);
-            teleport_target(target.as_ref(), pos, yaw, pitch, world)
+            teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), world)
         });
         if targets.is_empty() {
             return Ok(0);
@@ -359,7 +356,7 @@ impl CommandExecutor for EntitiesToPosFacingEntityExecutor {
             };
             let looking_from = Vector3::new(pos.x, pos.y + eye_offset, pos.z);
             let (yaw, pitch) = yaw_pitch_facing_position(&looking_from, &facing_pos);
-            teleport_target(target.as_ref(), pos, yaw, pitch, world)
+            teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), world)
         });
         if targets.is_empty() {
             return Ok(0);

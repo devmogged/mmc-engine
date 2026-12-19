@@ -1,13 +1,7 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
-};
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_core::{
-    entity::{
-        Entity, EntityBase, RemovalReason, boss::wither::WitherEntity, living::LivingEntity,
-        r#type::from_type, vehicle::minecart::AbstractMinecart,
-    },
+    entity::{EntityBase, RemovalReason, r#type::from_type, vehicle::minecart::AbstractMinecart},
     server::Server,
     world::{BlockFlags, World},
 };

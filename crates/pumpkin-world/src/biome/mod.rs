@@ -15,6 +15,8 @@ use self::position_finder::default_distance_metric;
 use crate::generation::{
     native_biomes::Selection, noise::router::multi_noise_sampler::MultiNoiseSampler,
 };
+pub mod cached_chunk_resolver;
+pub mod custom;
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;
@@ -66,26 +68,27 @@ fn root_bounds_for(kind: FlatTreeKind) -> &'static FlatBiomeNode {
 }
 
 #[inline]
+/// 26.4 `Climate.Parameter.distance`: `max` is exclusive, so a point at `max` is 1 away.
 fn flat_node_squared_distance(node: &FlatBiomeNode, p: &[i32; 7]) -> i64 {
-    let d0 = (p[0] - i32::from(node.max[0]))
+    let d0 = (p[0] - i32::from(node.max[0]) + 1)
         .max(i32::from(node.min[0]) - p[0])
         .max(0) as i64;
-    let d1 = (p[1] - i32::from(node.max[1]))
+    let d1 = (p[1] - i32::from(node.max[1]) + 1)
         .max(i32::from(node.min[1]) - p[1])
         .max(0) as i64;
-    let d2 = (p[2] - i32::from(node.max[2]))
+    let d2 = (p[2] - i32::from(node.max[2]) + 1)
         .max(i32::from(node.min[2]) - p[2])
         .max(0) as i64;
-    let d3 = (p[3] - i32::from(node.max[3]))
+    let d3 = (p[3] - i32::from(node.max[3]) + 1)
         .max(i32::from(node.min[3]) - p[3])
         .max(0) as i64;
-    let d4 = (p[4] - i32::from(node.max[4]))
+    let d4 = (p[4] - i32::from(node.max[4]) + 1)
         .max(i32::from(node.min[4]) - p[4])
         .max(0) as i64;
-    let d5 = (p[5] - i32::from(node.max[5]))
+    let d5 = (p[5] - i32::from(node.max[5]) + 1)
         .max(i32::from(node.min[5]) - p[5])
         .max(0) as i64;
-    let d6 = (p[6] - i32::from(node.max[6]))
+    let d6 = (p[6] - i32::from(node.max[6]) + 1)
         .max(i32::from(node.min[6]) - p[6])
         .max(0) as i64;
     d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5 + d6 * d6
@@ -103,8 +106,8 @@ unsafe fn flat_node_squared_distance_avx2(
     use std::arch::x86_64::{
         __m128i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_unpackhi_epi64,
         _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
-        _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32, _mm256_srli_epi64,
-        _mm256_sub_epi32,
+        _mm256_add_epi32, _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32,
+        _mm256_set1_epi32, _mm256_srli_epi64, _mm256_sub_epi32,
     };
     // SAFETY: FlatBiomeNode is #[repr(C, align(32))] with 32 bytes total:
     // min starts at byte 0 (16 bytes readable: 0..14 = min[0..7], 14..16 = max[0], masked off by mask7).
@@ -117,7 +120,10 @@ unsafe fn flat_node_squared_distance_avx2(
     let minv = _mm256_cvtepi16_epi32(min128);
     let maxv = _mm256_cvtepi16_epi32(max128);
     let d = _mm256_max_epi32(
-        _mm256_max_epi32(_mm256_sub_epi32(pv, maxv), _mm256_sub_epi32(minv, pv)),
+        _mm256_max_epi32(
+            _mm256_add_epi32(_mm256_sub_epi32(pv, maxv), _mm256_set1_epi32(1)),
+            _mm256_sub_epi32(minv, pv),
+        ),
         zero,
     );
     let d = _mm256_and_si256(d, mask7);
@@ -373,6 +379,10 @@ pub(crate) fn seed_nether_cache_for_test(previous: Option<&'static BiomeTree>) {
             );
         }
     });
+}
+
+pub fn reset_last_biome_leaf() {
+    LAST_FLAT_LEAF.with_borrow_mut(|last_result| *last_result = None);
 }
 
 pub trait BiomeSupplier {

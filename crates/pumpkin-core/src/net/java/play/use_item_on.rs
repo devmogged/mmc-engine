@@ -109,6 +109,8 @@ impl JavaClient {
                 InteractAction::RightClickBlock,
                 block,
                 Some(position),
+                Some(face),
+                hand,
             );
 
             send_cancellable_blocking! {{
@@ -124,6 +126,11 @@ impl JavaClient {
                 }
             }}
 
+            // event may move the player or change it
+            if !Arc::ptr_eq(&player.world(), &world) {
+                return Ok(BlockActionResult::Fail);
+            }
+            let block = world.get_block(&position);
             if let Some(factory) = server
                 .block_registry
                 .get_screen_handler_factory(block, player, &position, server, &world)
@@ -154,6 +161,8 @@ impl JavaClient {
             InteractAction::RightClickBlock,
             block,
             Some(position),
+            Some(face),
+            hand,
         );
 
         send_cancellable_blocking! {{
@@ -175,6 +184,10 @@ impl JavaClient {
                 || !Arc::ptr_eq(&world, &player.world())
                 || !inventory.get_stack_in_hand(hand).are_equal(&before))
         {
+            return Ok(BlockActionResult::Fail);
+        }
+        // event may move the player
+        if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(BlockActionResult::Fail);
         }
 
@@ -264,7 +277,13 @@ impl JavaClient {
             );
             if result.consumes_action() {
                 gesture.finish_action();
-                trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+                // a block event may have moved the player; advancement reads the result
+                if Arc::ptr_eq(&player.world(), &world) {
+                    let block = world.get_block(&position);
+                    trigger_item_used_on_block_advancement(
+                        player, &world, &position, block, &before,
+                    );
+                }
                 if !matches!(result, BlockActionResult::ConsumeWithHandCommit) {
                     if block.id.as_u16() >= pumpkin_data::BlockId::COUNT
                         && !before.is_empty()
@@ -283,6 +302,10 @@ impl JavaClient {
                 }
                 return Ok(result);
             }
+            // a block event may have moved the player
+            if !Arc::ptr_eq(&player.world(), &world) {
+                return Ok(BlockActionResult::Fail);
+            }
         }
 
         if item.is_empty() {
@@ -291,6 +314,8 @@ impl JavaClient {
             return Ok(BlockActionResult::Pass);
         }
 
+        // fresh block: event and block handlers may change it
+        let block = world.get_block(&position);
         let item_result = if native_block_use || item.item != &Item::LEAD {
             server.item_registry.use_on_block_with_hand(
                 &mut item,
@@ -306,7 +331,10 @@ impl JavaClient {
             BlockActionResult::Pass
         };
 
-        if should_try_block_placement(&item_result) {
+        // use_on_block may have moved the player, skip placement and old-world reads
+        let still_in_world = Arc::ptr_eq(&player.world(), &world);
+
+        if still_in_world && should_try_block_placement(&item_result) {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {
@@ -372,7 +400,12 @@ impl JavaClient {
         if item_result.consumes_action() {
             gesture.finish_action();
         }
-        if item_result.consumes_action() || !item.are_equal(&before) {
+        // placement events may also have moved the player
+        if Arc::ptr_eq(&player.world(), &world)
+            && (item_result.consumes_action() || !item.are_equal(&before))
+        {
+            // fresh block: advancement reads the result
+            let block = world.get_block(&position);
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
         }
 
@@ -441,6 +474,10 @@ impl JavaClient {
         if matches!(result, BlockActionResult::PassToDefaultBlockAction)
             && equipment_slot == &EquipmentSlot::MAIN_HAND
         {
+            // use_with_item may have moved the player; skip default action in the old world
+            if !Arc::ptr_eq(&player.world(), world) {
+                return BlockActionResult::Pass;
+            }
             let result = server.block_registry.on_use(
                 block,
                 player,
@@ -587,16 +624,18 @@ fn sync_used_hand_item(
     hand: Hand,
     slot_index: usize,
     before: &ItemStack,
-    after: ItemStack,
+    after: &ItemStack,
 ) {
-    if after.are_equal(before) {
+    let inventory = player.inventory();
+    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
+    else {
         return;
-    }
+    };
 
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
-    if before.is_damageable() && after.is_empty() {
-        let slot = if slot_index == player.inventory.get_selected_slot() as usize {
+    if before.is_damageable() && stack.is_empty() {
+        let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
             &EquipmentSlot::OFF_HAND
@@ -609,6 +648,11 @@ fn sync_used_hand_item(
         );
     }
 
-    player.inventory().set_stack_in_hand(hand, after.clone());
-    player.sync_hand_slot(slot_index, after);
+    // the Broken statistic event may change the slot
+    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
+    else {
+        return;
+    };
+    inventory.set_stack(slot_index, stack.clone());
+    player.sync_hand_slot(slot_index, stack);
 }

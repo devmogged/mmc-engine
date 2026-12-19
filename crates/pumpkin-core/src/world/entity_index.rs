@@ -488,6 +488,8 @@ struct Index {
     listeners: Vec<usize>,
     /// Entities that may return `is_collidable(..) == true`, in slot order.
     collidables: Vec<usize>,
+    // Parts can extend beyond the parent box. Keep them out of ticking and saving.
+    parts: Vec<Weak<dyn EntityBase>>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
     chunk_cols: FxHashMap<ChunkCol, Vec<usize>>,
@@ -520,6 +522,7 @@ impl Index {
         self.bounds.clear();
         self.listeners.clear();
         self.collidables.clear();
+        self.parts.clear();
         self.generation = store.for_each_live_with_generation(|registered| {
             self.push_entity(registered);
         });
@@ -532,8 +535,11 @@ impl Index {
         // The first in list order wins, like a linear search.
         self.uuids.entry(entity.entity_uuid).or_insert(slot);
         self.types.push(entity.entity_type);
-        if registered.get_mob().is_some_and(has_game_event_listener) {
-            self.listeners.push(slot);
+        if let Some(mob) = registered.get_mob() {
+            if has_game_event_listener(mob) {
+                self.listeners.push(slot);
+            }
+            mob.collect_sub_entities(&mut self.parts);
         }
         if super::World::entity_may_be_collidable(registered.as_ref()) {
             self.collidables.push(slot);
@@ -551,6 +557,7 @@ impl Index {
     }
 
     fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
+        self.parts.retain(|part| part.strong_count() > 0);
         let Some(slot) = self.slots.remove(&entity_id) else {
             return;
         };
@@ -1045,14 +1052,51 @@ impl PlayerIndex {
     }
 }
 
+/// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
+pub struct PendingUuidGuard<'a> {
+    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
+    uuid: Uuid,
+}
+
+impl Drop for PendingUuidGuard<'_> {
+    fn drop(&mut self) {
+        self.pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.uuid);
+    }
+}
+
 /// Live broad phase for the world's non-player entity queries.
 #[derive(Default)]
 pub struct EntityIndex {
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
+    pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
+    /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
+    pub fn try_claim_entity_uuid(
+        &self,
+        uuid: Uuid,
+        is_taken: impl FnOnce() -> bool,
+    ) -> Option<PendingUuidGuard<'_>> {
+        let mut pending = self
+            .pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.contains(&uuid) || is_taken() {
+            return None;
+        }
+        pending.insert(uuid);
+        drop(pending);
+        Some(PendingUuidGuard {
+            pending_uuids: &self.pending_uuids,
+            uuid,
+        })
+    }
+
     fn with_index<T>(&self, store: &EntityStore, query: impl FnOnce(&Index) -> T) -> T {
         let generation = store.generation();
         let index = self
@@ -1259,7 +1303,33 @@ impl EntityIndex {
         store: &EntityStore,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
-        self.query_types(store, area, |_| true)
+        let mut found = self.query_types_vec(store, area, |_| true);
+        if !store.is_empty() {
+            // Parts can extend beyond the parent box, so they are matched on their own.
+            self.with_index(store, |index| {
+                found.extend(
+                    index
+                        .parts
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .filter(|part| part.get_entity().bounding_box.load().intersects(&area)),
+                );
+            });
+        }
+        found.into_iter()
+    }
+
+    pub(super) fn part_by_id(&self, store: &EntityStore, id: i32) -> Option<Arc<dyn EntityBase>> {
+        if store.is_empty() {
+            return None;
+        }
+        self.with_index(store, |index| {
+            index
+                .parts
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|part| part.get_entity().entity_id == id)
+        })
     }
 
     /// Like [`Self::query`], limited to entity types that pass `matches`.

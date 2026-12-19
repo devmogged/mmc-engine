@@ -1,6 +1,6 @@
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
-use crate::block_properties::{COLLISION_SHAPES, NoteblockInstrument, SOUND_TYPES};
+use crate::block_properties::{COLLISION_SHAPES, SOUND_TYPES};
 use crate::blocks::SuffocationPredicate;
 use crate::sound::Sound;
 use crate::tag::{self, Taggable};
@@ -19,25 +19,16 @@ pub struct BlockState {
     pub state_flags: u16,
     /// Cached flags for each of the 6 sides to speed up ambient occlusion and face culling.
     pub side_flags: u8,
-    /// The note block instrument produced when this block is placed underneath one.
-    pub instrument: NoteblockInstrument,
     /// The light level emitted by this block, ranging from 0 to 15.
     pub luminance: u8,
-    /// Defines how the block reacts to being pushed or pulled by a piston.
-    pub piston_behavior: PistonBehavior,
-    /// Overrides the base block hardness for this specific state if necessary.
-    pub hardness: f32,
     /// Compact handle into `SHAPE_INDEX_POOL` for physical entity collisions.
     pub collision_shapes: ShapeSlice,
     /// Compact handle into `SHAPE_INDEX_POOL` for the selection highlight box.
     pub outline_shapes: ShapeSlice,
     /// How much light is subtracted as it passes through this block (0 for transparent, 15 for opaque).
     pub opacity: u8,
-    /// Index into [`SOUND_TYPES`], see [`Self::get_sound_type`].
+    /// Index into [`SOUND_TYPES`], or `u8::MAX` for a silent state. See [`Self::get_sound_type`].
     pub sound_type: u8,
-    /// The ID of the block entity associated with this state.
-    /// Set to `u16::MAX` if the block does not hold NBT data.
-    pub block_entity_type: u16,
 }
 
 /// Compact 2-byte handle into [`crate::block_properties::SHAPE_INDEX_POOL`]
@@ -79,7 +70,7 @@ impl ShapeSlice {
     }
 }
 
-const _: () = assert!(std::mem::size_of::<BlockState>() == 24);
+const _: () = assert!(std::mem::size_of::<BlockState>() == 16);
 
 /// Helper struct to ensure the validity of `BlockStateIds` parsed from external sources.
 /// Every [`BlockStateId`] is guaranteed to correspond to a valid [`BlockState`].
@@ -113,21 +104,34 @@ impl CompactBlockStateId {
     }
 }
 
-/// Vanilla `SoundType`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
+/// Vanilla `BlockSoundSet`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
 #[derive(Clone, Debug)]
 pub struct SoundType {
-    /// The vanilla `SoundType` constant name, e.g. `WOOD`.
+    /// The `block_sound_set` registry id, e.g. `minecraft:wood`. Empty for [`Self::EMPTY`].
     pub name: &'static str,
     pub volume: f32,
     pub pitch: f32,
-    pub break_sound: Sound,
-    pub step_sound: Sound,
-    pub place_sound: Sound,
-    pub hit_sound: Sound,
-    pub fall_sound: Sound,
+    pub break_sound: Option<Sound>,
+    pub step_sound: Option<Sound>,
+    pub place_sound: Option<Sound>,
+    pub hit_sound: Option<Sound>,
+    pub fall_sound: Option<Sound>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl SoundType {
+    pub const EMPTY: Self = Self {
+        name: "",
+        volume: 1.0,
+        pitch: 1.0,
+        break_sound: None,
+        step_sound: None,
+        place_sound: None,
+        hit_sound: None,
+        fall_sound: None,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PistonBehavior {
     Normal,
@@ -183,17 +187,16 @@ impl BlockState {
     }
 
     pub(crate) const fn copy_material(&mut self, template: &Self) {
-        self.instrument = template.instrument;
-        self.hardness = template.hardness;
         self.sound_type = template.sound_type;
         self.state_flags =
             (self.state_flags & !TOOL_REQUIRED) | (template.state_flags & TOOL_REQUIRED);
     }
 
     /// Vanilla `BlockState.hasBlockEntity`.
+    #[inline]
     #[must_use]
-    pub const fn has_block_entity(&self) -> bool {
-        self.block_entity_type != u16::MAX
+    pub fn has_block_entity(&self) -> bool {
+        Block::from_state_id(self.id).has_block_entity()
     }
 
     #[must_use]
@@ -318,6 +321,12 @@ impl BlockState {
         }
     }
 
+    /// Vanilla `BlockState.useShapeForLightOcclusion`.
+    #[must_use]
+    pub const fn use_shape_for_light_occlusion(&self) -> bool {
+        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
+    }
+
     #[must_use]
     pub const fn is_waterlogged(&self) -> bool {
         self.state_flags & IS_WATERLOGGED != 0
@@ -340,7 +349,66 @@ impl BlockState {
         if let Some(profile) = self.custom_sound_profile() {
             return profile;
         }
-        &SOUND_TYPES[self.sound_type as usize]
+        SOUND_TYPES
+            .get(self.sound_type as usize)
+            .unwrap_or(&SoundType::EMPTY)
+    }
+
+    /// Whether the collision shape covers a complete block face, vanilla `Block.isFaceFull`.
+    pub fn is_collision_face_full(&self, face: BlockDirection) -> bool {
+        self.is_full_cube()
+            || Self::collision_shape_is_face_full(self.get_block_collision_shapes(), face)
+    }
+
+    /// Checks a collision shape's face, including entity-dependent shapes.
+    pub fn collision_shape_is_face_full(
+        shapes: impl Iterator<Item = BoundingBox>,
+        face: BlockDirection,
+    ) -> bool {
+        use pumpkin_util::math::vector3::Axis;
+        let axis: Axis = face.to_axis().into();
+        let [first, second] = Axis::excluding(axis);
+        let positive = face.to_offset().get_axis(axis) > 0;
+        let mut boxes = Vec::new();
+        let mut xs = vec![0.0, 1.0];
+        let mut zs = vec![0.0, 1.0];
+        for shape in shapes {
+            if (positive && (shape.min.get_axis(axis) >= 1.0 || shape.max.get_axis(axis) < 1.0))
+                || (!positive
+                    && (shape.max.get_axis(axis) <= 0.0 || shape.min.get_axis(axis) > 0.0))
+            {
+                continue;
+            }
+            let (x0, x1) = (
+                shape.min.get_axis(first).max(0.0),
+                shape.max.get_axis(first).min(1.0),
+            );
+            let (z0, z1) = (
+                shape.min.get_axis(second).max(0.0),
+                shape.max.get_axis(second).min(1.0),
+            );
+            if x0 < x1 && z0 < z1 {
+                xs.push(x0);
+                xs.push(x1);
+                zs.push(z0);
+                zs.push(z1);
+                boxes.push((x0, x1, z0, z1));
+            }
+        }
+        if boxes.is_empty() {
+            return false;
+        }
+        xs.sort_by(f64::total_cmp);
+        zs.sort_by(f64::total_cmp);
+        xs.dedup();
+        zs.dedup();
+        xs.windows(2).all(|xw| {
+            zs.windows(2).all(|zw| {
+                boxes.iter().any(|&(x0, x1, z0, z1)| {
+                    x0 <= xw[0] && xw[1] <= x1 && z0 <= zw[0] && zw[1] <= z1
+                })
+            })
+        })
     }
 
     #[cfg(feature = "item")]
@@ -363,6 +431,12 @@ impl BlockState {
     ) -> impl Iterator<Item = BoundingBox> + '_ {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
         self.get_block_collision_shapes()
+            .map(move |shape| shape.shift(offset))
+    }
+
+    pub fn get_block_visual_shapes_at(&self, pos: &BlockPos) -> impl Iterator<Item = BoundingBox> {
+        let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
+        self.shapes(self.visual_shapes(), false)
             .map(move |shape| shape.shift(offset))
     }
 
@@ -687,7 +761,8 @@ const IS_SOLID_RENDER: u16 = 1 << 10;
 const CAN_OCCLUDE: u16 = 1 << 11;
 pub(crate) const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
 // codegen flag
-const IS_WATERLOGGED: u16 = 1 << 13;
+const USE_SHAPE_FOR_LIGHT_OCCLUSION: u16 = 1 << 13;
+const IS_WATERLOGGED: u16 = 1 << 14;
 
 // side_flags
 const DOWN_SIDE_SOLID: u8 = 1 << 0;

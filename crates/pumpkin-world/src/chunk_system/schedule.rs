@@ -60,6 +60,11 @@ impl Ord for TaskHeapNode {
     }
 }
 
+enum BlockedStage {
+    MissingBiome(Box<str>),
+    FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+}
+
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
@@ -81,6 +86,8 @@ pub struct GenerationSchedule {
     /// one or more of their required neighbor chunks haven't been delivered yet.
     /// Parked here and re-queued by `check_waiting_tasks()` as chunk data arrives.
     waiting_for_chunks: HashSetType<NodeKey>,
+    // Retain the last valid stage until the missing biome or failed generator changes.
+    blocked_stages: HashMapType<NodeKey, BlockedStage>,
 
     io_lock: IOLock,
     running_task_count: u16,
@@ -236,6 +243,7 @@ impl GenerationSchedule {
                     chunks_with_scheduled_ticks: level_sched.chunks_with_scheduled_ticks.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
+                    blocked_stages: HashMapType::default(),
                     io_lock,
                     running_task_count: 0,
                     running_gen_count: 0,
@@ -377,13 +385,14 @@ impl GenerationSchedule {
     }
 
     /// TODO: will remove at some point
-    pub(crate) fn restore_ready_tasks(
+    fn restore_ready_tasks(
         graph: &mut DAG,
         queue: &mut BinaryHeap<TaskHeapNode>,
         chunk_map: &HashMap<ChunkPos, ChunkHolder>,
         last_level: &ChunkLevel,
         last_high_priority: &[ChunkPos],
         waiting_for_chunks: &HashSetType<NodeKey>,
+        blocked_stages: &HashMapType<NodeKey, BlockedStage>,
     ) -> usize {
         debug_assert!(queue.is_empty());
 
@@ -394,6 +403,7 @@ impl GenerationSchedule {
             if node.stage == StagedChunkEnum::None
                 || node.in_flight
                 || waiting_for_chunks.contains(&key)
+                || blocked_stages.contains_key(&key)
             {
                 continue;
             }
@@ -715,6 +725,24 @@ impl GenerationSchedule {
                 self.dependency_gc_pending = true;
             }
             holder.target_stage = new_stage;
+            if holder.refused {
+                if new_stage == StagedChunkEnum::None {
+                    if holder.dependency_stage != StagedChunkEnum::None {
+                        let has_valid_task = self.graph.prune_edge_chain(&mut holder.occupied_by);
+                        if !has_valid_task {
+                            holder.dependency_stage = StagedChunkEnum::None;
+                        }
+                    }
+                    if holder.dependency_stage != StagedChunkEnum::None {
+                        self.chunk_map.insert(pos, holder);
+                    }
+                } else {
+                    self.listener
+                        .fail_single_chunk_listeners(pos, "Chunk has an unsupported DataVersion");
+                    self.chunk_map.insert(pos, holder);
+                }
+                continue;
+            }
 
             // Effective target is what we actually need to schedule tasks up to.
             let effective_old = old_stage.max(holder.dependency_stage);
@@ -1024,11 +1052,13 @@ impl GenerationSchedule {
         }
     }
 
-    fn process_unload_queue(&mut self) {
+    fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
             return;
         }
         self.heap_trim_pending = true;
+
+        let hook = level.chunk_save_hook();
 
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
@@ -1044,6 +1074,23 @@ impl GenerationSchedule {
                 continue;
             }
             if !holder.occupied.is_null() {
+                self.chunk_map.insert(pos, holder);
+                self.unload_chunks.insert(pos);
+                continue;
+            }
+
+            // Keep the reservation check and unpublication atomic without
+            // changing the order of task cleanup and the unload notification.
+            let finishing = holder.public.then(|| {
+                level
+                    .finishing_veins
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            if finishing
+                .as_ref()
+                .is_some_and(|reserved| reserved.contains(&pos))
+            {
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;
@@ -1068,6 +1115,7 @@ impl GenerationSchedule {
             {
                 snapshot(chunk);
             }
+            drop(finishing);
 
             // Publish queue admission before a snapshot reader can observe the
             // chunk as dormant. The reader waits for this write, not generation.
@@ -1080,6 +1128,9 @@ impl GenerationSchedule {
                 };
                 let dirty = match &chunk {
                     Chunk::Level(chunk) => {
+                        if let Some(hook) = hook.as_ref() {
+                            hook.before_chunk_save(chunk, true);
+                        }
                         chunk.is_dirty()
                             && (!self.elide_untouched_chunks || chunk.is_modified_since_gen())
                     }
@@ -1106,6 +1157,12 @@ impl GenerationSchedule {
             return;
         }
         if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
+            if let WriteRequest::Chunks(chunks) = &e.0 {
+                super::worker_logic::release_chunk_writes(
+                    &self.io_lock,
+                    chunks.iter().map(|(pos, _)| *pos),
+                );
+            }
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
                 e
@@ -1113,11 +1170,17 @@ impl GenerationSchedule {
         }
     }
 
-    fn save_all_chunk(&mut self, save_proto_chunk: bool) {
+    fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
+        let hook = level.chunk_save_hook();
 
         for (pos, holder) in &mut self.chunk_map {
             if let Some(chunk) = &holder.chunk {
+                if let Chunk::Level(sync_chunk) = chunk
+                    && let Some(hook) = hook.as_ref()
+                {
+                    hook.before_chunk_save(sync_chunk, false);
+                }
                 let should_save = match chunk {
                     Chunk::Level(sync_chunk) => {
                         sync_chunk.is_dirty()
@@ -1163,11 +1226,92 @@ impl GenerationSchedule {
         );
 
         if let Err(e) = self.io_write.blocking_send(WriteRequest::Chunks(chunks)) {
+            if let WriteRequest::Chunks(chunks) = &e.0 {
+                super::worker_logic::release_chunk_writes(
+                    &self.io_lock,
+                    chunks.iter().map(|(pos, _)| *pos),
+                );
+            }
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
     }
 
+    fn park_stage(
+        &mut self,
+        pos: ChunkPos,
+        stage: StagedChunkEnum,
+        reason: BlockedStage,
+        chunk: Option<Chunk>,
+    ) {
+        if let Some(holder) = self.chunk_map.get_mut(&pos) {
+            holder.chunk = chunk;
+            let task = holder.tasks[stage as usize];
+            if let Some(node) = self.graph.nodes.get_mut(task) {
+                node.in_flight = false;
+                self.blocked_stages.insert(task, reason);
+            }
+            let occupied = std::mem::replace(&mut holder.occupied, NodeKey::null());
+            self.drop_node(occupied);
+        }
+    }
+
+    fn retry_blocked_stages(&mut self, level: &Level) {
+        self.blocked_stages.retain(|&task, reason| {
+            let Some(node) = self.graph.nodes.get_mut(task) else {
+                return false;
+            };
+            let blocked = match reason {
+                BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
+                BlockedStage::FailedNoise(generator) => {
+                    level
+                        .world_gen_if_initialized()
+                        .is_some_and(|current| std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&current)))
+                }
+            };
+            if blocked {
+                return true;
+            }
+            if node.in_degree == 0 && !node.in_queue {
+                node.in_queue = true;
+                self.queue.push(TaskHeapNode(
+                    Self::calc_priority(
+                        &self.last_level,
+                        &self.last_high_priority,
+                        node.pos,
+                        node.stage,
+                    ),
+                    task,
+                ));
+            }
+            false
+        });
+
+        if self.blocked_stages.is_empty() || !self.listener.has_pending_requests() {
+            return;
+        }
+        // Release requests for blocked chunks and their dependants without generating replacements.
+        let mut pending: Vec<_> = self.blocked_stages.keys().copied().collect();
+        let mut seen = HashSetType::default();
+        let mut blocked = HashSetType::default();
+        while let Some(task) = pending.pop() {
+            let Some(node) = self.graph.nodes.get(task) else {
+                continue;
+            };
+            if !seen.insert(task) {
+                continue;
+            }
+            blocked.insert(node.pos);
+            let mut edge = node.edge;
+            while let Some(next) = self.graph.edges.get(edge) {
+                pending.push(next.to);
+                edge = next.next;
+            }
+        }
+        self.listener.cancel_blocked(&blocked);
+    }
+
     fn drop_node(&mut self, node: NodeKey) {
+        self.blocked_stages.remove(&node);
         let Some(old) = self.graph.nodes.remove(node) else {
             return;
         };
@@ -1177,7 +1321,10 @@ impl GenerationSchedule {
             if let Some(node) = self.graph.nodes.get_mut(cur.to) {
                 debug_assert!(node.in_degree >= 1);
                 node.in_degree -= 1;
-                if node.in_degree == 0 && !node.in_queue {
+                if node.in_degree == 0
+                    && !node.in_queue
+                    && !self.blocked_stages.contains_key(&cur.to)
+                {
                     self.queue.push(TaskHeapNode(
                         Self::calc_priority(
                             &self.last_level,
@@ -1263,6 +1410,27 @@ impl GenerationSchedule {
 
                 // A new chunk arrived — unblock any waiting generation tasks
                 self.check_waiting_tasks();
+            }
+            RecvChunk::MissingCustomBiome(name) => {
+                warn!("Chunk {pos:?} is waiting for custom biome {name}");
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Empty,
+                    BlockedStage::MissingBiome(name),
+                    None,
+                );
+            }
+            RecvChunk::NoiseFailed(mut cache, generator) => {
+                // Noise owns only the center. Retrying a fuel-exhausted worker immediately
+                // would keep the scheduler busy and never release dependent requests.
+                self.running_gen_count -= 1;
+                warn!("Custom noise failed without a fallback at {pos:?}");
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Noise,
+                    BlockedStage::FailedNoise(generator),
+                    cache.chunks.pop(),
+                );
             }
             RecvChunk::Generation(data) => {
                 let mut dx = 0;
@@ -1455,6 +1623,40 @@ impl GenerationSchedule {
                     error!("Failed to find holder for failed chunk {:?}", pos);
                 }
             }
+            RecvChunk::UnsupportedVersion {
+                pos: fail_pos,
+                error,
+            } => {
+                error!(
+                    "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
+                    fail_pos, error
+                );
+                self.listener.fail_single_chunk_listeners(fail_pos, &error);
+                if let Some(mut holder) = self.chunk_map.remove(&pos) {
+                    if !holder.occupied.is_null() {
+                        if self.graph.nodes.contains_key(holder.occupied) {
+                            self.drop_node(holder.occupied);
+                        }
+                        holder.occupied = NodeKey::null();
+                    }
+                    for i in 0..holder.tasks.len() {
+                        if !holder.tasks[i].is_null() {
+                            self.waiting_for_chunks.remove(&holder.tasks[i]);
+                            self.drop_node(holder.tasks[i]);
+                            holder.tasks[i] = NodeKey::null();
+                        }
+                    }
+                    holder.current_stage = StagedChunkEnum::None;
+                    holder.chunk = None;
+                    holder.refused = true;
+                    // Keep the holder while ticket bookkeeping still tracks a non-None stage.
+                    if holder.target_stage != StagedChunkEnum::None
+                        || holder.dependency_stage != StagedChunkEnum::None
+                    {
+                        self.chunk_map.insert(pos, holder);
+                    }
+                }
+            }
         }
         self.running_task_count -= 1;
     }
@@ -1469,13 +1671,47 @@ impl GenerationSchedule {
         loop {
             if level.should_unload.swap(false, Relaxed) {
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
+                self.process_unload_queue(level);
+                // SlotMap retains its high-water capacity and dead `occupied_by` edges until
+                // reset. Once no nodes or queued/in-flight tasks remain, clear stale holder keys
+                // and drop the DAG even while chunks stay loaded.
+                if self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && self.graph.nodes.is_empty()
+                    && (self.graph.edges.capacity() > 0 || self.graph.nodes.capacity() > 0)
+                {
+                    for holder in self.chunk_map.values_mut() {
+                        holder.occupied = NodeKey::null();
+                        holder.occupied_by = EdgeKey::null();
+                        holder.tasks = [NodeKey::null(); StagedChunkEnum::COUNT];
+                    }
+                    self.graph = DAG::default();
+                }
+                if self.chunk_map.is_empty()
+                    && self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.unload_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && (self.chunk_map.capacity() > 0
+                        || self.queue.capacity() > 0
+                        || self.waiting_for_chunks.capacity() > 0
+                        || self.unload_chunks.capacity() > 0)
+                {
+                    self.chunk_map.shrink_to_fit();
+                    self.queue.shrink_to_fit();
+                    self.waiting_for_chunks.shrink_to_fit();
+                    self.unload_chunks.shrink_to_fit();
+                    self.generation_pool.spawn_broadcast(|_| {
+                        crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
+                    });
+                }
             }
             if level.should_save.swap(false, Relaxed) {
-                self.save_all_chunk(false);
+                self.save_all_chunk(false, level);
             }
             while let Some(reply) = level.flush_requests.pop() {
-                self.save_all_chunk(false);
+                self.save_all_chunk(false, level);
                 if self
                     .io_write
                     .blocking_send(WriteRequest::Flush(reply))
@@ -1487,8 +1723,8 @@ impl GenerationSchedule {
             if level.shut_down_chunk_system.load(Relaxed) {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
-                self.save_all_chunk(true);
+                self.process_unload_queue(level);
+                self.save_all_chunk(true, level);
                 break;
             }
 
@@ -1509,7 +1745,7 @@ impl GenerationSchedule {
             // is what puts stale dependency holders into the queue in the first place.
             if self.last_unload.elapsed() >= std::time::Duration::from_secs(1) {
                 self.garbage_collect_dependencies();
-                self.process_unload_queue();
+                self.process_unload_queue(level);
                 self.check_waiting_tasks();
                 if self.heap_trim_pending
                     && self.running_gen_count == 0
@@ -1552,7 +1788,6 @@ impl GenerationSchedule {
                             crate::generation::noise::router::density_volume::clear_thread_local_density_pool();
                             crate::generation::noise::aquifer_sampler::clear_thread_local_aquifer_scratch();
                             crate::generation::carver::clear_thread_local_carving_mask();
-                            crate::generation::feature::features::ore::clear_thread_local_ore_scratch();
                             crate::biome::clear_thread_local_biome_cache();
                         };
                         if let Some(pool) = SHARED_GENERATION_POOL.get() {
@@ -1573,6 +1808,7 @@ impl GenerationSchedule {
                     self.heap_trim_pending = false;
                     self.last_heap_trim = std::time::Instant::now();
                 }
+                self.retry_blocked_stages(level);
                 self.last_unload = std::time::Instant::now();
             }
 
@@ -1608,7 +1844,7 @@ impl GenerationSchedule {
                 if level.shut_down_chunk_system.load(Relaxed) {
                     self.queue.push(task);
                     info!("Shutdown detected during task processing, saving chunks...");
-                    self.save_all_chunk(true);
+                    self.save_all_chunk(true, level);
                     break 'out2;
                 }
 
@@ -1621,7 +1857,7 @@ impl GenerationSchedule {
 
                 if let Some(node) = self.graph.nodes.get_mut(task.1) {
                     node.in_queue = false;
-                    if node.in_degree != 0 {
+                    if node.in_degree != 0 || self.blocked_stages.contains_key(&task.1) {
                         continue;
                     }
                     if node.stage != StagedChunkEnum::Empty
@@ -1703,7 +1939,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true);
+                            self.save_all_chunk(true, level);
                             break 'out2;
                         }
                     } else {
@@ -1715,7 +1951,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true);
+                            self.save_all_chunk(true, level);
                             break 'out2;
                         }
 
@@ -1847,7 +2083,7 @@ impl GenerationSchedule {
                     .is_err()
             {
                 info!("IO read thread closed, saving remaining chunks...");
-                self.save_all_chunk(true);
+                self.save_all_chunk(true, level);
             }
 
             // 5. Wait for work or results
@@ -1882,6 +2118,7 @@ impl GenerationSchedule {
                             &self.last_level,
                             &self.last_high_priority,
                             &self.waiting_for_chunks,
+                            &self.blocked_stages,
                         )
                     } else {
                         0
@@ -1898,9 +2135,15 @@ impl GenerationSchedule {
                         }
                         continue;
                     }
-                    debug_assert!(self.debug_check());
+                    if self.blocked_stages.is_empty() {
+                        debug_assert!(self.debug_check());
+                    }
                     debug_assert_eq!(self.running_task_count, 0);
-                    if self.resort_work(self.send_level.wait_and_get(level)) {
+                    let changes = self.send_level.wait_and_get(level);
+                    if matches!(changes, (None, None)) {
+                        level.world_gen().trim_idle_workers();
+                    }
+                    if self.resort_work(changes) {
                         self.check_waiting_tasks();
                     }
                 }

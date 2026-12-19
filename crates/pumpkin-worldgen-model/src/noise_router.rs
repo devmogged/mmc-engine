@@ -2702,6 +2702,35 @@ impl DensityParser<'_> {
                     }
                     "end_islands" | "end_outer_islands" => DensityFunctionRepr::EndIslands,
                     "beardifier" => DensityFunctionRepr::Beardifier,
+                    // 26.4: linear `upscale` with matching x/z cells is trilinear cell
+                    // interpolation, the only form vanilla uses.
+                    "upscale" => {
+                        let input = self.density(obj.get("input").ok_or("Missing input")?)?;
+                        let axis = |name: &str| -> Result<i32, String> {
+                            let axis = obj
+                                .get(name)
+                                .ok_or_else(|| format!("Missing upscale axis {name}"))?;
+                            if axis.get("mode").and_then(Value::as_str) != Some("interpolate_linear") {
+                                return Err(format!("Unsupported upscale mode on axis {name}"));
+                            }
+                            axis.get("cell_size")
+                                .and_then(Value::as_i64)
+                                .and_then(|value| i32::try_from(value).ok())
+                                .filter(|&size| size > 0)
+                                .ok_or_else(|| format!("upscale {name} cell_size must be positive"))
+                        };
+                        let (cell_size_x, cell_size_y, cell_size_z) = (axis("x")?, axis("y")?, axis("z")?);
+                        if cell_size_x != cell_size_z {
+                            return Err("Upscale with different x and z cell sizes is not supported".into());
+                        }
+                        DensityFunctionRepr::Wrapper {
+                            input: Box::new(input),
+                            wrapper: WrapperType::Interpolated {
+                                cell_size_xz: cell_size_x,
+                                cell_size_y,
+                            },
+                        }
+                    }
                     "cache" | "interpolated" | "flat_cache" | "cache_flat" | "cache_2d"
                     | "cache_once" | "cache_all_in_cell" => {
                         let input = self.density(

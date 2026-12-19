@@ -169,9 +169,6 @@ impl StatePredicates {
             }
             state.opacity = opacity;
         }
-        if let Some(piston) = &self.piston {
-            state.piston_behavior = piston.clone();
-        }
         state.set_physics_predicates(
             self.solid,
             self.conductor,
@@ -1216,6 +1213,7 @@ impl Registry {
             loot_span: Option<(usize, usize)>,
             state_range: (usize, usize),
             override_physics: Option<BlockPhysics>,
+            block_entity_type: u16,
             entity: PendingEntity,
             lazy_entity: bool,
             pane: bool,
@@ -1275,6 +1273,19 @@ impl Registry {
                 PendingEntity::None
             };
             let has_entity = !matches!(entity, PendingEntity::None);
+            // 26.4 keeps the block entity type on the block, not on each state.
+            let block_entity_type = if let Some((_, template)) = native {
+                if def.states.iter().any(|state| {
+                    state.physical.id.to_block().block_entity_type != template.block_entity_type
+                }) {
+                    return Err(invalid("native entity does not match the physical state"));
+                }
+                template.block_entity_type
+            } else if has_entity {
+                CUSTOM_ENTITY_TYPE
+            } else {
+                u16::MAX
+            };
             let block_id = block_ids.reserve(&def.name)?;
             let item_id = match def.item_alias.as_deref() {
                 None => live_items[def.name.as_str()],
@@ -1343,12 +1354,8 @@ impl Registry {
                 let mut physical = state.physical.clone();
                 if let Some(material) = &def.material {
                     physical.copy_material(material.template.default_state);
-                    if let Some(hardness) = material.hardness {
-                        physical.hardness = hardness;
-                    }
                 }
                 if let Some(p) = override_physics {
-                    physical.hardness = p.hardness;
                     physical.sound_type = p.sound_type;
                     physical.set_tool_required(p.tool_required);
                 }
@@ -1370,16 +1377,6 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if let Some((_, template)) = native {
-                    if physical.block_entity_type != template.default_state.block_entity_type {
-                        return Err(invalid("native entity does not match the physical state"));
-                    }
-                    template.default_state.block_entity_type
-                } else if has_entity {
-                    CUSTOM_ENTITY_TYPE
-                } else {
-                    u16::MAX
-                };
                 all_states.push(physical);
             }
             let state_end = all_states.len();
@@ -1468,6 +1465,7 @@ impl Registry {
             }
             pending_blocks.push(PendingBlock {
                 def,
+                block_entity_type,
                 block_id,
                 item_id,
                 name_span,
@@ -1556,10 +1554,18 @@ impl Registry {
                         pb.def
                             .material
                             .as_ref()
-                            .map_or(block_template.hardness, |_| default_state.hardness)
+                            .and_then(|material| material.hardness)
+                            .unwrap_or(block_template.hardness)
                     },
                     |p| p.hardness,
                 ),
+                block_entity_type: pb.block_entity_type,
+                piston_behavior: pb
+                    .def
+                    .states
+                    .first()
+                    .and_then(|state| state.predicates.piston.clone())
+                    .unwrap_or_else(|| block_template.piston_behavior.clone()),
                 blast_resistance: pb
                     .override_physics
                     .map_or(block_template.blast_resistance, |p| p.blast_resistance),

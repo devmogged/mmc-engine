@@ -1,89 +1,58 @@
-use std::sync::Arc;
+//! What vanilla `ElderGuardian` adds on top of `Guardian`. The mob itself is a
+//! [`GuardianEntity`](super::guardian::GuardianEntity).
+
 use std::sync::atomic::Ordering;
 
-use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
 use crate::entity::effect::add_effect_to_players_around;
-use crate::entity::mob::guardian::{GuardianMovement, register_guardian_goals};
-use crate::entity::{
-    Entity, EntityBase,
-    mob::{Mob, MobEntity},
-};
-use crate::world::World;
+use crate::entity::mob::Mob;
 
 const EFFECT_INTERVAL: i32 = 1200;
-const EFFECT_RADIUS: f64 = 50.0;
+pub(super) const EFFECT_RADIUS: f64 = 50.0;
+const EFFECT_DURATION: i32 = 6000;
+const EFFECT_AMPLIFIER: u8 = 2;
+const EFFECT_DISPLAY_LIMIT: i32 = 1200;
+const HOME_RADIUS: i32 = 16;
 
-pub struct ElderGuardianEntity {
-    pub mob_entity: MobEntity,
-    movement: Arc<GuardianMovement>,
-}
+/// Vanilla `ElderGuardian.customServerAiStep`.
+pub fn custom_server_ai_step(guardian: &dyn Mob) {
+    let mob_entity = guardian.get_mob_entity();
+    let entity = &mob_entity.living_entity.entity;
+    if !entity.is_alive() {
+        return;
+    }
 
-impl ElderGuardianEntity {
-    pub fn new(entity: Entity) -> Arc<Self> {
-        let mut mob_entity = MobEntity::new(entity);
-        let movement = GuardianMovement::install(&mut mob_entity, 400);
-        let guardian = Self {
-            mob_entity,
-            movement,
+    if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
+        let mining_fatigue = Effect {
+            effect_type: &StatusEffect::MINING_FATIGUE,
+            duration: EFFECT_DURATION,
+            amplifier: EFFECT_AMPLIFIER,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
         };
-        let mob_arc = Arc::new(guardian);
-        register_guardian_goals(&mob_arc);
-        mob_arc
-    }
-}
-
-impl Mob for ElderGuardianEntity {
-    fn get_mob_entity(&self) -> &MobEntity {
-        &self.mob_entity
-    }
-
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
-    }
-
-    fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
-        let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
-            return;
-        }
-
-        if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-            let mining_fatigue = Effect {
-                effect_type: &StatusEffect::MINING_FATIGUE,
-                duration: 6000,
-                amplifier: 2,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            };
-            let players = add_effect_to_players_around(
-                &entity.world.load(),
-                Some(self),
-                entity.pos.load(),
-                EFFECT_RADIUS,
-                &mining_fatigue,
-                EFFECT_INTERVAL,
-            );
-            let packet = CGameEvent::new(
-                GameEvent::PlayElderGuardianMobAppearance,
-                if entity.is_silent() { 0.0 } else { 1.0 },
-            );
-            for player in players {
-                player.try_send_client_packet(&packet);
-            }
+        let players = add_effect_to_players_around(
+            &entity.world.load(),
+            Some(guardian),
+            entity.pos.load(),
+            EFFECT_RADIUS,
+            &mining_fatigue,
+            EFFECT_DISPLAY_LIMIT,
+        );
+        let packet = CGameEvent::new(
+            GameEvent::PlayElderGuardianMobAppearance,
+            if entity.is_silent() { 0.0 } else { 1.0 },
+        );
+        for player in players {
+            player.try_send_client_packet(&packet);
         }
     }
 
-    fn travel_in_water(&self, caller: &dyn EntityBase, _gravity: f64, _falling: bool) {
-        self.movement.travel_in_water(&self.mob_entity, caller);
-    }
-
-    fn on_damage(&self, _damage_type: DamageType, source: Option<&dyn EntityBase>) {
-        self.movement.hurt(source);
+    if !mob_entity.has_position_target() {
+        mob_entity.set_home_to(entity.block_pos.load(), HOME_RADIUS);
     }
 }

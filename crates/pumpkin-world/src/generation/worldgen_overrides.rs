@@ -789,8 +789,10 @@ fn build_settings(
     )?;
     let mut source: NoiseSettingsFileStruct =
         serde_json::from_value(json).map_err(|error| error.to_string())?;
-    let surface_rule_json = source.material_rule.take().or(source.surface_rule.take());
-    let data = NoiseSettingsStruct::from_json(name, source);
+    let surface_rule_json = source.material_rule.clone().or(source.surface_rule.take());
+    let data = NoiseSettingsStruct::from_json(name, source, |id| {
+        overrides.material_json(MaterialRegistry::Rule, id).ok()
+    })?;
     let default_block = block_state(data.default_block)?;
     let default_fluid = block_state(data.default_fluid)?;
     let shape = GenerationShapeConfig {

@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::OnceLock;
 
+use pumpkin_data::structure_template::StaticStructureTemplate;
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_util::math::{block_box::BlockBox, vector3::Vector3};
@@ -532,27 +533,42 @@ impl JigsawBlockInfo {
 /// Represents a palette of block placements within a template.
 #[derive(Debug, Clone)]
 pub struct Palette {
-    blocks: Vec<StructureBlockInfo>,
+    blocks: PaletteBlocks,
     cached_jigsaws: Option<Vec<JigsawBlockInfo>>,
+}
+
+// Worldgen uses the indexed block list. Only expand a static palette for callers
+// that need a full StructureBlockInfo per position (e.g. saving a template).
+#[derive(Debug, Clone)]
+enum PaletteBlocks {
+    Owned(Vec<StructureBlockInfo>),
+}
+
+impl PaletteBlocks {
+    fn blocks(&self) -> &[StructureBlockInfo] {
+        match self {
+            Self::Owned(blocks) => blocks,
+        }
+    }
 }
 
 impl Palette {
     #[must_use]
     pub const fn new(blocks: Vec<StructureBlockInfo>) -> Self {
         Self {
-            blocks,
+            blocks: PaletteBlocks::Owned(blocks),
             cached_jigsaws: None,
         }
     }
 
     #[must_use]
     pub fn blocks(&self) -> &[StructureBlockInfo] {
-        &self.blocks
+        self.blocks.blocks()
     }
 
     #[must_use]
     pub fn blocks_by_name(&self, filter: &str) -> Vec<StructureBlockInfo> {
-        self.blocks
+        self.blocks()
             .iter()
             .filter(|b| b.state.name == filter)
             .cloned()
@@ -562,6 +578,7 @@ impl Palette {
     pub fn jigsaws(&mut self) -> &[JigsawBlockInfo] {
         self.cached_jigsaws.get_or_insert_with(|| {
             self.blocks
+                .blocks()
                 .iter()
                 .filter(|b| b.state.name == "minecraft:jigsaw")
                 .map(|b| JigsawBlockInfo::of(b.clone()))
@@ -1351,15 +1368,14 @@ impl StructureTemplate {
     fn sync_legacy_fields(&mut self) {
         if let Some(main_palette) = self.palettes.first() {
             let mut simple_palette = SimplePalette::new();
-            let mut blocks = Vec::with_capacity(main_palette.blocks().len());
-            for b in main_palette.blocks() {
-                let state_id = simple_palette.id_for(b.state.clone());
-                blocks.push(TemplateBlock {
-                    pos: b.pos,
-                    state: state_id,
-                    nbt: b.nbt.clone(),
-                });
-            }
+            let indexed = |b: StructureBlockInfo| TemplateBlock {
+                pos: b.pos,
+                state: simple_palette.id_for(b.state),
+                nbt: b.nbt,
+            };
+            let blocks = match &main_palette.blocks {
+                PaletteBlocks::Owned(blocks) => blocks.iter().cloned().map(indexed).collect(),
+            };
             self.palette = simple_palette.entries;
             self.blocks = blocks;
         } else {

@@ -293,6 +293,10 @@ pub enum AdvancementCondition {
     EnterBlock(&'static str),
     SlideDownBlock(&'static str),
     PlayerKilledEntity(&'static EntityCondition),
+    PlayerKilledEntityWithDamage {
+        entity: &'static EntityCondition,
+        killing_blow: &'static DamageSourceCondition,
+    },
     BredAnimals(&'static BredAnimalsCondition),
     TameAnimal(&'static EntityCondition),
     FilledBucket(&'static str),
@@ -307,7 +311,12 @@ pub enum AdvancementCondition {
     ThrownItemPickedUpByPlayer(&'static EntityCondition),
     ItemUsedOnBlock(&'static ItemUsedOnBlockCondition),
     Location(&'static LocationCondition),
-    KilledByArrow,
+    KilledByArrow {
+        victims: &'static [EntityCondition],
+        unique_entity_types_min: Option<i64>,
+        unique_entity_types_max: Option<i64>,
+        fired_from_weapon: Option<ItemCondition>,
+    },
     SleptInBed,
     EntityKilledPlayer,
     UsedEnderEye,
@@ -521,6 +530,12 @@ pub struct DamageCondition {
     pub direct_entity: Option<&'static str>,
     pub dealt_min: Option<f64>,
     pub taken_min: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct DamageSourceCondition {
+    pub direct_entity: Option<&'static str>,
+    pub tags: &'static [(&'static str, bool)],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

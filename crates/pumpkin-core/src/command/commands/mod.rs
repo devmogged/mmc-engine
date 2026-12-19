@@ -40,7 +40,7 @@ mod item;
 mod kick;
 mod kill;
 mod list;
-mod locate;
+pub(crate) mod locate;
 mod loot;
 mod me;
 mod msg;

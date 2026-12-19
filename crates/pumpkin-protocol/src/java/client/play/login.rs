@@ -310,7 +310,9 @@ impl ClientPacket for CLogin<'_> {
             if v1_20_2 {
                 write.write_bool(self.limited_crafting)?;
                 self.spawn_data.write_dimension(&mut write, *version)?;
-                write.write_i64_be(self.spawn_data.hashed_seed)?;
+                if *version < JavaMinecraftVersion::V_26_4 {
+                    write.write_i64_be(self.spawn_data.hashed_seed)?;
+                }
                 write_game_modes(
                     &mut write,
                     self.spawn_data.game_mode,
@@ -318,7 +320,9 @@ impl ClientPacket for CLogin<'_> {
                     *version,
                 )?;
             }
-            write.write_bool(self.spawn_data.debug)?;
+            if *version < JavaMinecraftVersion::V_26_4 {
+                write.write_bool(self.spawn_data.debug)?;
+            }
             write.write_bool(self.spawn_data.is_flat)?;
         } else {
             write.write_u8(self.max_players.0 as u8)?;

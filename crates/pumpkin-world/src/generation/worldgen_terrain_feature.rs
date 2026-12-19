@@ -16,7 +16,11 @@ use super::{
         configured_features::ConfiguredFeature,
         features::{
             chorus_plant::ChorusPlantFeature,
-            drip_stone::{cluster::DripstoneClusterFeature, large::LargeDripstoneFeature},
+            speleothem::{
+                BaseBlockTransformer,
+                cluster::{PlacementMode, PlacementOptions, SpeleothemClusterFeature},
+                large::LargeSpeleothemFeature,
+            },
             fallen_tree::FallenTreeFeature,
             forest_rock::ForestRockFeature,
             geode::GeodeFeature,
@@ -116,10 +120,16 @@ pub(super) fn compile(
         )),
         "geode" => ConfiguredFeature::Geode(Box::new(geode(config, tags, provider)?)),
         "speleothem_cluster" | "dripstone_cluster" => {
-            ConfiguredFeature::DripstoneCluster(speleothem_cluster(config, tags)?)
+            ConfiguredFeature::SpeleothemCluster(Box::new(speleothem_cluster(config, tags)?))
         }
-        "large_dripstone" => ConfiguredFeature::LargeDripstone(LargeDripstoneFeature {
-            replaceable_blocks: holder_names(&config["replaceable_blocks"], tags)?,
+        "large_speleothem" | "large_dripstone" => {
+            ConfiguredFeature::LargeSpeleothem(Box::new(LargeSpeleothemFeature {
+            base_block: config
+                .get("base_block")
+                .map_or(Ok(&Block::DRIPSTONE_BLOCK), |value| {
+                    state(value).map(|state| Block::from_state_id(state.id))
+                })?,
+            replaceable_blocks: holder_id_slice(&config["replaceable_blocks"], tags)?,
             floor_to_ceiling_search_range: int(
                 config,
                 "floor_to_ceiling_search_range",
@@ -138,7 +148,8 @@ pub(super) fn compile(
             wind_speed: float(config, "wind_speed", 0.0..=2.0)?,
             min_radius_for_wind: int(config, "min_radius_for_wind", None, 0..=100)?,
             min_bluntness_for_wind: real(config, "min_bluntness_for_wind", 0.0..=5.0)?,
-        }),
+        }))
+        }
         _ => return Err(format!("unsupported configured feature type {kind}")),
     })
 }
@@ -211,13 +222,30 @@ fn geode(
     })
 }
 
-fn speleothem_cluster(config: &Value, tags: &BlockTags) -> Result<DripstoneClusterFeature, String> {
+fn speleothem_cluster(
+    config: &Value,
+    tags: &BlockTags,
+) -> Result<SpeleothemClusterFeature, String> {
     // The codec reads block states; the feature only uses their blocks.
     let block = |key: &str| state(&config[key]).map(|state| Block::from_state_id(state.id));
-    Ok(DripstoneClusterFeature {
+    let options = &config["placement_options"];
+    let placement_options = PlacementOptions {
+        placement_mode: match options["placement_mode"].as_str() {
+            Some("floor_only") => PlacementMode::FloorOnly,
+            Some("ceiling_only") => PlacementMode::CeilingOnly,
+            _ => PlacementMode::FloorAndCeiling,
+        },
+        base_block_transformer: match options["base_block_transformer"].as_str() {
+            Some("set_attached") => BaseBlockTransformer::SetAttached,
+            _ => BaseBlockTransformer::None,
+        },
+        allow_water_placement: options["allow_water_placement"].as_bool().unwrap_or(true),
+    };
+    Ok(SpeleothemClusterFeature {
+        placement_options,
         base_block: block("base_block")?,
         pointed_block: block("pointed_block")?,
-        replaceable_blocks: holder_names(&config["replaceable_blocks"], tags)?,
+        replaceable_blocks: holder_id_slice(&config["replaceable_blocks"], tags)?,
         floor_to_ceiling_search_range: int(config, "floor_to_ceiling_search_range", None, 1..=512)?,
         height: bounded_int(config, "height", 1..=128)?,
         radius: bounded_int(config, "radius", 1..=128)?,
@@ -430,6 +458,13 @@ fn holder_ids(value: &Value, tags: &BlockTags) -> Result<Vec<BlockId>, String> {
                 .ok_or_else(|| format!("unknown block {name}"))
         })
         .collect()
+}
+
+// shortcut: leaks the ID list; terrain features are parsed once per datapack load. Intern them if
+// datapacks get reloaded at runtime.
+fn holder_id_slice(value: &Value, tags: &BlockTags) -> Result<&'static [u16], String> {
+    let ids: Vec<u16> = holder_ids(value, tags)?.into_iter().map(BlockId::as_u16).collect();
+    Ok(Box::leak(ids.into_boxed_slice()))
 }
 
 fn holder_names(value: &Value, tags: &BlockTags) -> Result<BlockWrapper, String> {

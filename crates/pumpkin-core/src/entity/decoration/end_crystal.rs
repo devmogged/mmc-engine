@@ -1,19 +1,32 @@
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use crossbeam::atomic::AtomicCell;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use uuid::Uuid;
 
-use crate::entity::{Entity, EntityBase, living::LivingEntity};
-use crate::world::{Explosion, ExplosionInteraction};
+use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
+use crate::{
+    block::blocks::fire::{FireBlockBase, fire::FireBlock},
+    entity::{
+        ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
+        boss::ender_dragon::EnderDragonEntity,
+    },
+    server::Server,
+};
 use pumpkin_data::{
     damage::DamageType,
     tag::{self, Taggable},
 };
+use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_world::world::BlockFlags;
 
 pub struct EndCrystalEntity {
     entity: Entity,
-    has_beam_target: AtomicBool,
-    beam_target: AtomicI64,
+    beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
-    invulnerable: AtomicBool,
+    pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
 }
 
 impl EndCrystalEntity {
@@ -22,10 +35,9 @@ impl EndCrystalEntity {
         entity.blocks_building = true;
         Self {
             entity,
-            has_beam_target: AtomicBool::new(false),
-            beam_target: AtomicI64::new(0),
-            show_bottom: AtomicBool::new(false),
-            invulnerable: AtomicBool::new(false),
+            beam_target: Mutex::new(None),
+            show_bottom: AtomicBool::new(true),
+            summoning_crystal: AtomicCell::new(None),
         }
     }
 
@@ -42,12 +54,10 @@ impl EndCrystalEntity {
     }
 
     pub fn set_beam_target(&self, beam_target: Option<BlockPos>) {
-        if let Some(pos) = beam_target {
-            self.beam_target.store(pos.as_long(), Ordering::Relaxed);
-            self.has_beam_target.store(true, Ordering::Release);
-        } else {
-            self.has_beam_target.store(false, Ordering::Release);
-        }
+        *self
+            .beam_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = beam_target;
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::end_crystal::BEAM_TARGET,
             beam_target,
@@ -55,26 +65,62 @@ impl EndCrystalEntity {
     }
 
     pub fn beam_target(&self) -> Option<BlockPos> {
-        self.has_beam_target.load(Ordering::Acquire).then(|| {
-            let val = self.beam_target.load(Ordering::Relaxed);
-            BlockPos::new(
-                (val >> 38) as i32,
-                (val << 52 >> 52) as i32,
-                (val << 26 >> 38) as i32,
-            )
-        })
+        *self
+            .beam_target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub fn set_invulnerable(&self, invulnerable: bool) {
-        self.invulnerable.store(invulnerable, Ordering::Relaxed);
-    }
-
-    pub fn is_invulnerable(&self) -> bool {
-        self.invulnerable.load(Ordering::Relaxed)
+    fn on_destroyed(&self, cause: Option<&dyn EntityBase>) {
+        let world = self.entity.world.load();
+        let Some(fight) = &world.dragon_fight else {
+            return;
+        };
+        let uuid = DragonFight::on_crystal_destroyed(fight, &world, self.entity.entity_uuid);
+        if let Some(dragon) = uuid.and_then(|id| world.get_entity_by_uuid(id))
+            && let Some(dragon) = dragon.cast_any().downcast_ref::<EnderDragonEntity>()
+        {
+            dragon.on_crystal_destroyed(self, cause);
+        }
     }
 }
-
 impl EntityBase for EndCrystalEntity {
+    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+        self.entity.apply_effects_from_blocks(caller);
+        self.entity.tick_portal(caller);
+        let world = self.entity.world.load();
+        let pos = self.entity.block_pos.load();
+        if world.dragon_fight.is_some() && world.get_block_state(&pos).is_air() {
+            let block = FireBlockBase::get_fire_type(&world, &pos);
+            let fire = FireBlock.get_state_for_position(&world, &block, &pos);
+            world.set_block_state(&pos, fire, BlockFlags::NOTIFY_ALL);
+        }
+    }
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(id) = self.summoning_crystal.load() {
+            nbt.put_uuid("PumpkinSummoningCrystal", id);
+        }
+        if let Some(pos) = self.beam_target() {
+            nbt.put("beam_target", block_pos_to_tag(pos));
+        }
+        nbt.put_bool("ShowBottom", self.show_bottom());
+    }
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.summoning_crystal
+            .store(nbt.get_uuid("PumpkinSummoningCrystal"));
+        self.set_beam_target(nbt.get("beam_target").and_then(block_pos_from_tag));
+        self.set_show_bottom(nbt.get_numeric_byte("ShowBottom").unwrap_or(1) != 0);
+    }
+    fn kill(&self, _caller: &dyn EntityBase) {
+        let world = self.entity.world.load();
+        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
+        self.on_destroyed(None);
+        self.entity.kill_and_emit_event(self);
+    }
+    fn get_pick_result(&self) -> Option<ItemStack> {
+        Some(ItemStack::new(1, &Item::END_CRYSTAL))
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
@@ -96,12 +142,17 @@ impl EntityBase for EndCrystalEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.is_invulnerable() {
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || cause.is_some_and(|e| e.get_entity().entity_type == &EntityType::ENDER_DRAGON)
+        {
             return false;
         }
 
-        self.entity.remove();
         let world = self.entity.world.load();
+        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
+        if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
+            return true;
+        }
         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             let pos = self.entity.pos.load();
             let cause =
@@ -116,12 +167,7 @@ impl EntityBase for EndCrystalEntity {
             world.run_explosion(&explosion.with_indirect_source(cause));
         }
 
-        if let Some(ref fight_mutex) = world.dragon_fight
-            && let Ok(mut fight) = fight_mutex.lock()
-        {
-            fight.on_crystal_destroyed(&world, self.entity.entity_uuid);
-        }
-
+        self.on_destroyed(cause);
         true
     }
 

@@ -469,6 +469,9 @@ impl DatapackManager {
             .context_float_providers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
+        // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
+        // damage types and the other synced registries keep their startup contents, so the raw
+        // IDs clients, chunks and plugins hold stay valid.
         for (id, entry) in &damage_type_registry {
             all_dynamic_registries
                 .entry("minecraft:damage_type".to_string())
@@ -1190,6 +1193,17 @@ impl DatapackManager {
             .get_registry_entries(registry_id)
     }
 
+    pub fn register_dynamic_registry_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Result<u32, dynamic_registry_manager::RegisterEntryError> {
+        self.dynamic_registry_manager
+            .register_entry(registry_id, entry_id, data, max_raw_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -1881,14 +1895,14 @@ impl DatapackManager {
                 "vanilla".to_string(),
                 "vanilla".to_string(),
                 "The default data pack".to_string(),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if Self::is_embedded_pack(resolved_name) {
             (
                 resolved_name.to_owned(),
                 resolved_name.to_owned(),
                 format!("Embedded datapack: {resolved_name}"),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
             let pack_path = server
@@ -2145,8 +2159,6 @@ fn build_damage_type_registry(
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
@@ -2170,10 +2182,6 @@ fn build_damage_type_registry(
 
         let dt = damage_type_loader::to_damage_type(numeric_id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
-        names.push(id.clone());
 
         damage_type_registry.insert(
             id.clone(),
@@ -2187,12 +2195,24 @@ fn build_damage_type_registry(
         );
     }
 
+    damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
         Box::new(move |req_id: &str| static_map.get(req_id).copied()),
         names,
     );
-
-    damage_type_registry
 }
 
 struct PackContentAccumulators<'a> {
@@ -3825,7 +3845,8 @@ fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
                     .or_else(|| p.get("min_format"))
             })
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(61) as u32;
+            .unwrap_or(pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u64)
+            as u32;
 
         let mut known_packs = Vec::new();
         let parse_item = |item: &serde_json::Value| -> Option<KnownPackData> {
