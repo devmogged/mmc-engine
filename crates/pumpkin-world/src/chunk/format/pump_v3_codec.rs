@@ -413,9 +413,9 @@ fn compute_heightmaps(
     is_mb: &[bool],
     is_mbnl: &[bool],
     sec_blocks: &[Vec<u16>],
-    sec_hom: &[Option<u16>],
+    sec_uniform: &[Option<u16>],
 ) -> ([u8; 296], [u8; 296], [u8; 296]) {
-    let sc_n = sec_hom.len();
+    let sc_n = sec_uniform.len();
     let (mut cws, mut cmb, mut cmbnl) = ([0u16; 256], [0u16; 256], [0u16; 256]);
     let mut rem_ws = 256usize;
     let mut rem_mb = 256usize;
@@ -424,8 +424,8 @@ fn compute_heightmaps(
         if (rem_ws | rem_mb | rem_mbnl) == 0 {
             break;
         }
-        if let Some(hom_d) = sec_hom[sidx] {
-            let hi = usize::from(hom_d);
+        if let Some(uniform_d) = sec_uniform[sidx] {
+            let hi = usize::from(uniform_d);
             let ytop = (sidx * 16 + 16) as u16;
             if rem_ws > 0 && is_ws[hi] {
                 for slot in &mut cws {
@@ -532,7 +532,7 @@ struct ChunkBlockMeta {
     index: u16,
     min_y: i32,
     sc_n: usize,
-    sec_hom: Vec<Option<u16>>,
+    sec_uniform: Vec<Option<u16>>,
     pals: Vec<Vec<u16>>,
     pal_idx: Vec<Vec<u8>>,
     sec_dict: Vec<Vec<u16>>,
@@ -540,7 +540,7 @@ struct ChunkBlockMeta {
 
 #[inline]
 fn get_sec_dict(chunk: &ChunkBlockMeta, sidx: usize, pos: usize) -> u16 {
-    chunk.sec_hom[sidx].unwrap_or_else(|| chunk.sec_dict[sidx][pos])
+    chunk.sec_uniform[sidx].unwrap_or_else(|| chunk.sec_dict[sidx][pos])
 }
 
 fn fill_pad_faces(
@@ -557,7 +557,7 @@ fn fill_pad_faces(
         && sidx < chunks[wi].sc_n
     {
         let wch = &chunks[wi];
-        if let Some(h) = wch.sec_hom[sidx] {
+        if let Some(h) = wch.sec_uniform[sidx] {
             let p = d2p[usize::from(h)];
             if p != 0xFF {
                 for ly in 0..16 {
@@ -582,7 +582,7 @@ fn fill_pad_faces(
         && sidx < chunks[ni].sc_n
     {
         let nch = &chunks[ni];
-        if let Some(h) = nch.sec_hom[sidx] {
+        if let Some(h) = nch.sec_uniform[sidx] {
             let p = d2p[usize::from(h)];
             if p != 0xFF {
                 for ly in 0..16 {
@@ -605,7 +605,7 @@ fn fill_pad_faces(
     let cur = &chunks[cur_ci];
     if sidx + 1 < cur.sc_n {
         let base = 16 * Y_STRIDE;
-        if let Some(h) = cur.sec_hom[sidx + 1] {
+        if let Some(h) = cur.sec_uniform[sidx + 1] {
             let p = d2p[usize::from(h)];
             if p != 0xFF {
                 for lz in 0..16 {
@@ -657,7 +657,7 @@ fn encode_blocks(
         let mut hit_surf = [false; 256];
 
         for sidx in (0..ch.sc_n).rev() {
-            if let Some(h) = ch.sec_hom[sidx] {
+            if let Some(h) = ch.sec_uniform[sidx] {
                 if h != air_d {
                     hit_surf.fill(true);
                 }
@@ -1094,7 +1094,7 @@ fn decode_blocks(
         let mut hit_surf = [false; 256];
 
         for sidx in (0..sc_n).rev() {
-            if let Some(h) = chunks[ci].sec_hom[sidx] {
+            if let Some(h) = chunks[ci].sec_uniform[sidx] {
                 if h != air_d {
                     hit_surf.fill(true);
                 }
@@ -1576,7 +1576,7 @@ fn encode_light(
             let ab_nbr = (sidx + 1 < sc_n).then(|| &lights[ci][sidx + 1]);
             let w_nbr = west_ci.and_then(|wi| lights[wi].get(sidx));
             let n_nbr = north_ci.and_then(|ni| lights[ni].get(sidx));
-            let sec_hom = ch.sec_hom[sidx];
+            let sec_uniform = ch.sec_uniform[sidx];
             let sec_dict = ch.sec_dict[sidx].as_slice();
             let mut zrun = 0u32;
 
@@ -1586,7 +1586,7 @@ fn encode_light(
                     let zyoff = yoff | (lz << 4);
                     for lx in 0..16usize {
                         let idx = zyoff | lx;
-                        let did = usize::from(sec_hom.unwrap_or_else(|| sec_dict[idx]));
+                        let did = usize::from(sec_uniform.unwrap_or_else(|| sec_dict[idx]));
                         let op = op_tbl[did];
                         let em = em_tbl[did];
                         let cur = arr[idx];
@@ -1672,7 +1672,7 @@ fn decode_light(
             if !matches!(lights[ci][sidx], LightSec::Raw(_)) {
                 continue;
             }
-            let sec_hom = ch.sec_hom[sidx];
+            let sec_uniform = ch.sec_uniform[sidx];
             let sec_dict = ch.sec_dict[sidx].as_slice();
             let mut arr = vec![0u8; 4096];
             let mut zrun = 0u32;
@@ -1683,7 +1683,7 @@ fn decode_light(
                     let zyoff = yoff | (lz << 4);
                     for lx in 0..16usize {
                         let idx = zyoff | lx;
-                        let did = usize::from(sec_hom.unwrap_or_else(|| sec_dict[idx]));
+                        let did = usize::from(sec_uniform.unwrap_or_else(|| sec_dict[idx]));
                         let op = op_tbl[did];
                         let em = em_tbl[did];
                         let rb = match zrun {
@@ -1868,7 +1868,7 @@ struct ParsedPchk<'a> {
     hm_mbnl: Option<&'a [u8]>,
     sc_n: usize,
     bmodes: Vec<u8>,
-    hom_raw: Vec<Option<u32>>,
+    uniform_raw: Vec<Option<u32>>,
     pal_raw: Vec<Vec<u32>>,
     pal_idx: Vec<&'a [u8]>,
     biomes: Vec<&'a [u8]>,
@@ -1919,7 +1919,7 @@ fn parse_pchk<'a>(orig_idx: usize, chunk: &'a V2Chunk) -> Option<ParsedPchk<'a>>
         return None;
     }
     let mut bmodes = Vec::with_capacity(sc_n);
-    let mut hom_raw = Vec::with_capacity(sc_n);
+    let mut uniform_raw = Vec::with_capacity(sc_n);
     let mut pal_raw = Vec::with_capacity(sc_n);
     let mut pal_idx: Vec<&'a [u8]> = Vec::with_capacity(sc_n);
     let mut biomes = Vec::with_capacity(sc_n);
@@ -1945,7 +1945,7 @@ fn parse_pchk<'a>(orig_idx: usize, chunk: &'a V2Chunk) -> Option<ParsedPchk<'a>>
                 u32::from(read_u16_be(data, pos)?)
             };
             pos += bw;
-            hom_raw.push(Some(raw_id));
+            uniform_raw.push(Some(raw_id));
             pal_raw.push(Vec::new());
             pal_idx.push(&[]);
         } else {
@@ -1984,7 +1984,7 @@ fn parse_pchk<'a>(orig_idx: usize, chunk: &'a V2Chunk) -> Option<ParsedPchk<'a>>
                 entries.push(raw_id);
             }
             pos = idx_end;
-            hom_raw.push(None);
+            uniform_raw.push(None);
             pal_raw.push(entries);
             pal_idx.push(indices);
         }
@@ -2089,7 +2089,7 @@ fn parse_pchk<'a>(orig_idx: usize, chunk: &'a V2Chunk) -> Option<ParsedPchk<'a>>
         hm_mbnl,
         sc_n,
         bmodes,
-        hom_raw,
+        uniform_raw,
         pal_raw,
         pal_idx,
         biomes,
@@ -2301,7 +2301,7 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
         max_sc_n = max_sc_n.max(p.sc_n);
         total_secs += p.sc_n;
         for sidx in 0..p.sc_n {
-            if let Some(raw) = p.hom_raw[sidx] {
+            if let Some(raw) = p.uniform_raw[sidx] {
                 *freqs.entry(raw).or_insert(0) += 4;
             } else {
                 for &raw in &p.pal_raw[sidx] {
@@ -2340,13 +2340,13 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
     let mut any_raw_sky = false;
 
     for p in &mut parsed {
-        let mut sec_hom = Vec::with_capacity(p.sc_n);
+        let mut sec_uniform = Vec::with_capacity(p.sc_n);
         let mut pals = Vec::with_capacity(p.sc_n);
         let mut pal_idx = Vec::with_capacity(p.sc_n);
         let mut sec_dict = Vec::with_capacity(p.sc_n);
         for sidx in 0..p.sc_n {
-            if let Some(raw) = p.hom_raw[sidx] {
-                sec_hom.push(Some(raw_to_dict[&raw]));
+            if let Some(raw) = p.uniform_raw[sidx] {
+                sec_uniform.push(Some(raw_to_dict[&raw]));
                 pals.push(Vec::new());
                 pal_idx.push(Vec::new());
                 sec_dict.push(Vec::new());
@@ -2357,7 +2357,7 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
                 for &idx in indices {
                     sd.push(pal[usize::from(idx)]);
                 }
-                sec_hom.push(None);
+                sec_uniform.push(None);
                 pals.push(pal);
                 pal_idx.push(indices.to_vec());
                 sec_dict.push(sd);
@@ -2373,7 +2373,7 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
             index: p.index,
             min_y: p.min_y,
             sc_n: p.sc_n,
-            sec_hom,
+            sec_uniform,
             pals,
             pal_idx,
             sec_dict,
@@ -2427,9 +2427,9 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
     }
 
     for meta_ch in &metas {
-        for &hom in &meta_ch.sec_hom {
-            if let Some(hom_d) = hom {
-                write_varint_u32(u32::from(hom_d), &mut meta);
+        for &is_uniform in &meta_ch.sec_uniform {
+            if let Some(uniform_d) = is_uniform {
+                write_varint_u32(u32::from(uniform_d), &mut meta);
             }
         }
     }
@@ -2438,7 +2438,7 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
     for sidx in 0..max_sc_n {
         let mut prev_pal: &[u16] = &[];
         for meta_ch in &metas {
-            if sidx >= meta_ch.sc_n || meta_ch.sec_hom[sidx].is_some() {
+            if sidx >= meta_ch.sc_n || meta_ch.sec_uniform[sidx].is_some() {
                 continue;
             }
             let pal = meta_ch.pals[sidx].as_slice();
@@ -2504,7 +2504,7 @@ pub fn try_encode_v3(chunks: &[V2Chunk]) -> io::Result<Option<Vec<u8>>> {
             &is_mb,
             &is_mbnl,
             &metas[ci].sec_dict,
-            &metas[ci].sec_hom,
+            &metas[ci].sec_uniform,
         );
         let mut mask = 0u8;
         if let Some(raw) = p.hm_ws {
@@ -2730,7 +2730,7 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
         let bms = &bmodes_flat[bpos..bpos + sc_n];
         bpos += sc_n;
         let min_y = i32::from_be_bytes([hdrs[ci][13], hdrs[ci][14], hdrs[ci][15], hdrs[ci][16]]);
-        let mut sec_hom = Vec::with_capacity(sc_n);
+        let mut sec_uniform = Vec::with_capacity(sc_n);
         let mut pals = Vec::with_capacity(sc_n);
         let mut pal_idx = Vec::with_capacity(sc_n);
         let mut sec_dict = Vec::with_capacity(sc_n);
@@ -2741,13 +2741,13 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
                     if hd >= dict_len {
                         return Err(ChunkReadingError::InvalidHeader);
                     }
-                    sec_hom.push(Some(hd as u16));
+                    sec_uniform.push(Some(hd as u16));
                     pals.push(Vec::new());
                     pal_idx.push(Vec::new());
                     sec_dict.push(Vec::new());
                 }
                 1 | 4 => {
-                    sec_hom.push(None);
+                    sec_uniform.push(None);
                     pals.push(Vec::new());
                     pal_idx.push(Vec::new());
                     sec_dict.push(Vec::new());
@@ -2761,7 +2761,7 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
             index: indices[ci],
             min_y,
             sc_n,
-            sec_hom,
+            sec_uniform,
             pals,
             pal_idx,
             sec_dict,
@@ -2771,7 +2771,7 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
     let mut sec_pal_coords: Vec<(usize, usize)> = Vec::with_capacity(pal_sec_coords.len());
     for sidx in 0..max_sc_n {
         for (ci, meta_ch) in metas.iter().enumerate() {
-            if sidx < meta_ch.sc_n && meta_ch.sec_hom[sidx].is_none() {
+            if sidx < meta_ch.sc_n && meta_ch.sec_uniform[sidx].is_none() {
                 sec_pal_coords.push((ci, sidx));
             }
         }
@@ -2985,7 +2985,7 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
                     &is_mb,
                     &is_mbnl,
                     &metas[ci].sec_dict,
-                    &metas[ci].sec_hom,
+                    &metas[ci].sec_uniform,
                 )
             });
             if (flags & 2) != 0 {
@@ -3019,8 +3019,8 @@ pub fn decode_v3(chunk_count: usize, body: &[u8]) -> Result<Vec<V2Chunk>, ChunkR
             let bm = bmode_chunks[ci][sidx];
             out.push(bm);
             let bw = if bm >= 3 { 4usize } else { 2usize };
-            if let Some(hom_d) = metas[ci].sec_hom[sidx] {
-                let raw = dict_raw[usize::from(hom_d)];
+            if let Some(uniform_d) = metas[ci].sec_uniform[sidx] {
+                let raw = dict_raw[usize::from(uniform_d)];
                 if bw == 4 {
                     out.put_u32(raw);
                 } else {
