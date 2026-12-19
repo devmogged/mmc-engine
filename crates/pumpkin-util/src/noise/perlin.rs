@@ -370,8 +370,8 @@ impl PerlinNoise {
         for (ix, &(x0, x1, rx, ax)) in x_samples.iter().enumerate() {
             let xy_runs =
                 xy_buf.init_with(runs.len(), |k| self.permute_xy(x0, x1, runs[k].floor_y));
-            for (iz, &(fz, rz, az)) in z_samples.iter().enumerate() {
-                let col = &mut buffer[(iz * size_x + ix) * size_y..(iz * size_x + ix + 1) * size_y];
+            for (gz, &(fz, rz, az)) in z_samples.iter().enumerate() {
+                let col = &mut buffer[(gz * size_x + ix) * size_y..(gz * size_x + ix + 1) * size_y];
                 for (run, &(xy00, xy01, xy10, xy11)) in runs.iter().zip(xy_runs.iter()) {
                     self.corners_from_xy(xy00, xy01, xy10, xy11, fz, rx, rz, &mut corners);
                     for i in run.start as usize..run.end as usize {
@@ -532,8 +532,8 @@ impl Noise for PerlinNoise {
             });
             let mut corners = Corners::zero();
             let mut index = 0;
-            for iz in 0..volume.size_z {
-                let (fz, rz, az) = self.sample_z(volume, xz_scale, iz);
+            for gz in 0..volume.size_z {
+                let (fz, rz, az) = self.sample_z(volume, xz_scale, gz);
                 for (&(_, _, rx, ax), &(xy00, xy01, xy10, xy11)) in
                     x_samples.iter().zip(xy_x.iter())
                 {
@@ -561,13 +561,13 @@ impl Noise for PerlinNoise {
             ry_buf.uninit_slice(size_y),
             ay_buf.uninit_slice(size_y),
         );
-        for iy in 0..size_y {
-            let y = wrap(f64::from(volume.block_y(iy)) * y_scale) + self.offset_y;
+        for gy in 0..size_y {
+            let y = wrap(f64::from(volume.block_y(gy)) * y_scale) + self.offset_y;
             let fy = floor_to_i32(y);
             let ry = (y - f64::from(fy)) as f32;
-            fy_s[iy].write(fy);
-            ry_s[iy].write(ry);
-            ay_s[iy].write(smoothstep(ry));
+            fy_s[gy].write(fy);
+            ry_s[gy].write(ry);
+            ay_s[gy].write(smoothstep(ry));
         }
         // SAFETY: All 0..size_y slots of fy_buf/ry_buf/ay_buf were written above.
         let (y_floor, y_rel, y_alpha) = unsafe {
@@ -648,14 +648,14 @@ impl Noise for SmearedPerlinNoise {
             ry_buf.uninit_slice(size_y),
             ay_buf.uninit_slice(size_y),
         );
-        for iy in 0..size_y {
-            let orig_y = f64::from(volume.block_y(iy)) * y_scale;
+        for gy in 0..size_y {
+            let orig_y = f64::from(volume.block_y(gy)) * y_scale;
             let y = wrap(orig_y) + self.noise.offset_y;
             let fy = floor_to_i32(y);
             let ry = y - f64::from(fy);
-            fy_s[iy].write(fy);
-            ry_s[iy].write((ry - self.compute_fudge_y(orig_y, ry)) as f32);
-            ay_s[iy].write(smoothstep(ry as f32));
+            fy_s[gy].write(fy);
+            ry_s[gy].write((ry - self.compute_fudge_y(orig_y, ry)) as f32);
+            ay_s[gy].write(smoothstep(ry as f32));
         }
         // SAFETY: All 0..size_y slots of fy_buf/ry_buf/ay_buf were written above.
         let (y_floor, y_rel, y_alpha) = unsafe {
@@ -1147,13 +1147,13 @@ mod avx2_parity_tests {
             let mut y_floor = vec![0i32; size_y];
             let mut y_rel = vec![0.0f32; size_y];
             let mut y_alpha = vec![0.0f32; size_y];
-            for iy in 0..size_y {
-                let y = wrap(f64::from(vol.block_y(iy)) * y_scale) + noise.offset_y;
+            for gy in 0..size_y {
+                let y = wrap(f64::from(vol.block_y(gy)) * y_scale) + noise.offset_y;
                 let fy = floor_to_i32(y);
                 let ry = (y - f64::from(fy)) as f32;
-                y_floor[iy] = fy;
-                y_rel[iy] = ry;
-                y_alpha[iy] = smoothstep(ry);
+                y_floor[gy] = fy;
+                y_rel[gy] = ry;
+                y_alpha[gy] = smoothstep(ry);
             }
             let mut runs = Vec::new();
             let mut start = 0;
