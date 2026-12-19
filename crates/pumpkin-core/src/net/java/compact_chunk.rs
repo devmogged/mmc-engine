@@ -24,7 +24,11 @@ use pumpkin_util::{
     math::{position::get_local_cord, vector3::Vector3},
     version::JavaMinecraftVersion,
 };
-use pumpkin_world::chunk::{ChunkData, format::LightContainer, palette::NetworkPalette};
+use pumpkin_world::chunk::{
+    ChunkData,
+    format::LightContainer,
+    palette::{CompactBlockSection, NetworkPalette},
+};
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -197,6 +201,100 @@ impl RangeEncoder {
         self.model.update(ctx, sym);
     }
 
+    #[inline]
+    fn encode_binary(&mut self, ctx: usize, sym: usize) {
+        let tot = usize::from(self.model.totals[ctx]);
+        let step = div_range_by_total(self.range, tot);
+        let row = &mut self.model.freqs[ctx];
+        let f0 = row[0];
+        if sym == 0 {
+            self.range = u32::from(f0) * step;
+            row[0] = f0 + 16;
+        } else {
+            let f1 = row[1];
+            self.low += u64::from(f0) * u64::from(step);
+            self.range = u32::from(f1) * step;
+            row[1] = f1 + 16;
+        }
+        let new_tot = (tot as u16) + 16;
+        if new_tot > 16_000 {
+            row[0] = (row[0] + 1) >> 1;
+            row[1] = (row[1] + 1) >> 1;
+            self.model.totals[ctx] = row[0] + row[1];
+        } else {
+            self.model.totals[ctx] = new_tot;
+        }
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
+    #[inline]
+    fn encode_ternary(&mut self, ctx: usize, sym: usize) {
+        let tot = usize::from(self.model.totals[ctx]);
+        let step = div_range_by_total(self.range, tot);
+        let row = &mut self.model.freqs[ctx];
+        let (cum, freq) = match sym {
+            0 => (0u32, row[0]),
+            1 => (u32::from(row[0]), row[1]),
+            _ => (u32::from(row[0]) + u32::from(row[1]), row[2]),
+        };
+        if cum != 0 {
+            self.low += u64::from(cum) * u64::from(step);
+        }
+        self.range = u32::from(freq) * step;
+        row[sym] += 16;
+        let new_tot = (tot as u16) + 16;
+        if new_tot > 16_000 {
+            row[0] = (row[0] + 1) >> 1;
+            row[1] = (row[1] + 1) >> 1;
+            row[2] = (row[2] + 1) >> 1;
+            self.model.totals[ctx] = row[0] + row[1] + row[2];
+        } else {
+            self.model.totals[ctx] = new_tot;
+        }
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
+    #[inline]
+    fn encode_quaternary(&mut self, ctx: usize, sym: usize) {
+        let tot = usize::from(self.model.totals[ctx]);
+        let step = div_range_by_total(self.range, tot);
+        let row = &mut self.model.freqs[ctx];
+        let (cum, freq) = match sym {
+            0 => (0u32, row[0]),
+            1 => (u32::from(row[0]), row[1]),
+            2 => (u32::from(row[0]) + u32::from(row[1]), row[2]),
+            _ => (
+                u32::from(row[0]) + u32::from(row[1]) + u32::from(row[2]),
+                row[3],
+            ),
+        };
+        if cum != 0 {
+            self.low += u64::from(cum) * u64::from(step);
+        }
+        self.range = u32::from(freq) * step;
+        row[sym] += 16;
+        let new_tot = (tot as u16) + 16;
+        if new_tot > 16_000 {
+            row[0] = (row[0] + 1) >> 1;
+            row[1] = (row[1] + 1) >> 1;
+            row[2] = (row[2] + 1) >> 1;
+            row[3] = (row[3] + 1) >> 1;
+            self.model.totals[ctx] = row[0] + row[1] + row[2] + row[3];
+        } else {
+            self.model.totals[ctx] = new_tot;
+        }
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+    }
+
     fn finish(mut self) -> Vec<u8> {
         for _ in 0..5 {
             self.shift_low();
@@ -255,6 +353,141 @@ fn deduplicate_palette(
     unique
 }
 
+#[inline]
+#[expect(clippy::too_many_arguments)]
+fn encode_block_literal(
+    target: u16,
+    l: i32,
+    b: i32,
+    d: i32,
+    rc: &mut RangeEncoder,
+    literal_escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+    prev_rank_nz: &mut usize,
+) {
+    let excluded = usize::from(l >= 0)
+        + usize::from(b >= 0 && b != l)
+        + usize::from(d >= 0 && d != l && d != b);
+    let avail = mtf.len().saturating_sub(excluded);
+    let mut rank = 0usize;
+    let mut adj_rank = 0usize;
+    for (pos, &item) in mtf.iter().enumerate() {
+        let it = i32::from(item);
+        if it == l || it == b || it == d {
+            continue;
+        }
+        if item == target {
+            rank = pos;
+            break;
+        }
+        adj_rank += 1;
+    }
+    if rank > 0 {
+        mtf.copy_within(0..rank, 1);
+        mtf[0] = target;
+    }
+    if avail > 1 {
+        if avail == 2 {
+            rc.encode_binary(CTX_LIT2_BASE + *prev_rank_nz, adj_rank);
+        } else if avail == 3 {
+            rc.encode_ternary(CTX_LIT3_BASE + *prev_rank_nz, adj_rank);
+        } else if adj_rank < 15 {
+            rc.encode(CTX_LIT_BASE + *prev_rank_nz, adj_rank);
+        } else {
+            rc.encode(CTX_LIT_BASE + *prev_rank_nz, 15);
+            literal_escapes.push(adj_rank as u8);
+        }
+        *prev_rank_nz = usize::from(adj_rank != 0);
+    }
+}
+
+#[inline]
+#[expect(clippy::too_many_arguments)]
+fn encode_block_voxel(
+    target: u16,
+    l: i32,
+    b: i32,
+    d: i32,
+    sub: usize,
+    run: &mut u32,
+    rc: &mut RangeEncoder,
+    literal_escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+    prev_rank_nz: &mut usize,
+) -> u8 {
+    let v = i32::from(target);
+    if l == b && l == d {
+        let rb = match *run {
+            0 => 0,
+            1 => 1,
+            2..=7 => 2,
+            _ => 3,
+        };
+        let c = sub | (rb << 3);
+        if v == l {
+            *run += 1;
+            rc.encode_binary(c, 0);
+            return 0;
+        }
+        *run = 0;
+        rc.encode_binary(c, 1);
+    } else if l == b {
+        *run = 0;
+        let c = 32 + sub;
+        if v == l {
+            rc.encode_ternary(c, 0);
+            return 0;
+        }
+        if v == d {
+            rc.encode_ternary(c, 1);
+            return 0;
+        }
+        rc.encode_ternary(c, 2);
+    } else if l == d {
+        *run = 0;
+        let c = 40 + sub;
+        if v == l {
+            rc.encode_ternary(c, 0);
+            return 0;
+        }
+        if v == b {
+            rc.encode_ternary(c, 1);
+            return 0;
+        }
+        rc.encode_ternary(c, 2);
+    } else if b == d {
+        *run = 0;
+        let c = 48 + sub;
+        if v == l {
+            rc.encode_ternary(c, 0);
+            return 0;
+        }
+        if v == b {
+            rc.encode_ternary(c, 1);
+            return 0;
+        }
+        rc.encode_ternary(c, 2);
+    } else {
+        *run = 0;
+        let c = 56 + sub;
+        if v == l {
+            rc.encode_quaternary(c, 0);
+            return 0;
+        }
+        if v == b {
+            rc.encode_quaternary(c, 1);
+            return 0;
+        }
+        if v == d {
+            rc.encode_quaternary(c, 2);
+            return 0;
+        }
+        rc.encode_quaternary(c, 3);
+    }
+    encode_block_literal(target, l, b, d, rc, literal_escapes, mtf, prev_rank_nz);
+    1
+}
+
 #[expect(clippy::too_many_lines)]
 fn encode_block_section(
     vals: &[u16],
@@ -263,132 +496,112 @@ fn encode_block_section(
     literal_escapes: &mut Vec<u8>,
     mtf: &mut Vec<u16>,
 ) {
+    let Ok(vals): Result<&[u16; 4096], _> = vals.try_into() else {
+        return;
+    };
     mtf.clear();
     mtf.extend(0..palette_len as u16);
     let mut is_lit = [0u8; 4096];
     let mut run = 0u32;
     let mut prev_rank_nz = 0usize;
 
-    for i in 0..4096 {
-        let v = i32::from(vals[i]);
-        let x = i & 15;
-        let z = (i >> 4) & 15;
-        let y = i >> 8;
-        let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
-        let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
-        let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
-        let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
-        let pz = if z > 0 {
-            usize::from(is_lit[i - 16])
-        } else {
-            0
-        };
-        let py = if y > 0 {
-            usize::from(is_lit[i - 256])
-        } else {
-            0
-        };
-        let sub = pl | (pz << 1) | (py << 2);
-
-        let (ctx, sym) = if l == b && l == d {
-            let rb = match run {
-                0 => 0,
-                1 => 1,
-                2..=7 => 2,
-                _ => 3,
+    for y in 0..16usize {
+        let y_off = y << 8;
+        for z in 0..16usize {
+            let row_off = y_off | (z << 4);
+            let b0 = if z > 0 {
+                i32::from(vals[row_off - 16])
+            } else {
+                -1
             };
-            let c = sub | (rb << 3);
-            if v == l {
-                run += 1;
-                (c, 0)
+            let d0 = if y > 0 {
+                i32::from(vals[row_off - 256])
             } else {
-                is_lit[i] = 1;
-                run = 0;
-                (c, 1)
-            }
-        } else if l == b {
-            run = 0;
-            let c = 32 + sub;
-            if v == l {
-                (c, 0)
-            } else if v == d {
-                (c, 1)
+                -1
+            };
+            let sub0 = (if z > 0 {
+                usize::from(is_lit[row_off - 16]) << 1
             } else {
-                is_lit[i] = 1;
-                (c, 2)
-            }
-        } else if l == d {
-            run = 0;
-            let c = 40 + sub;
-            if v == l {
-                (c, 0)
-            } else if v == b {
-                (c, 1)
+                0
+            }) | (if y > 0 {
+                usize::from(is_lit[row_off - 256]) << 2
             } else {
-                is_lit[i] = 1;
-                (c, 2)
-            }
-        } else if b == d {
-            run = 0;
-            let c = 48 + sub;
-            if v == l {
-                (c, 0)
-            } else if v == b {
-                (c, 1)
-            } else {
-                is_lit[i] = 1;
-                (c, 2)
-            }
-        } else {
-            run = 0;
-            let c = 56 + sub;
-            if v == l {
-                (c, 0)
-            } else if v == b {
-                (c, 1)
-            } else if v == d {
-                (c, 2)
-            } else {
-                is_lit[i] = 1;
-                (c, 3)
-            }
-        };
-        rc.encode(ctx, sym);
-        if is_lit[i] != 0 {
-            let target = vals[i];
-            let excluded = usize::from(l >= 0)
-                + usize::from(b >= 0 && b != l)
-                + usize::from(d >= 0 && d != l && d != b);
-            let avail = mtf.len().saturating_sub(excluded);
-            let mut rank = 0usize;
-            let mut adj_rank = 0usize;
-            for (pos, &item) in mtf.iter().enumerate() {
-                let it = i32::from(item);
-                if it == l || it == b || it == d {
-                    continue;
+                0
+            });
+            let lit0 = encode_block_voxel(
+                vals[row_off],
+                -1,
+                b0,
+                d0,
+                sub0,
+                &mut run,
+                rc,
+                literal_escapes,
+                mtf,
+                &mut prev_rank_nz,
+            );
+            is_lit[row_off] = lit0;
+            let mut l = i32::from(vals[row_off]);
+            let mut pl = usize::from(lit0);
+
+            if y > 0 && z > 0 {
+                for x in 1..16usize {
+                    let i = row_off | x;
+                    let target = vals[i];
+                    let b = i32::from(vals[i - 16]);
+                    let d = i32::from(vals[i - 256]);
+                    let sub = pl
+                        | (usize::from(is_lit[i - 16]) << 1)
+                        | (usize::from(is_lit[i - 256]) << 2);
+                    let lit = encode_block_voxel(
+                        target,
+                        l,
+                        b,
+                        d,
+                        sub,
+                        &mut run,
+                        rc,
+                        literal_escapes,
+                        mtf,
+                        &mut prev_rank_nz,
+                    );
+                    is_lit[i] = lit;
+                    l = i32::from(target);
+                    pl = usize::from(lit);
                 }
-                if item == target {
-                    rank = pos;
-                    break;
+            } else {
+                for x in 1..16usize {
+                    let i = row_off | x;
+                    let target = vals[i];
+                    let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+                    let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+                    let pz = if z > 0 {
+                        usize::from(is_lit[i - 16])
+                    } else {
+                        0
+                    };
+                    let py = if y > 0 {
+                        usize::from(is_lit[i - 256])
+                    } else {
+                        0
+                    };
+                    let sub = pl | (pz << 1) | (py << 2);
+                    let lit = encode_block_voxel(
+                        target,
+                        l,
+                        b,
+                        d,
+                        sub,
+                        &mut run,
+                        rc,
+                        literal_escapes,
+                        mtf,
+                        &mut prev_rank_nz,
+                    );
+                    is_lit[i] = lit;
+                    l = i32::from(target);
+                    pl = usize::from(lit);
                 }
-                adj_rank += 1;
-            }
-            if rank > 0 {
-                mtf.copy_within(0..rank, 1);
-                mtf[0] = target;
-            }
-            if avail > 1 {
-                if avail == 2 {
-                    rc.encode(CTX_LIT2_BASE + prev_rank_nz, adj_rank);
-                } else if avail == 3 {
-                    rc.encode(CTX_LIT3_BASE + prev_rank_nz, adj_rank);
-                } else if adj_rank < 15 {
-                    rc.encode(CTX_LIT_BASE + prev_rank_nz, adj_rank);
-                } else {
-                    rc.encode(CTX_LIT_BASE + prev_rank_nz, 15);
-                    literal_escapes.push(adj_rank as u8);
-                }
-                prev_rank_nz = usize::from(adj_rank != 0);
             }
         }
     }
@@ -478,10 +691,10 @@ fn encode_light_residual(res: &[u8; 4096], sky: bool, rc: &mut RangeEncoder) {
         let zctx = CTX_LIGHT_ZERO_BASE | (sky_bit << 4) | (prev_nz << 3) | (border << 2) | rb;
         let d = usize::from(res[i] & 0xF);
         if d == 0 {
-            rc.encode(zctx, 0);
+            rc.encode_binary(zctx, 0);
             zero_run += 1;
         } else {
-            rc.encode(zctx, 1);
+            rc.encode_binary(zctx, 1);
             rc.encode(CTX_LIGHT_NZ_BASE | (sky_bit << 1) | prev_nz, d - 1);
             zero_run = 0;
         }
@@ -703,24 +916,17 @@ pub fn encode_compact_chunk_batch_payload(
                     sidecar.push(snapshot);
                 }
 
-                let block_net = block_palette.convert_network();
-                match block_net.palette {
-                    NetworkPalette::Single(registry_id) => {
+                match block_palette.unpack_compact_network() {
+                    CompactBlockSection::Single(registry_id) => {
                         let d = intern(registry_id);
                         chunk_headers.write_u8(0)?;
                         chunk_headers.write_var_int(&VarInt(d))?;
                         sec_blocks.push(SectionBlocks::Uniform(registry_id));
                     }
-                    NetworkPalette::Indirect(palette)
-                        if palette.len() > 1
-                            && palette.len() <= 256
-                            && block_net.bits_per_entry >= 4 =>
-                    {
-                        let mut vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
+                    CompactBlockSection::Indirect {
+                        palette,
+                        indices: mut vals,
+                    } => {
                         let unique = deduplicate_palette(
                             &palette,
                             &mut vals,
@@ -754,41 +960,54 @@ pub fn encode_compact_chunk_batch_payload(
                             sec_blocks.push(SectionBlocks::Dense(vals));
                         }
                     }
-                    NetworkPalette::Indirect(palette) => {
-                        chunk_headers.write_u8(2)?;
-                        chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        chunk_headers.write_var_int(&VarInt(palette.len() as i32))?;
-                        for &id in &palette {
-                            chunk_headers.write_var_int(&id.into())?;
+                    CompactBlockSection::Fallback => {
+                        let block_net = block_palette.convert_network();
+                        match block_net.palette {
+                            NetworkPalette::Single(registry_id) => {
+                                let d = intern(registry_id);
+                                chunk_headers.write_u8(0)?;
+                                chunk_headers.write_var_int(&VarInt(d))?;
+                                sec_blocks.push(SectionBlocks::Uniform(registry_id));
+                            }
+                            NetworkPalette::Indirect(palette) => {
+                                chunk_headers.write_u8(2)?;
+                                chunk_headers.write_u8(block_net.bits_per_entry)?;
+                                chunk_headers.write_var_int(&VarInt(palette.len() as i32))?;
+                                for &id in &palette {
+                                    chunk_headers.write_var_int(&id.into())?;
+                                }
+                                chunk_headers
+                                    .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                                for packed in &block_net.packed_data {
+                                    chunk_headers.write_i64_be(*packed)?;
+                                }
+                                let mut vals = unpack_longs_i64(
+                                    &block_net.packed_data,
+                                    4096,
+                                    block_net.bits_per_entry,
+                                );
+                                for slot in &mut vals {
+                                    *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
+                                }
+                                sec_blocks.push(SectionBlocks::Dense(vals));
+                            }
+                            NetworkPalette::Direct => {
+                                chunk_headers.write_u8(2)?;
+                                chunk_headers.write_u8(block_net.bits_per_entry)?;
+                                chunk_headers.write_var_int(&VarInt(0))?;
+                                chunk_headers
+                                    .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                                for packed in &block_net.packed_data {
+                                    chunk_headers.write_i64_be(*packed)?;
+                                }
+                                let vals = unpack_longs_i64(
+                                    &block_net.packed_data,
+                                    4096,
+                                    block_net.bits_per_entry,
+                                );
+                                sec_blocks.push(SectionBlocks::Dense(vals));
+                            }
                         }
-                        chunk_headers.write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            chunk_headers.write_i64_be(*packed)?;
-                        }
-                        let mut vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
-                        for slot in &mut vals {
-                            *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
-                        }
-                        sec_blocks.push(SectionBlocks::Dense(vals));
-                    }
-                    NetworkPalette::Direct => {
-                        chunk_headers.write_u8(2)?;
-                        chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        chunk_headers.write_var_int(&VarInt(0))?;
-                        chunk_headers.write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            chunk_headers.write_i64_be(*packed)?;
-                        }
-                        let vals = unpack_longs_i64(
-                            &block_net.packed_data,
-                            4096,
-                            block_net.bits_per_entry,
-                        );
-                        sec_blocks.push(SectionBlocks::Dense(vals));
                     }
                 }
 
@@ -1034,5 +1253,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn specialized_range_encoders_are_bit_exact_with_generic_encode() {
+        let mut generic = super::RangeEncoder::new();
+        let mut fast = super::RangeEncoder::new();
+        let mut state = 0x1234_5678u32;
+        for _ in 0..40_000 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            match (state >> 28) & 3 {
+                0 => {
+                    let ctx = ((state >> 16) as usize) % 32;
+                    let sym = ((state >> 8) as usize) & 1;
+                    generic.encode(ctx, sym);
+                    fast.encode_binary(ctx, sym);
+                }
+                1 => {
+                    let ctx = 32 + (((state >> 16) as usize) % 24);
+                    let sym = ((state >> 8) as usize) % 3;
+                    generic.encode(ctx, sym);
+                    fast.encode_ternary(ctx, sym);
+                }
+                2 => {
+                    let ctx = 56 + (((state >> 16) as usize) % 8);
+                    let sym = ((state >> 8) as usize) % 4;
+                    generic.encode(ctx, sym);
+                    fast.encode_quaternary(ctx, sym);
+                }
+                _ => {
+                    let ctx = super::CTX_LIGHT_ZERO_BASE + (((state >> 16) as usize) % 32);
+                    let sym = ((state >> 8) as usize) & 1;
+                    generic.encode(ctx, sym);
+                    fast.encode_binary(ctx, sym);
+                }
+            }
+        }
+        assert_eq!(generic.finish(), fast.finish());
     }
 }

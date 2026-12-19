@@ -1416,6 +1416,63 @@ impl BlockPalette {
         }
     }
 
+    /// Fast-path unpack for `moddedmc:compact_chunk` that avoids packing into `Box<[i64]>`
+    /// only to immediately unpack back to `Vec<u16>`.
+    #[must_use]
+    pub fn unpack_compact_network(&self) -> CompactBlockSection {
+        match self {
+            Self::Homogeneous(registry_id) => {
+                CompactBlockSection::Single(registry_id.vanilla_view().as_u16())
+            }
+            Self::Heterogeneous(data) => {
+                let len = data.entries.len();
+                let raw_bits = encompassing_bits(len);
+                if len <= 1 || len > 256 || raw_bits > BLOCK_NETWORK_MAX_MAP_BITS {
+                    return CompactBlockSection::Fallback;
+                }
+                let mut indices = Vec::with_capacity(Self::VOLUME);
+                match &data.storage {
+                    PaletteStorage::Packed1(bits) => {
+                        for &byte in bits {
+                            for shift in 0..8 {
+                                indices.push(u16::from((byte >> shift) & 1));
+                            }
+                        }
+                    }
+                    PaletteStorage::Packed2(crumbs) => {
+                        for &byte in crumbs {
+                            indices.push(u16::from(byte & 0x03));
+                            indices.push(u16::from((byte >> 2) & 0x03));
+                            indices.push(u16::from((byte >> 4) & 0x03));
+                            indices.push(u16::from((byte >> 6) & 0x03));
+                        }
+                    }
+                    PaletteStorage::Packed4(nibbles) => {
+                        for &byte in nibbles {
+                            indices.push(u16::from(byte & 0x0F));
+                            indices.push(u16::from(byte >> 4));
+                        }
+                    }
+                    PaletteStorage::Indexed(cube) => {
+                        indices.extend(
+                            cube.as_flattened()
+                                .as_flattened()
+                                .iter()
+                                .map(|&idx| u16::from(idx)),
+                        );
+                    }
+                    PaletteStorage::Dense(_) => return CompactBlockSection::Fallback,
+                }
+                let palette = data
+                    .entries
+                    .iter()
+                    .map(|&(v, _)| v.vanilla_view().as_u16())
+                    .collect();
+                CompactBlockSection::Indirect { palette, indices }
+            }
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u16> {
         match self {
@@ -2082,6 +2139,15 @@ impl BiomePalette {
 /// Minecraft uses a "Palette" system to compress chunk data. Instead of sending a full
 /// 15-bit `BlockState` ID for every block, it sends a smaller index (e.g., 4 bits) that
 /// points to a value in these palettes.
+pub enum CompactBlockSection {
+    Single(u16),
+    Indirect {
+        palette: Vec<u16>,
+        indices: Vec<u16>,
+    },
+    Fallback,
+}
+
 pub enum NetworkPalette<V> {
     /// **Single Value Palette (Bits per entry: 0)**
     ///
