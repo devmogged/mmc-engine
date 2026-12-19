@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use pumpkin_data::{
-    Block, BlockState, BlockStateId,
+    Block, BlockId, BlockState, BlockStateId,
     attributes::Attributes,
     damage::DamageType,
     entity::EntityType,
@@ -531,6 +531,7 @@ enum RayResistance {
     /// A block the calculator gives no resistance: free, but it can explode.
     Free,
     Resists(f32),
+    Stop,
 }
 
 /// What a ray learned about the block it is in, reused while its steps stay in that block.
@@ -539,8 +540,61 @@ struct RayCell {
     block: &'static Block,
     resistance: RayResistance,
     protects_rail: bool,
+    collect: bool,
+    collect_terminal: bool,
     /// Already in the exploded positions, from an earlier step of this ray.
     added: bool,
+}
+
+impl RayCell {
+    const fn stopped(pos: BlockPos, block: &'static Block) -> Self {
+        Self {
+            pos,
+            block,
+            resistance: RayResistance::Stop,
+            protects_rail: false,
+            collect: false,
+            collect_terminal: false,
+            added: false,
+        }
+    }
+
+    fn collects(&self, power: f32) -> bool {
+        (power > 0.0 || self.collect_terminal) && self.collect && !self.added && !self.protects_rail
+    }
+}
+
+#[test]
+fn fluid_transparent_cells_preserve_water_and_collect_only_dry_terminal_cells() {
+    let pos = BlockPos::new(0, 64, 0);
+    let dry = RayCell {
+        pos,
+        block: &Block::STONE,
+        resistance: RayResistance::Resists(6.0),
+        protects_rail: false,
+        collect: true,
+        collect_terminal: true,
+        added: false,
+    };
+    assert!(dry.collects(-0.01));
+    assert!(
+        !RayCell {
+            collect_terminal: false,
+            ..dry
+        }
+        .collects(-0.01)
+    );
+    let wet = RayCell {
+        block: &Block::WATER,
+        resistance: RayResistance::Free,
+        collect: false,
+        collect_terminal: false,
+        ..dry
+    };
+    assert!(!wet.collects(2.0));
+    let stop = RayCell::stopped(pos, &Block::BEDROCK);
+    assert!(matches!(stop.resistance, RayResistance::Stop));
+    assert!(!stop.collects(2.0));
 }
 
 pub struct Explosion<'a> {
@@ -548,6 +602,7 @@ pub struct Explosion<'a> {
     pos: Vector3<f64>,
     block_interaction: BlockInteraction,
     damage_calculator: Option<Arc<dyn ExplosionDamageCalculator>>,
+    fluid_transparent_stops: Option<FxHashSet<BlockId>>,
     preserve_rails: bool,
     source: Option<&'a dyn EntityBase>,
     /// The entity credited with the explosion when it isn't the source itself.
@@ -569,6 +624,7 @@ impl<'a> Explosion<'a> {
             pos,
             block_interaction,
             damage_calculator: None,
+            fluid_transparent_stops: None,
             preserve_rails: false,
             source: None,
             indirect_source: None,
@@ -595,6 +651,15 @@ impl<'a> Explosion<'a> {
         calculator: Arc<dyn ExplosionDamageCalculator>,
     ) -> Self {
         self.damage_calculator = Some(calculator);
+        self
+    }
+
+    /// Keep fluid-bearing cells intact and let rays cross them without a
+    /// block-resistance deduction. A dry terminal cell can still be collected.
+    /// Stops and ordinary world protection remain authoritative.
+    #[must_use]
+    pub fn with_fluid_transparent_rays(mut self, stops: impl IntoIterator<Item = BlockId>) -> Self {
+        self.fluid_transparent_stops = Some(stops.into_iter().collect());
         self
     }
 
@@ -827,14 +892,15 @@ impl<'a> Explosion<'a> {
                 )
             });
 
+            if matches!(cell.resistance, RayResistance::Stop) {
+                break;
+            }
             if self.fire || !matches!(cell.resistance, RayResistance::Empty) {
                 if let RayResistance::Resists(resistance) = cell.resistance {
                     h -= (resistance + 0.3) * 0.3;
                 }
 
-                if h > 0.0
-                    && !cell.added
-                    && !cell.protects_rail
+                if cell.collects(h)
                     && calc.should_block_explode(self, world, &block_pos, cell.block, h)
                 {
                     positions.insert(block_pos);
@@ -859,13 +925,29 @@ impl<'a> Explosion<'a> {
         block_pos: BlockPos,
         additional_resistance: Option<f32>,
     ) -> RayCell {
-        let state_id = blocks.state_id(&block_pos);
+        let fluid_transparent = self.fluid_transparent_stops.as_ref();
+        // Unlike stock sampling, this profile stops at an unavailable chunk,
+        // rather than treating a gap in the loaded world as transparent air.
+        let state_id = if fluid_transparent.is_some() {
+            let Some(id) = world.get_block_state_id_if_loaded(&block_pos) else {
+                return RayCell::stopped(block_pos, &Block::AIR);
+            };
+            id
+        } else {
+            blocks.state_id(&block_pos)
+        };
+        if fluid_transparent.is_some_and(|stops| stops.contains(&Block::from_state_id(state_id).id))
+        {
+            return RayCell::stopped(block_pos, Block::from_state_id(state_id));
+        }
         if state_id == BlockStateId::AIR {
             return RayCell {
                 pos: block_pos,
                 block: &Block::AIR,
                 resistance: RayResistance::Empty,
                 protects_rail: false,
+                collect: true,
+                collect_terminal: false,
                 added: false,
             };
         }
@@ -878,12 +960,17 @@ impl<'a> Explosion<'a> {
                 block,
                 resistance: RayResistance::Empty,
                 protects_rail: false,
+                collect: true,
+                collect_terminal: false,
                 added: false,
             };
         }
 
         let protects_rail = self.protects_rail(world, &block_pos, block);
-        let resistance = if protects_rail {
+        let preserve_fluid = fluid_transparent.is_some() && !fluid_state.is_empty;
+        let resistance = if preserve_fluid {
+            None
+        } else if protects_rail {
             Some(0.0)
         } else {
             calc.get_block_explosion_resistance(self, world, &block_pos, block, &fluid_state)
@@ -905,6 +992,10 @@ impl<'a> Explosion<'a> {
             block,
             resistance: resistance.map_or(RayResistance::Free, RayResistance::Resists),
             protects_rail,
+            collect: !preserve_fluid,
+            collect_terminal: fluid_transparent.is_some()
+                && !preserve_fluid
+                && additional_resistance.is_none(),
             added: false,
         }
     }
@@ -1297,7 +1388,18 @@ impl<'a> Explosion<'a> {
 
                 for pos in blocks {
                     // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
-                    let (block, state) = world.get_block_and_state(pos);
+                    let (block, state) = if let Some(stops) = &self.fluid_transparent_stops {
+                        let Some(id) = world.get_block_state_id_if_loaded(pos) else {
+                            continue;
+                        };
+                        let (block, state) = BlockState::from_id_with_block(id);
+                        if stops.contains(&block.id) || !Fluid::fluid_state_of(id).1.is_empty {
+                            continue;
+                        }
+                        (block, state)
+                    } else {
+                        world.get_block_and_state(pos)
+                    };
                     if state.is_air() {
                         continue;
                     }
