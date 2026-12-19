@@ -334,6 +334,7 @@ impl Chunk {
 
         let mut proto_chunk = *proto_chunk_box;
 
+        let early_raw = proto_chunk.save_early_raw();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
         let sections = Self::build_level_sections(&proto_chunk, dimension);
         proto_chunk.ensure_light_initialized();
@@ -354,6 +355,9 @@ impl Chunk {
             Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
         let mut preserved_tags = NbtCompound::new();
+        if let Some(early_raw) = early_raw {
+            preserved_tags.put_compound(crate::generation::structure::native::raw::TAG, early_raw);
+        }
         crate::generation::structure::native::prepared::write_decisions(
             &mut preserved_tags,
             &proto_chunk.prepared_decisions,

@@ -756,6 +756,7 @@ impl Cache {
                         self.chunks[mid]
                             .get_proto_chunk_mut()
                             .step_to_carvers(noise_gen);
+                        ProtoChunk::prepare_native_structure_reads(self, block_registry, noise_gen);
                     }
                     generator::WorldGenerator::Flat(flat_gen) => {
                         flat_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());

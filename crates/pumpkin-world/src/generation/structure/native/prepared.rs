@@ -29,6 +29,7 @@ pub(crate) struct Footprint {
     pub bottom: i32,
     pub top: i32,
     pub revision: u16,
+    pub raw_terrain: Option<StructureKeys>,
     pub payload: Arc<[u8]>,
 }
 
@@ -170,6 +171,9 @@ pub(crate) fn write_decisions(tag: &mut NbtCompound, decisions: &[Decision]) {
                 nbt.put_int("start_z", f.id.start.y);
                 nbt.put_int("ordinal", i32::from(f.id.ordinal));
                 nbt.put_int("rev", i32::from(f.revision));
+                if let Some(producer) = f.raw_terrain {
+                    nbt.put_string("raw", producer.to_name().to_owned());
+                }
                 nbt.put("shape", NbtTag::IntArray(f.shape().to_vec()));
                 nbt.put(
                     "payload",
@@ -220,6 +224,10 @@ pub(crate) fn read_decisions(tag: &NbtCompound) -> Vec<Decision> {
                 bottom,
                 top,
                 revision,
+                raw_terrain: match nbt.get_string("raw") {
+                    Some(id) => Some(StructureKeys::from_name(id)?),
+                    None => None,
+                },
                 payload: payload.iter().map(|b| b.cast_unsigned()).collect(),
             };
             footprint.sample_count()?;
@@ -304,7 +312,15 @@ impl PreparedChunk {
         let pos = ChunkPos::new(chunk.x, chunk.z);
         let mut footprints: Vec<_> = footprints
             .into_iter()
-            .filter(|f| f.includes_chunk(pos))
+            .filter(|f| {
+                f.includes_chunk(pos)
+                    && f.raw_terrain.is_none_or(|key| {
+                        chunk
+                            .early_raw_terrain
+                            .as_ref()
+                            .is_some_and(|raw| raw.complete.contains(&key))
+                    })
+            })
             .collect();
         // In overload, an incomplete piece fails closed at every affected target.
         footprints.sort_unstable_by(|a, b| {
@@ -427,6 +443,7 @@ mod tests {
             bottom: -36,
             top: 24,
             revision: 1,
+            raw_terrain: None,
             payload: Arc::from([17, 23]),
         })
     }

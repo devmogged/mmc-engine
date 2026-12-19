@@ -50,10 +50,16 @@ use crate::generation::noise::router::{
 };
 use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator};
 use crate::generation::section_coords::section_to_block;
-use crate::generation::structure::lazily_generate_structure;
 use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
+};
+use crate::generation::structure::{
+    lazily_generate_structure,
+    native::{
+        self,
+        raw::{Paint, RawTerrain},
+    },
 };
 use crate::generation::surface::rule::{BelowPrelimYAction, CompiledSurfaceRule};
 use crate::{
@@ -875,7 +881,8 @@ pub struct ProtoChunk {
     pub(crate) structure_starts: FxHashMap<StructureKeys, StructureInstance>,
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
     pub(crate) prepared_terrain: Option<Box<super::structure::native::prepared::PreparedChunk>>,
-    pub(crate) prepared_decisions: Vec<super::structure::native::prepared::Decision>,
+    pub(crate) prepared_decisions: Vec<native::prepared::Decision>,
+    pub(crate) early_raw_terrain: Option<Box<RawTerrain>>,
     // Set only while the named structure writes into this fresh center chunk.
     structure_replacements: Option<&'static super::structure::replacement::StateReplacements>,
     // Native storage entities created by a replacement, reconciled after decoration.
@@ -1002,6 +1009,7 @@ impl ProtoChunk {
             structure_references: Vec::new(),
             prepared_terrain: None,
             prepared_decisions: Vec::new(),
+            early_raw_terrain: None,
             structure_replacements: None,
             structure_entities: FxHashMap::default(),
             height,
@@ -1220,9 +1228,24 @@ impl ProtoChunk {
                 hm.ocean_floor_wg[index] = hm.ocean_floor[index];
             }
         }
+        let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
+        if saved_stage == StagedChunkEnum::Noise
+            && let Some((raw, surface, ocean_floor)) = chunk_data
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_compound(native::raw::TAG)
+                .and_then(RawTerrain::decode)
+        {
+            // Native saves share one Terrain status for Noise through Carvers.
+            // Only our exact completion marker restores a previously applied RAW chunk.
+            saved_stage = StagedChunkEnum::Carvers;
+            hm.surface_wg = surface;
+            hm.ocean_floor_wg = ocean_floor;
+            proto_chunk.early_raw_terrain = Some(Box::new(raw));
+        }
         proto_chunk.heightmaps = Some(hm);
 
-        let saved_stage = StagedChunkEnum::from(chunk_data.status);
         proto_chunk.stage = saved_stage;
         if let super::generator::WorldGenerator::Noise(generator) = generator
             && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
@@ -1236,6 +1259,10 @@ impl ProtoChunk {
                 proto_chunk.set_structure_references(generator);
             }
             proto_chunk.stage = saved_stage;
+            if saved_stage == StagedChunkEnum::Carvers {
+                let footprints = native::required_footprints(&proto_chunk);
+                native::capture_floor_inputs(&mut proto_chunk, footprints);
+            }
         }
         proto_chunk
     }
@@ -1991,7 +2018,97 @@ impl ProtoChunk {
         self.prime_heightmaps();
         self.snapshot_wg_heightmaps();
         self.stage = StagedChunkEnum::Carvers;
-        super::structure::native::capture_floor_inputs(self);
+    }
+
+    pub(crate) fn save_early_raw(&self) -> Option<NbtCompound> {
+        if self.stage != StagedChunkEnum::Carvers {
+            return None;
+        }
+        let heights = self.heightmaps.as_deref()?;
+        self.early_raw_terrain
+            .as_deref()?
+            .encode(&heights.surface_wg, &heights.ocean_floor_wg)
+    }
+
+    pub(crate) fn native_biome_paint(&mut self, first: i32, last: i32, biome: &'static Biome) {
+        if let Some(raw) = self.early_raw_terrain.as_deref_mut()
+            && let Some(key) = raw.active
+        {
+            raw.paints.push(Paint {
+                key,
+                first,
+                last,
+                biome,
+            });
+            return;
+        }
+        let bottom = i32::from(self.bottom_y);
+        let height = i32::from(self.height);
+        if first < bottom || last >= bottom + height || first > last {
+            return;
+        }
+        let first_quart = (first - bottom) / 16 * 4;
+        let last_quart = ((last - bottom) / 16 + 1) * 4;
+        // Each X slice stores four contiguous Z cells per quart Y.
+        for column in self.ensure_biome_map().chunks_exact_mut(height as usize) {
+            column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
+        }
+    }
+
+    fn apply_early_raw_biomes(&mut self, key: StructureKeys) -> bool {
+        let Some(raw) = self.early_raw_terrain.as_deref_mut() else {
+            return false;
+        };
+        if !raw.complete.contains(&key) {
+            return false;
+        }
+        let paints: Vec<_> = raw
+            .paints
+            .extract_if(.., |paint| paint.key == key)
+            .collect();
+        for paint in paints {
+            self.native_biome_paint(paint.first, paint.last, paint.biome);
+        }
+        true
+    }
+
+    pub(crate) fn prepare_native_structure_reads<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        generator: &VanillaGenerator,
+    ) {
+        let center = cache.get_center_chunk();
+        let footprints = native::required_footprints(center);
+        if footprints.is_empty() {
+            return;
+        }
+        let raw: rustc_hash::FxHashSet<_> = footprints
+            .iter()
+            .filter_map(|f| f.raw_terrain)
+            .filter(|key| {
+                !center
+                    .early_raw_terrain
+                    .as_deref()
+                    .is_some_and(|raw| raw.complete.contains(key))
+            })
+            .collect();
+        if !raw.is_empty() {
+            let seed = generator.random_config.seed;
+            let population_seed = WorldgenRandom::get_population_seed(
+                seed,
+                center.start_block_x(),
+                center.start_block_z(),
+            );
+            Self::generate_structure_step(
+                cache,
+                block_registry,
+                0,
+                population_seed,
+                seed as i64,
+                Some(&raw),
+            );
+        }
+        native::capture_floor_inputs(cache.get_center_chunk_mut(), footprints);
     }
 
     pub fn populate_biomes(
@@ -2742,6 +2859,7 @@ impl ProtoChunk {
                 step,
                 population_seed,
                 random_config.seed as i64,
+                None,
             );
 
             if let Some(order) = generator.feature_order.as_ref() {
@@ -2772,6 +2890,7 @@ impl ProtoChunk {
         }
 
         let center = cache.get_center_chunk_mut();
+        center.early_raw_terrain = None;
         center.finish_structure_entities();
         center.stage = StagedChunkEnum::Features;
     }
@@ -2782,6 +2901,7 @@ impl ProtoChunk {
         step: usize,
         population_seed: u64,
         world_seed: i64,
+        early_raw: Option<&rustc_hash::FxHashSet<StructureKeys>>,
     ) {
         static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; 11]> = LazyLock::new(|| {
             let mut steps: [Vec<StructureKeys>; 11] = Default::default();
@@ -2801,67 +2921,37 @@ impl ProtoChunk {
 
         let structures = &STRUCTURES_PER_STEP[step];
         for (index, &structure_key) in structures.iter().enumerate() {
-            let mut tasks = Vec::new();
+            if let Some(keys) = early_raw {
+                if !keys.contains(&structure_key) {
+                    continue;
+                }
+            } else if step == 0
+                && cache
+                    .get_center_chunk_mut()
+                    .apply_early_raw_biomes(structure_key)
             {
-                let center_chunk = cache.get_center_chunk();
-
-                for (id, instance) in &center_chunk.structure_starts {
-                    if *id == structure_key {
-                        match instance {
-                            StructureInstance::Start(pos) => tasks.push(pos.collector.clone()),
-                            StructureInstance::Reference(collector) => {
-                                let collector_arc = collector.clone();
-                                if !tasks.iter().any(|t| Arc::ptr_eq(t, &collector_arc)) {
-                                    tasks.push(collector_arc);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                for (id, collector_arc) in &center_chunk.structure_references {
-                    if *id == structure_key && !tasks.iter().any(|t| Arc::ptr_eq(t, collector_arc))
-                    {
-                        tasks.push(collector_arc.clone());
-                    }
-                }
-
-                let start_x = chunk_pos::start_block_x(center_x);
-                let start_z = chunk_pos::start_block_z(center_z);
-                let end_x = start_x + 15;
-                let end_z = start_z + 15;
-
-                let radius = 8;
-                for dx in -radius..=radius {
-                    for dz in -radius..=radius {
-                        if dx == 0 && dz == 0 {
-                            continue;
-                        }
-
-                        let neighbor_x = center_x + dx;
-                        let neighbor_z = center_z + dz;
-
-                        if let Some(neighbor) = cache.try_get_proto_chunk(neighbor_x, neighbor_z) {
-                            for (id, instance) in &neighbor.structure_starts {
-                                if *id == structure_key
-                                    && let StructureInstance::Start(pos) = instance
-                                    && pos
-                                        .get_bounding_box()
-                                        .intersects_raw_xz(start_x, start_z, end_x, end_z)
-                                {
-                                    let collector_arc = pos.collector.clone();
-                                    if !tasks.iter().any(|t| Arc::ptr_eq(t, &collector_arc)) {
-                                        tasks.push(collector_arc);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // Already ran this exact writer once, with the same seed and clip.
+                continue;
             }
+            let tasks = Self::structure_collectors(cache, structure_key, center_x, center_z);
 
             if tasks.is_empty() {
+                if early_raw.is_some() {
+                    cache
+                        .get_center_chunk_mut()
+                        .early_raw_terrain
+                        .get_or_insert_with(Default::default)
+                        .complete
+                        .push(structure_key);
+                }
                 continue;
+            }
+            if early_raw.is_some() {
+                cache
+                    .get_center_chunk_mut()
+                    .early_raw_terrain
+                    .get_or_insert_with(Default::default)
+                    .active = Some(structure_key);
             }
 
             let decorator_seed = get_decorator_seed(population_seed, index as u64, step as u64);
@@ -2875,8 +2965,80 @@ impl ProtoChunk {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 collector.generate_in_chunk(cache, block_registry, &mut random, world_seed);
             }
-            cache.get_center_chunk_mut().structure_replacements = None;
+            let center = cache.get_center_chunk_mut();
+            center.structure_replacements = None;
+            if let Some(raw) = center.early_raw_terrain.as_deref_mut()
+                && let Some(executed) = raw.active.take()
+            {
+                raw.complete.push(executed);
+            }
         }
+    }
+
+    fn structure_collectors<T: GenerationCache>(
+        cache: &T,
+        structure_key: StructureKeys,
+        center_x: i32,
+        center_z: i32,
+    ) -> Vec<Arc<Mutex<StructurePiecesCollector>>> {
+        let mut tasks = Vec::new();
+        {
+            let center_chunk = cache.get_center_chunk();
+
+            for (id, instance) in &center_chunk.structure_starts {
+                if *id == structure_key {
+                    match instance {
+                        StructureInstance::Start(pos) => tasks.push(pos.collector.clone()),
+                        StructureInstance::Reference(collector) => {
+                            let collector_arc = collector.clone();
+                            if !tasks.iter().any(|t| Arc::ptr_eq(t, &collector_arc)) {
+                                tasks.push(collector_arc);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (id, collector_arc) in &center_chunk.structure_references {
+                if *id == structure_key && !tasks.iter().any(|t| Arc::ptr_eq(t, collector_arc)) {
+                    tasks.push(collector_arc.clone());
+                }
+            }
+
+            let start_x = chunk_pos::start_block_x(center_x);
+            let start_z = chunk_pos::start_block_z(center_z);
+            let end_x = start_x + 15;
+            let end_z = start_z + 15;
+
+            let radius = 8;
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+
+                    let neighbor_x = center_x + dx;
+                    let neighbor_z = center_z + dz;
+
+                    if let Some(neighbor) = cache.try_get_proto_chunk(neighbor_x, neighbor_z) {
+                        for (id, instance) in &neighbor.structure_starts {
+                            if *id == structure_key
+                                && let StructureInstance::Start(pos) = instance
+                                && pos
+                                    .get_bounding_box()
+                                    .intersects_raw_xz(start_x, start_z, end_x, end_z)
+                            {
+                                let collector_arc = pos.collector.clone();
+                                if !tasks.iter().any(|t| Arc::ptr_eq(t, &collector_arc)) {
+                                    tasks.push(collector_arc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tasks
     }
 
     /// Returns every biome allowed by at least one structure in the set.

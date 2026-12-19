@@ -1,6 +1,7 @@
 //! Bounded native structure starts and chunk-local generation pieces.
 #[doc(hidden)]
 pub mod prepared;
+pub(crate) mod raw;
 
 use std::{
     collections::BTreeMap,
@@ -72,6 +73,11 @@ pub trait Handler: Send + Sync {
         false
     }
 
+    /// Allows the original chunk-local RAW producer to satisfy an explicit read dependency.
+    fn raw_terrain_producer(&self) -> bool {
+        false
+    }
+
     /// Returns the aligned floor, or skips the entire piece. Does not have write access.
     fn prepare_floor(&self, _plan: &mut FloorPlan<'_>, _payload: &[u8]) -> Option<i32> {
         None
@@ -140,14 +146,42 @@ impl Pieces {
         revision: u16,
         payload: &[u8],
     ) -> bool {
-        self.add_inner(bounds, payload, Some((sample_y, revision)))
+        self.add_inner(bounds, payload, Some((sample_y, revision, None)))
+    }
+
+    /// Require a named chunk-local producer at the normal RAW step before freezing samples.
+    pub fn add_prepared_after_raw(
+        &mut self,
+        bounds: BlockBox,
+        sample_y: [i32; 2],
+        revision: u16,
+        payload: &[u8],
+        producer: StructureKeys,
+    ) -> bool {
+        use pumpkin_data::structures::Structure;
+        let namespace = |key: StructureKeys| {
+            key.to_name()
+                .split_once(':')
+                .map(|(namespace, _)| namespace)
+        };
+        if self
+            .key
+            .and_then(namespace)
+            .zip(namespace(producer))
+            .is_none_or(|(owner, raw)| owner != raw)
+            || !get(producer).is_some_and(Handler::raw_terrain_producer)
+            || Structure::get(&producer).step.ordinal() != 0
+        {
+            return false;
+        }
+        self.add_inner(bounds, payload, Some((sample_y, revision, Some(producer))))
     }
 
     fn add_inner(
         &mut self,
         bounds: BlockBox,
         payload: &[u8],
-        preparation: Option<([i32; 2], u16)>,
+        preparation: Option<([i32; 2], u16, Option<StructureKeys>)>,
     ) -> bool {
         if self.collector.pieces.len() >= MAX_PIECES
             || payload.len() > MAX_PIECE_BYTES
@@ -166,7 +200,7 @@ impl Pieces {
         {
             return false;
         }
-        let prepared = if let Some(([bottom, top], revision)) = preparation {
+        let prepared = if let Some(([bottom, top], revision, raw_terrain)) = preparation {
             let Some(key) = self.key.filter(|_| self.handler.prepares_floors()) else {
                 return false;
             };
@@ -185,6 +219,7 @@ impl Pieces {
                 bottom,
                 top,
                 revision,
+                raw_terrain,
                 payload: Arc::from(payload),
             };
             let Some(total) = footprint
@@ -259,9 +294,9 @@ pub(crate) fn prepared_floors_enabled() -> bool {
     PREPARED_FLOORS_ENABLED.get().copied().unwrap_or(false)
 }
 
-pub(crate) fn capture_floor_inputs(chunk: &mut ProtoChunk) {
+pub(crate) fn required_footprints(chunk: &ProtoChunk) -> Vec<Arc<prepared::Footprint>> {
     if !prepared_floors_enabled() {
-        return;
+        return Vec::new();
     }
     let starts = chunk.structure_starts.iter().map(|(key, instance)| {
         let collector = match instance {
@@ -291,6 +326,13 @@ pub(crate) fn capture_floor_inputs(chunk: &mut ProtoChunk) {
                 .then(|| Arc::clone(footprint))
         }));
     }
+    footprints
+}
+
+pub(crate) fn capture_floor_inputs(
+    chunk: &mut ProtoChunk,
+    footprints: Vec<Arc<prepared::Footprint>>,
+) {
     if !footprints.is_empty() {
         chunk.prepared_terrain = Some(Box::new(prepared::PreparedChunk::capture(
             chunk, footprints,
@@ -513,13 +555,7 @@ impl Region<'_> {
             return false;
         }
 
-        let first_quart = (min_y - bottom) / 16 * 4;
-        let last_quart = ((max_y - bottom) / 16 + 1) * 4;
-        let biome_height = height as usize / 4;
-        // Each X slice stores four contiguous Z cells per quart Y.
-        for column in chunk.ensure_biome_map().chunks_exact_mut(biome_height * 4) {
-            column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
-        }
+        chunk.native_biome_paint(min_y, max_y, biome);
         true
     }
 
