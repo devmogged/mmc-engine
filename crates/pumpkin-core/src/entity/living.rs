@@ -1108,11 +1108,11 @@ impl LivingEntity {
                 .map(|player| player as Arc<dyn EntityBase>);
         }
 
-        self.get_last_hurt_by_mob().or_else(|| {
-            let attacker = self.last_hurt_by_mob.load()?;
-            self.resolve_credited_player(attacker.uuid)
-                .map(|player| player as Arc<dyn EntityBase>)
-        })
+        if let Some(mob) = self.get_last_hurt_by_mob() {
+            return Some(mob);
+        }
+
+        None
     }
 
     /// Triggers location-based enchantment effects (e.g. Frost Walker) when the entity's block position changes.
@@ -2185,7 +2185,7 @@ impl LivingEntity {
 
     fn allows_effect(&self, effect: &Effect) -> bool {
         use crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent;
-        self.can_be_affected(effect)
+        self.can_be_affected(effect.effect_type)
             && self
                 .entity
                 .world
@@ -2228,9 +2228,6 @@ impl LivingEntity {
             chain.extend(existing);
         }
         let changed = update_effect(&mut chain, 0, &effect);
-        if changed {
-            self.invalidate_pairing_effect(effect.effect_type);
-        }
         let mut chain = chain.into_iter();
         if let Some(updated) = chain.next() {
             *current = updated;
@@ -3338,22 +3335,8 @@ impl LivingEntity {
         {
             return;
         }
-        if !ground && height_difference >= 0.0 {
-            return;
-        }
-        let reset = self.should_prevent_fall_damage();
-        let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
-        // Vanilla `Entity.checkFallDamage` counts the landing move too.
-        if height_difference < 0.0 {
-            if !prevent_fall_damage {
-                let distance = self.entity.fall_distance.load();
-                self.entity
-                    .fall_distance
-                    .store(distance - f64::from(height_difference as f32));
-            } else if !ground {
-                self.entity.fall_distance.store(0.0);
-            }
-        }
+        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
+        // check, so it counts towards the fall.
         if ground {
             let fall_distance = self.entity.fall_distance.swap(0.0);
             if fall_distance > 0.0 {
@@ -3371,16 +3354,11 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if !prevent_fall_damage && fall_distance > 0.0 {
-                self.entity.land_on_block(caller, fall_distance);
-            } else if !reset
-                && prevent_fall_damage
-                && (fall_distance > 0.0 || height_difference < 0.0)
+            if fall_distance <= 0.0
+                || self.should_prevent_fall_damage()
+                || self.should_prevent_fall_damage_in_area()
             {
-                // Nearby climbable blocks suppress damage even on a solid landing.
-                let world = self.entity.world.load_full();
-                let state = world.get_block_state(&self.entity.get_on_pos_legacy());
-                self.entity.emit_hit_ground(caller, &world, state);
+                return;
             }
             let world = self.entity.world.load();
             let position = self.entity.get_pos_with_y_offset(0.2).0;
@@ -3742,35 +3720,27 @@ impl LivingEntity {
             });
             self.update_death_stats(&*dyn_self, detached_killer.or(kill_credit.as_deref()));
 
-            if let Some((death, volume)) = self.entity.mob_sounds().and_then(|sounds| {
-                sounds
-                    .death
-                    .as_ref()
-                    .map(|death| (death, sounds.voice_volume))
-            }) {
-                death.play(
-                    &self.entity,
-                    dyn_self.sound_source(),
-                    volume,
-                    self.get_pitch(),
-                );
-            } else {
-                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            if play_death_sound {
+                if let Some((death, volume)) = self.entity.mob_sounds().and_then(|sounds| {
+                    sounds
+                        .death
+                        .as_ref()
+                        .map(|death| (death, sounds.voice_volume))
+                }) {
+                    death.play(
+                        &self.entity,
+                        dyn_self.sound_source(),
+                        volume,
+                        self.get_pitch(),
+                    );
+                } else {
+                    self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+                }
             }
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
-            let emit_death_game_event = dyn_self
-                .get_mob()
-                .is_some_and(Mob::emits_entity_die_game_event);
-            if emit_death_game_event {
-                if perished {
-                    self.entity
-                        .emit_own_game_event(&*dyn_self, GameEvent::EntityDie);
-                }
-            } else {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-            }
+            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
                 if let Some(player) = cause_ent
@@ -3813,7 +3783,12 @@ impl LivingEntity {
                 tool,
                 is_raining: Some(is_raining),
                 is_thundering: Some(is_thundering),
-                is_on_fire: Some(dyn_self.is_on_fire()),
+                is_on_fire: Some(
+                    self.entity
+                        .fire_ticks
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        > 0,
+                ),
                 direct_attacker_weapon: source.and_then(|direct| {
                     direct
                         .get_living_entity()
@@ -3868,9 +3843,7 @@ impl LivingEntity {
                     }
                 }
             }
-            if !emit_death_game_event {
-                self.entity.pose.store(EntityPose::Dying);
-            }
+            self.entity.pose.store(EntityPose::Dying);
 
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
@@ -3888,23 +3861,28 @@ impl LivingEntity {
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
             }
-            if emit_death_game_event {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-                self.entity.pose.store(EntityPose::Dying);
-            }
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
 
-            self.trigger_on_death_mob_effects(damage_type);
-
-            // Vanilla keeps the effects until the removal, where split cubes copy them.
-            if dyn_self
-                .get_mob()
-                .is_none_or(|mob| mob.as_cube_mob().is_none())
-            {
-                self.reset_effects_and_attributes();
+            // Trigger on_mob_death for active status effects
+            let active_effects_vec: Vec<_> = {
+                let effects = self
+                    .active_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                effects
+                    .values()
+                    .map(|e| (e.effect_type, e.amplifier))
+                    .collect()
+            };
+            for (effect_type, amplifier) in active_effects_vec {
+                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                    mob_effect.on_mob_death(self, amplifier, &damage_type);
+                }
             }
+
+            self.reset_effects_and_attributes();
         }
     }
 
@@ -4101,15 +4079,7 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(
-        &self,
-        dyn_self: &dyn EntityBase,
-        cause: Option<&dyn EntityBase>,
-        damage_type: DamageType,
-        source: Option<&dyn EntityBase>,
-    ) {
-        use crate::entity::player::advancement::trigger::AdvancementTrigger;
-
+    fn update_death_stats(&self, dyn_self: &dyn EntityBase, cause: Option<&dyn EntityBase>) {
         if let Some(victim_player) = dyn_self.get_player() {
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
@@ -4131,10 +4101,7 @@ impl LivingEntity {
             }
         }
 
-        // Admit the entire kill before statistic listeners can remove the player.
-        if let Some(killer_player) = cause.and_then(|c| c.get_player())
-            && let Some(pending) = killer_player.begin_kill_credit()
-        {
+        if let Some(killer_player) = cause.and_then(|c| c.get_player()) {
             killer_player.increment_stat(
                 StatisticCategory::Killed,
                 self.entity.entity_type.id as i32,
@@ -4169,18 +4136,23 @@ impl LivingEntity {
                     if distance_sq >= 2500.0 {
                         killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::SniperDuel);
                     }
-                };
-                let resource_name = self.entity.entity_type.resource_name;
-                let distance = killer_player.position() - self.entity.pos.load();
-                credit(AdvancementTrigger::PlayerKilledEntity {
-                    entity_type_resource: format!("minecraft:{resource_name}"),
-                    horizontal_distance: distance.horizontal_length(),
-                    absolute_distance: distance.length(),
-                    damage_type,
-                    direct_entity_type: source
-                        .map(|entity| entity.get_entity().entity_type.resource_name),
-                });
-                credit(AdvancementTrigger::KillMobNearSculkCatalyst);
+                }
+
+                if resource_name == "phantom" {
+                    killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::TwoBirdsOneArrow);
+                }
+
+                let held_item = killer_player.inventory().held_item();
+                let is_crossbow = held_item.item.registry_key == "crossbow";
+                if is_crossbow {
+                    killer_player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::Arbalistic,
+                    );
+                }
+
+                killer_player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::KillMobNearSculkCatalyst,
+                );
             }
         }
     }
@@ -4455,7 +4427,7 @@ impl LivingEntity {
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
         }) {
-            return None;
+            return 0.0;
         }
 
         let active_hand = *self
@@ -4485,7 +4457,7 @@ impl LivingEntity {
             .as_ref()
             .is_some_and(|bypassed| bypassed.contains(damage_type))
         {
-            return None;
+            return 0.0;
         }
 
         let player_pos = self.entity.pos.load();
@@ -4503,31 +4475,9 @@ impl LivingEntity {
             }
         });
 
-        let on_blocked = || {
-            if let Some(ref block_sound) = blocks_attacks.block_sound {
-                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
-            }
-            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
-        };
-
-        if amount <= 0.0 {
-            let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
-                weapon
-                    .get_item()
-                    .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
-            });
-            if !knocks_back
-                || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
-            {
-                return None;
-            }
-            on_blocked();
-            return Some(0.0);
-        }
-
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
         if damage_blocked <= 0.0 {
-            return None;
+            return 0.0;
         }
 
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
@@ -4655,7 +4605,7 @@ impl LivingEntity {
             caller.damage_with_context(caller, extra, damage_type, None, None, None);
         }
 
-        Some(damage_blocked)
+        damage_blocked
     }
 
     fn attacker_shield_disable_seconds(
@@ -4794,13 +4744,9 @@ impl LivingEntity {
     pub fn weapon_item(&self, caller: &dyn EntityBase) -> ItemStack {
         if caller.get_player().is_some()
             && self.is_auto_spin_attack()
-            && let Some((stack, _)) = self
-                .auto_spin_attack_item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
+            && let Some((stack, _)) = self.auto_spin_attack_item_stack()
         {
-            return stack.clone();
+            return stack;
         }
         self.held_item(caller)
     }
@@ -5493,6 +5439,7 @@ impl LivingEntity {
         {
             let event = crate::plugin::api::events::entity::EntityDamageRejectedEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
+                    self.entity.world.load_full(),
                     self.entity.entity_id,
                     damage_type,
                     amount,
@@ -5528,6 +5475,7 @@ impl LivingEntity {
         {
             let observed = crate::plugin::api::events::entity::EntityDamageObservedEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
+                    self.entity.world.load_full(),
                     self.entity.entity_id,
                     damage_type,
                     amount.max(0.0),
@@ -5555,6 +5503,7 @@ impl LivingEntity {
 
         let mut damage_event =
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                self.entity.world.load_full(),
                 self.entity.entity_id,
                 damage_type,
                 amount,
@@ -5575,8 +5524,16 @@ impl LivingEntity {
         if let Some(damager) = source.or(cause) {
             let mut by_entity_event =
                 crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
+                    world: self.entity.world.load_full(),
                     entity_id: self.entity.entity_id,
                     damager_id: damager.get_entity().entity_id,
+                    shooter_uuid: cause
+                        .filter(|c| {
+                            source.is_some_and(|s| {
+                                s.get_entity().entity_id != c.get_entity().entity_id
+                            })
+                        })
+                        .map(|c| c.get_entity().entity_uuid),
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
@@ -5609,6 +5566,7 @@ impl LivingEntity {
             });
             let mut by_block_event =
                 crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
+                    world: self.entity.world.load_full(),
                     entity_id: self.entity.entity_id,
                     damager_pos,
                     damage: amount,
@@ -6691,9 +6649,11 @@ impl LivingEntity {
         let world = self.entity.world.load();
         let pos = self.entity.pos.load();
         let mut rng = rand::rng();
-        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>()
+            && let Some(sound_event) = &consumable.sound_event
+        {
             world.play_sound_event_fine(
-                &consumable.sound_event,
+                sound_event,
                 SoundCategory::Neutral,
                 &pos,
                 1.0,
@@ -7248,4 +7208,42 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
                 *level > 0 && enchantment.effects.prevent_equipment_drop
             })
         })
+}
+
+#[must_use]
+pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> {
+    let source = source?;
+    if let Some(arrow) = source
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
+    {
+        return arrow.get_weapon_item();
+    }
+    if let Some(trident) = source
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::trident::TridentEntity>()
+    {
+        return Some(
+            trident
+                .item_stack
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        );
+    }
+    if let Some(snowball) = source
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::snowball::SnowballEntity>()
+    {
+        return Some(snowball.item());
+    }
+    if let Some(ice_ball) = source
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::ice_ball::IceBallEntity>()
+    {
+        return Some(ice_ball.item());
+    }
+    source
+        .get_living_entity()
+        .map(|living| living.weapon_item(source))
 }

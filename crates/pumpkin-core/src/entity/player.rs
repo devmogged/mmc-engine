@@ -4231,7 +4231,11 @@ impl Player {
                 self.camera_target_id.store(None);
             } else {
                 let world = self.world();
-                if let Some(target) = world.get_entity_or_part(camera_id) {
+                let target = world
+                    .get_player_by_id(camera_id)
+                    .map(|p| Arc::clone(&p) as Arc<dyn EntityBase>)
+                    .or_else(|| world.get_entity_by_id(camera_id));
+                if let Some(target) = target {
                     let target_pos = target.get_entity().pos.load();
                     let player_pos = self.living_entity.entity.pos.load();
                     if player_pos != target_pos {
@@ -4265,11 +4269,7 @@ impl Player {
         }
 
         // Statistics updates
-        {
-            let mut stats = self
-                .stats
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(mut stats) = self.stats.try_lock() {
             stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
             stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
             if !self.living_entity.dead.load(Ordering::Relaxed)
@@ -4484,9 +4484,16 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) =
-                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped)
-                            {
+                            if let Some(player) = world.get_player_by_uuid(uuid) {
+                                // dispatcher sets a reset or a re-enqueue since then holds a newer token.
+                                let mut sender = player
+                                    .chunk_sender
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                let mut ready = sender.fail_delivery(&dropped);
+                                ready.extend(sender.mark_delivered(&deliveries));
+                                drop(sender);
+                                player.pair_entities_in_chunks(&world, &ready);
                                 player.try_bedrock_spawn();
                             }
                         });
@@ -4507,17 +4514,6 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
-                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
-                let pos = BlockPos::floored_v(self.position());
-                let bed = world.get_block(&pos);
-                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
-                    && !world
-                        .environment_attributes()
-                        .get_value_bed_rule(&pos)
-                        .can_sleep(world.is_dark_outside())
-                {
-                    self.stop_sleep_in_bed(false, true);
-                }
             } else if sleeping_since > 0
                 && sleeping_since.saturating_add(1) < Self::SLEEP_TIMER_RESET_TICKS
             {
@@ -4526,11 +4522,6 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
-        }
-
-        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
-        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
-            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -4567,9 +4558,7 @@ impl Player {
                 );
                 if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
                     p.stop_mining();
-                    if !p.break_block(&world, &pos) {
-                        p.sync_block_state(&world, pos);
-                    }
+                    p.break_block(&pos);
                 }
             }
         }
@@ -4609,7 +4598,6 @@ impl Player {
         self.tick_fall_flying();
         // Vanilla updates pose in PlayerEntity#tick after super.tick().
         self.update_player_pose();
-        self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             self.trigger_advancement(
@@ -4738,7 +4726,7 @@ impl Player {
     }
 
     /// Stops the delayed break animation and resynchronizes the target block.
-    fn refuse_delayed_destroy(&self, world: &Arc<World>, position: BlockPos) {
+    fn refuse_delayed_destroy(&self, world: &Arc<World>, position: BlockPos, state: &BlockState) {
         world.set_block_breaking(
             &self.living_entity.entity,
             position,
@@ -4791,27 +4779,6 @@ impl Player {
                 ));
             }
             ClientPlatform::SimulatedPlayer(_) => {}
-        }
-    }
-
-    /// Clears normal and delayed mining state and stops its break animation, without sending
-    /// block updates. Call it before the player leaves its world, the stop goes there.
-    pub(crate) fn reset_mining(&self) {
-        let world = self.world();
-        if self.has_delayed_destroy.swap(false, Ordering::Relaxed) {
-            // The delayed target owns the animation.
-            self.mining.store(false, Ordering::Relaxed);
-            self.current_block_destroy_stage
-                .store(-1, Ordering::Relaxed);
-            self.current_block_breaking_speed
-                .store(0, Ordering::Relaxed);
-            let pos = *self
-                .delayed_destroy_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            world.set_block_breaking(&self.living_entity.entity, pos, BlockBreakingProgress::Stop);
-        } else {
-            self.stop_mining_in(&world);
         }
     }
 
@@ -6321,7 +6288,7 @@ impl Player {
         let yaw = yaw.unwrap_or(new_world.level_info.load().spawn_yaw);
         let pitch = pitch.unwrap_or(new_world.level_info.load().spawn_pitch);
         let Some(server) = new_world.server.upgrade() else {
-            return false;
+            return;
         };
         let event = PlayerChangeWorldEvent::new(
             self.clone(),
@@ -6686,24 +6653,18 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
-                // TODO: vanilla sends the entity's delta movement here, so
-                // portals and similar transitions keep the velocity.
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw.unwrap_or(0.0),
-                    pitch.unwrap_or(0.0),
-                    // TODO: relative position and delta flags.
-                    [
-                        yaw.is_none().then_some(PositionFlag::YRot),
-                        pitch.is_none().then_some(PositionFlag::XRot),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
+                    yaw,
+                    pitch,
+                    // TODO
+                    Vec::new(),
                 );
-                self.send_teleport_packet(&packet);
+                if let Ok(data) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(data);
+                }
             }
             ClientPlatform::Bedrock(client) => {
                 self.send_bedrock_teleport(client);
@@ -8589,7 +8550,7 @@ impl Player {
     pub fn notify_experience(&self, old_level: i32, level: i32) {
         if old_level != level
             && let Some(server) = self.world().server.upgrade()
-            && let Some(player_arc) = player()
+            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             let event = crate::plugin::api::events::player::player_level_change::PlayerLevelChangeEvent::new(
                 player_arc,
@@ -9339,7 +9300,19 @@ impl Player {
             self.close_handled_screen();
         }
 
-        let world = self.world();
+        let server = self.world().server.upgrade();
+        if let Some(server) = server
+            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            let mut event =
+                crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
+                    player_arc,
+                );
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return None;
+            }
+        }
 
         self.increment_screen_handler_sync_id();
 
@@ -9348,41 +9321,16 @@ impl Player {
             &self.inventory,
             self,
         ) {
-            let (sync_id, window_type) = {
-                let mut screen_handler_temp = screen_handler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(window_type) = screen_handler_temp.window_type() else {
-                    screen_handler_temp.on_closed(self);
-                    return None;
-                };
-                (screen_handler_temp.sync_id(), window_type)
-            };
-
-            if let Some(server) = world.server.upgrade()
-                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-            {
-                let mut event =
-                    crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
-                        world.clone(),
-                        player_arc,
-                        block_pos,
-                        Some(window_type),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
-                    return None;
-                }
-            }
+            let screen_handler_temp = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sync_id = screen_handler_temp.sync_id();
+            let window_type = screen_handler_temp.window_type()?;
 
             let java_packet =
                 COpenScreen::new(sync_id.into(), (window_type as i32).into(), &display_name);
 
-            let block = block_pos.map(|pos| world.get_block(&pos));
+            let block = block_pos.map(|pos| self.world().get_block(&pos));
             let bedrock_window_type = bedrock_container_type(Some(window_type), block);
 
             let bedrock_packet = CContainerOpen {
@@ -10584,12 +10532,14 @@ impl EntityBase for Player {
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
             self.request_teleport(position, yaw, pitch);
             self.broadcast_local_teleport(&world, position, yaw, pitch);
+            Some(position)
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            // shortcut: moddedmc's `teleport_world` has no cause; pass it through when the
+            // teleport event carries one for cross-world moves.
+            let _ = cause;
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {
-                player_arc
-                    .teleport_world_with_cause(world, position, yaw, pitch, cause)
-                    .await;
+                player_arc.teleport_world(world, position, yaw, pitch).await;
             })
             .map(|_| position)
         } else {

@@ -772,7 +772,7 @@ impl PreparedConsumption {
         let shadow = &self.shadow;
         let server = live.entity.world.load().server.upgrade()?;
         let plugins = &server.plugin_manager;
-        let event = EntityDamageEvent::new(live.entity_id(), kind, amount.max(0.0));
+        let event = EntityDamageEvent::new(live.entity.world.load_full(), live.entity_id(), kind, amount.max(0.0));
         plugins.fire_blocking(&server, EntityDamageObservedEvent { hit: event.clone() });
         let event = plugins.fire_blocking(&server, event);
         if event.cancelled {
@@ -797,7 +797,7 @@ impl PreparedConsumption {
         let checked = plugins.fire_blocking(
             &server,
             EntityDamageFinalEvent {
-                hit: EntityDamageEvent::new(live.entity_id(), kind, reduced),
+                hit: EntityDamageEvent::new(live.entity.world.load_full(), live.entity_id(), kind, reduced),
                 lethal: reduced >= health + absorption,
                 absorption,
             },
