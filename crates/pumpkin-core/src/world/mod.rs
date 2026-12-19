@@ -11225,6 +11225,21 @@ impl World {
         Some(broken_state_id)
     }
 
+    /// Publish the normal server-side break feedback for an already committed
+    /// machine replacement. Does not mutate a cell or create more loot.
+    pub fn publish_displaced_block(
+        &self,
+        position: &BlockPos,
+        before: BlockStateId,
+        after: BlockStateId,
+    ) {
+        self.broadcast_destroy_block_particles(position, before, after, None);
+        self.emit_game_event(
+            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+            position.to_centered_f64(),
+        );
+    }
+
     fn broadcast_destroy_block_particles(
         &self,
         position: &BlockPos,
@@ -11820,17 +11835,20 @@ impl World {
             return;
         }
 
+        self.spawn_item_at_with_options(Self::block_drop_position(pos), stack, options);
+    }
+
+    /// Roll the ordinary native block-drop origin without publishing an item.
+    #[must_use]
+    pub fn block_drop_position(pos: &BlockPos) -> Vector3<f64> {
         let half_height = f64::from(EntityType::ITEM.dimension[1]) / 2.0;
         // TODO: vanilla `popResource` rolls from `level.random`; not seed-reproducible.
-        let spawn_pos = {
-            let mut r = rand::rng();
-            Vector3::new(
-                f64::from(pos.0.x) + 0.5 + r.random_range(-0.25..0.25),
-                f64::from(pos.0.y) + 0.5 + r.random_range(-0.25..0.25) - half_height,
-                f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
-            )
-        };
-        self.spawn_item_at_with_options(spawn_pos, stack, options);
+        let mut r = rand::rng();
+        Vector3::new(
+            f64::from(pos.0.x) + 0.5 + r.random_range(-0.25..0.25),
+            f64::from(pos.0.y) + 0.5 + r.random_range(-0.25..0.25) - half_height,
+            f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
+        )
     }
 
     /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
