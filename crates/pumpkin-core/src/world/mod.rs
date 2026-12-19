@@ -5033,17 +5033,81 @@ impl World {
         let mut tick_rng = rng();
 
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        let is_thundering = self.is_raining() && self.is_thundering();
+        let is_raining = self.is_raining();
+        let is_thundering = is_raining && self.is_thundering();
         if random_tick_speed > 0 || is_thundering {
-            let _chunk_cache = self.enter_chunk_lookup_cache();
-            for (chunk_pos, chunk) in active_loaded.iter() {
-                self.tick_chunk_weather_loaded(
-                    *chunk_pos,
-                    chunk,
-                    random_tick_speed,
-                    is_thundering,
-                    &mut tick_rng,
-                );
+            if active_loaded.len() >= 128 {
+                use rand::SeedableRng;
+                use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
+                let samples = random_tick_speed.max(0);
+                let water_state_id = Block::WATER.default_state.id;
+                let seed_base = tick_rng.random::<u64>();
+                let batches: Vec<(Vec<Vector2<i32>>, Vec<BlockPos>)> = active_loaded
+                    .par_chunks(128)
+                    .enumerate()
+                    .map(|(batch_idx, slice)| {
+                        let mut local_rng =
+                            rand::rngs::SmallRng::seed_from_u64(seed_base.wrapping_add(
+                                (batch_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                            ));
+                        let mut thunder = Vec::new();
+                        let mut precip = Vec::new();
+                        for (chunk_pos, chunk) in slice {
+                            if is_thundering && local_rng.random_range(0..100_000) == 0 {
+                                thunder.push(*chunk_pos);
+                            }
+                            let min_x = chunk_pos.x << 4;
+                            let min_z = chunk_pos.y << 4;
+                            for _ in 0..samples {
+                                if local_rng.random_range(0..48) == 0 {
+                                    let rand_val = local_rng.random::<i32>() >> 2;
+                                    let lx = (rand_val & 15) as usize;
+                                    let lz = ((rand_val >> 8) & 15) as usize;
+                                    let x = min_x + lx as i32;
+                                    let z = min_z + lz as i32;
+                                    let top_y = chunk
+                                        .heightmap
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .get(MotionBlocking, x, z, chunk.section.min_y)
+                                        + 1;
+                                    // When clear, `tick_precipitation_at` can only freeze still water
+                                    // at `top_y - 1`; skip non-water columns in parallel.
+                                    if is_raining
+                                        || chunk.section.get_block_absolute_y(lx, top_y - 1, lz)
+                                            == Some(water_state_id)
+                                    {
+                                        precip.push(BlockPos::new(x, top_y, z));
+                                    }
+                                }
+                            }
+                        }
+                        (thunder, precip)
+                    })
+                    .collect();
+                let any_work = batches.iter().any(|(t, p)| !t.is_empty() || !p.is_empty());
+                if any_work {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    for (thunder, precip) in batches {
+                        for chunk_pos in thunder {
+                            self.tick_thunder(chunk_pos);
+                        }
+                        for top_pos in precip {
+                            self.tick_precipitation_at(top_pos);
+                        }
+                    }
+                }
+            } else {
+                let _chunk_cache = self.enter_chunk_lookup_cache();
+                for (chunk_pos, chunk) in active_loaded.iter() {
+                    self.tick_chunk_weather_loaded(
+                        *chunk_pos,
+                        chunk,
+                        random_tick_speed,
+                        is_thundering,
+                        &mut tick_rng,
+                    );
+                }
             }
         }
 
