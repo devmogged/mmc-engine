@@ -17,10 +17,10 @@ pub fn write_compound_nbt(
 #[must_use]
 pub fn get_light_bytes(container: Option<&LightContainer>, default_val: u8) -> [u8; 2048] {
     let mut buf = [default_val << 4 | default_val; 2048];
-    if let Some(data) = container.and_then(LightContainer::full_bytes)
-        && data.len() == 2048
+    if let Some(lc) = container
+        && lc.is_full()
     {
-        buf.copy_from_slice(data);
+        lc.write_nibble_array(&mut buf);
     }
     buf
 }

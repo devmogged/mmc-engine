@@ -290,14 +290,17 @@ pub(crate) fn write_chunk_data_with_shapes(
 
         let light_data_size: VarInt = VarInt(LightContainer::ARRAY_SIZE as i32);
 
+        let mut light_buf = [0u8; LightContainer::ARRAY_SIZE];
+
         // Write Sky Light arrays (only non-zero Full sections marked in sky_light_mask)
         write.write_var_int(&VarInt(sky_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
             if (sky_light_mask & (1 << (section_index + 1))) != 0
-                && let Some(data) = light_engine.sky_light[section_index].full_bytes()
+                && light_engine.sky_light[section_index].is_full()
             {
+                light_engine.sky_light[section_index].write_nibble_array(&mut light_buf);
                 write.write_var_int(&light_data_size)?;
-                write.write_slice(data)?;
+                write.write_slice(&light_buf)?;
             }
         }
 
@@ -305,10 +308,11 @@ pub(crate) fn write_chunk_data_with_shapes(
         write.write_var_int(&VarInt(block_light_mask.count_ones() as i32))?;
         for section_index in 0..num_sections {
             if (block_light_mask & (1 << (section_index + 1))) != 0
-                && let Some(data) = light_engine.block_light[section_index].full_bytes()
+                && light_engine.block_light[section_index].is_full()
             {
+                light_engine.block_light[section_index].write_nibble_array(&mut light_buf);
                 write.write_var_int(&light_data_size)?;
-                write.write_slice(data)?;
+                write.write_slice(&light_buf)?;
             }
         }
     }

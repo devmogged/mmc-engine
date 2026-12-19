@@ -165,7 +165,11 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             Ok(()) => self.write_frame(&mut frame).await,
             Err(err) => Err(err),
         };
-        self.frame_scratch = frame;
+        if frame.capacity() > MAX_RETAINED_SCRATCH {
+            self.frame_scratch = Vec::new();
+        } else {
+            self.frame_scratch = frame;
+        }
         result
     }
 
@@ -245,6 +249,9 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             }
         }
         self.stream_dirty = true;
+        if self.compression_scratch.capacity() > MAX_RETAINED_SCRATCH {
+            self.compression_scratch = Vec::new();
+        }
         Ok(())
     }
 

@@ -732,6 +732,40 @@ impl GenerationBlockMap {
         }
     }
 
+    pub(crate) fn section_as_block_palette(&self, section_index: usize) -> Option<BlockPalette> {
+        let Some(slot) = self.sections.get(section_index) else {
+            return Some(BlockPalette::Homogeneous(BlockStateId::AIR));
+        };
+        match slot {
+            GenerationSection::Air => Some(BlockPalette::Homogeneous(BlockStateId::AIR)),
+            GenerationSection::Uniform(state) => Some(BlockPalette::Homogeneous(*state)),
+            GenerationSection::Packed4(p) => {
+                let mut flat_yzx = [0u8; BlockPalette::VOLUME];
+                for (i, &byte) in p.nibbles.iter().enumerate() {
+                    let xzy0 = i << 1;
+                    let yzx0 = ((xzy0 & 0xFF) << 4) | (xzy0 >> 8);
+                    flat_yzx[yzx0] = byte & 0x0F;
+                    flat_yzx[yzx0 + 16] = byte >> 4;
+                }
+                Some(BlockPalette::from_flat_yzx_and_palette(
+                    &p.palette[..usize::from(p.palette_len)],
+                    &mut flat_yzx,
+                ))
+            }
+            GenerationSection::Indexed8 { palette, indices } => {
+                let mut flat_yzx = [0u8; BlockPalette::VOLUME];
+                for (xzy, &idx) in indices.iter().enumerate() {
+                    flat_yzx[((xzy & 0xFF) << 4) | (xzy >> 8)] = idx;
+                }
+                Some(BlockPalette::from_flat_yzx_and_palette(
+                    palette,
+                    &mut flat_yzx,
+                ))
+            }
+            GenerationSection::Compact(_) | GenerationSection::Wide(_) => None,
+        }
+    }
+
     fn grow_with_air(&mut self, len: usize) {
         debug_assert!(len >= self.len() && len.is_multiple_of(BlockPalette::VOLUME));
         self.sections
