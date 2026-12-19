@@ -62,6 +62,8 @@ pub struct AreaEffectCloudEntity {
 
 /// Explicit read-only input to the native registered-effect cloud actor.
 pub struct RegisteredCloudSpec {
+    /// Flags are fixed for this actor and reload: non-ambient, particles and
+    /// icon visible, no blend. Other flag combinations are not admitted.
     pub effect: Effect,
     pub effect_id: String,
     pub color: u32,
@@ -81,6 +83,10 @@ impl RegisteredCloudSpec {
     #[must_use]
     pub fn valid(&self) -> bool {
         !self.effect.effect_type.instantaneous
+            && !self.effect.ambient
+            && self.effect.show_particles
+            && self.effect.show_icon
+            && !self.effect.blend
             && self.effect.effect_type.minecraft_name == self.effect_id
             && !self.effect_id.is_empty()
             && self.effect_id.len() <= 256
@@ -736,6 +742,18 @@ fn registered_cloud_accepts_exact_timed_effect_and_rejects_invalid_config() {
         reapply: 20,
     };
     assert!(spec.valid());
+    spec.effect.ambient = true;
+    assert!(!spec.valid());
+    spec.effect.ambient = false;
+    spec.effect.show_particles = false;
+    assert!(!spec.valid());
+    spec.effect.show_particles = true;
+    spec.effect.show_icon = false;
+    assert!(!spec.valid());
+    spec.effect.show_icon = true;
+    spec.effect.blend = true;
+    assert!(!spec.valid());
+    spec.effect.blend = false;
     assert!(std::ptr::eq(
         super::effect::resolve_status_effect(&spec.effect_id).unwrap(),
         custom
