@@ -8613,39 +8613,63 @@ impl Entity {
         self.checkpoint_mutation.try_write()
     }
 
-    pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
+    fn set_custom_data_inner(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: NbtTag,
+        clear_host_tag: bool,
+    ) {
         let _mutation = self.checkpoint_mutation();
         let mut custom_data = self
             .custom_data()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut namespace_data = custom_data
-            .child_tags
-            .remove(namespace)
-            .and_then(|tag| match tag {
-                NbtTag::Compound(compound) => Some(compound),
-                _ => None,
-            })
-            .unwrap_or_default();
-
-        namespace_data.child_tags.insert(key.into(), value);
-        custom_data
-            .child_tags
-            .insert(namespace.into(), NbtTag::Compound(namespace_data));
-        self.host_tag.store(0, Ordering::Release);
+        if let Some(NbtTag::Compound(namespace_data)) = custom_data.child_tags.get_mut(namespace) {
+            if let Some(slot) = namespace_data.child_tags.get_mut(key) {
+                *slot = value;
+            } else {
+                namespace_data.child_tags.insert(key.into(), value);
+            }
+        } else {
+            let mut namespace_data = NbtCompound::new();
+            namespace_data.child_tags.insert(key.into(), value);
+            custom_data
+                .child_tags
+                .insert(namespace.into(), NbtTag::Compound(namespace_data));
+        }
+        if clear_host_tag {
+            self.host_tag.store(0, Ordering::Release);
+        }
     }
 
-    pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
+    pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
+        self.set_custom_data_inner(namespace, key, value, true);
+    }
+
+    /// Updates a custom-data entry that does not affect the cached `host_tag`.
+    pub fn set_custom_data_preserving_host_tag(&self, namespace: &str, key: &str, value: NbtTag) {
+        self.set_custom_data_inner(namespace, key, value, false);
+    }
+
+    /// Borrows a custom-data entry under the lock without cloning the `NbtTag`.
+    pub fn with_custom_data<R>(
+        &self,
+        namespace: &str,
+        key: &str,
+        f: impl FnOnce(&NbtTag) -> R,
+    ) -> Option<R> {
         let custom_data = self
             .custom_data_if_present()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        custom_data
-            .get(namespace)?
-            .extract_compound()?
-            .get(key)
-            .cloned()
+        let tag = custom_data.get(namespace)?.extract_compound()?.get(key)?;
+        Some(f(tag))
+    }
+
+    pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<NbtTag> {
+        self.with_custom_data(namespace, key, Clone::clone)
     }
 
     pub fn remove_custom_data(&self, namespace: &str, key: &str) {
@@ -8655,22 +8679,21 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let Some(NbtTag::Compound(mut namespace_data)) = custom_data.child_tags.remove(namespace)
-        else {
-            return;
+        let remove_ns = match custom_data.child_tags.get_mut(namespace) {
+            Some(NbtTag::Compound(namespace_data)) => {
+                namespace_data.child_tags.remove(key);
+                namespace_data.is_empty()
+            }
+            _ => return,
         };
-
-        namespace_data.child_tags.remove(key);
-        if !namespace_data.is_empty() {
-            custom_data
-                .child_tags
-                .insert(namespace.into(), NbtTag::Compound(namespace_data));
+        if remove_ns {
+            custom_data.child_tags.remove(namespace);
         }
         self.host_tag.store(0, Ordering::Release);
     }
 
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
-        self.get_custom_data(namespace, key).is_some()
+        self.with_custom_data(namespace, key, |_| ()).is_some()
     }
 }
 
