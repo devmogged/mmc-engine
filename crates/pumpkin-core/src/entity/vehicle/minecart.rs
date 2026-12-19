@@ -37,6 +37,10 @@ use crate::entity::{Entity, EntityBase, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use behavior::MinecartBehavior;
+pub use behavior::{
+    NativeRailAxis, NativeRailHooks, NativeRailPass, install_native_rail_hooks,
+    registered_rail_axis,
+};
 use chest::ChestMinecart;
 use command_block::CommandBlockMinecart;
 use container::MinecartInventory;
@@ -791,12 +795,11 @@ impl EntityBase for AbstractMinecart {
     /// Vanilla `AbstractMinecart.getBlockSpeedFactor`: rails never slow a cart.
     fn get_block_speed_factor(&self) -> f32 {
         let entity = &self.vehicle.entity;
-        if entity
+        let (block, state) = entity
             .world
             .load()
-            .get_block(&entity.block_pos.load())
-            .has_tag(&tag::Block::MINECRAFT_RAILS)
-        {
+            .get_block_and_state_id(&entity.block_pos.load());
+        if block.has_tag(&tag::Block::MINECRAFT_RAILS) || registered_rail_axis(state).is_some() {
             1.0
         } else {
             entity.get_block_speed_factor()
