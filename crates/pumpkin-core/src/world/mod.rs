@@ -4721,7 +4721,8 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) -> Vec<(BlockPos, BlockStateId)> {
-        const BATCH_SIZE: usize = 32;
+        const PARALLEL_TICK_THRESHOLD: usize = 256;
+        const PARALLEL_BATCH_SIZE: usize = 128;
         const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
@@ -4816,16 +4817,19 @@ impl World {
                 }
             }
         };
-        if tick_data.fluid_ticks.len() > BATCH_SIZE {
-            tick_data.fluid_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_fluid_batch(batch),
-            );
+        if tick_data.fluid_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .fluid_ticks
+                .par_chunks(PARALLEL_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_fluid_batch(batch),
+                );
         } else if !tick_data.fluid_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
@@ -4864,16 +4868,19 @@ impl World {
                 }
             }
         };
-        if tick_data.random_ticks.len() > BATCH_SIZE {
-            tick_data.random_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_random_batch(batch),
-            );
+        if tick_data.random_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .random_ticks
+                .par_chunks(PARALLEL_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_random_batch(batch),
+                );
         } else if !tick_data.random_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();

@@ -334,6 +334,31 @@ impl RandomTickMask {
     }
 }
 
+/// Read-locked view into a chunk's block sections for multi-block queries under one lock.
+pub struct ChunkBlockView<'a> {
+    sections: &'a [BlockPalette],
+    min_y: i32,
+}
+
+impl ChunkBlockView<'_> {
+    #[inline]
+    #[must_use]
+    pub fn get_block_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> Option<BlockStateId> {
+        let relative_y = y.checked_sub(self.min_y)?;
+        if relative_y < 0 {
+            return None;
+        }
+        let relative_y = relative_y as usize;
+        let section = self.sections.get(relative_y / BlockPalette::SIZE)?;
+        Some(section.get(relative_x, relative_y % BlockPalette::SIZE, relative_z))
+    }
+}
+
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
@@ -721,6 +746,20 @@ impl ChunkSections {
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
+    }
+
+    /// Run `f` with a read-locked view of this chunk's block sections, avoiding
+    /// repeated `RwLock` acquisitions when inspecting multiple blocks in one chunk.
+    #[inline]
+    pub fn with_block_view<R>(&self, f: impl FnOnce(ChunkBlockView<'_>) -> R) -> R {
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(ChunkBlockView {
+            sections: &sections,
+            min_y: self.min_y,
+        })
     }
 
     #[must_use]

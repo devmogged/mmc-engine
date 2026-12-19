@@ -2304,26 +2304,6 @@ fn block_state_id_fast(
     )
 }
 
-#[inline]
-fn block_state_if_loaded_fast(
-    world: &World,
-    pos: &BlockPos,
-    same_chunk: Option<&ChunkData>,
-) -> Option<&'static BlockState> {
-    same_chunk.map_or_else(
-        || world.get_block_state_if_loaded(pos),
-        |chunk| {
-            if !world.is_in_build_limit(*pos) {
-                return None;
-            }
-            chunk
-                .section
-                .get_block_absolute_y((pos.0.x & 15) as usize, pos.0.y, (pos.0.z & 15) as usize)
-                .map(BlockState::from_id)
-        },
-    )
-}
-
 #[must_use]
 fn is_spawn_position_ok_at_fast(
     world: &World,
@@ -2345,16 +2325,40 @@ fn is_spawn_position_ok_at_fast(
             if !border.contains_block(block_pos.0.x, block_pos.0.z) {
                 return false;
             }
-            if !pumpkin_data::fluid::Fluid::of_block_state(block_state_id_fast(
-                world, block_pos, same_chunk,
-            ))
-            .has_tag(&MINECRAFT_WATER)
-            {
-                return false;
+            if let Some(chunk) = same_chunk {
+                let rx = (block_pos.0.x & 15) as usize;
+                let rz = (block_pos.0.z & 15) as usize;
+                let cur_in_bounds = world.is_in_build_limit(*block_pos);
+                let above_pos = block_pos.up();
+                let above_in_bounds = world.is_in_build_limit(above_pos);
+                chunk.section.with_block_view(|view| {
+                    let cur_id = if cur_in_bounds {
+                        view.get_block_absolute_y(rx, block_pos.0.y, rz)
+                            .unwrap_or(Block::AIR.default_state.id)
+                    } else {
+                        Block::AIR.default_state.id
+                    };
+                    if !pumpkin_data::fluid::Fluid::of_block_state(cur_id).has_tag(&MINECRAFT_WATER)
+                    {
+                        return false;
+                    }
+                    let above_id = if above_in_bounds {
+                        view.get_block_absolute_y(rx, above_pos.0.y, rz)
+                            .unwrap_or(Block::AIR.default_state.id)
+                    } else {
+                        Block::AIR.default_state.id
+                    };
+                    !BlockState::from_id(above_id).is_solid_block()
+                })
+            } else {
+                if !pumpkin_data::fluid::Fluid::of_block_state(world.get_block_state_id(block_pos))
+                    .has_tag(&MINECRAFT_WATER)
+                {
+                    return false;
+                }
+                let above_state = BlockState::from_id(world.get_block_state_id(&block_pos.up()));
+                !above_state.is_solid_block()
             }
-            let above_state =
-                BlockState::from_id(block_state_id_fast(world, &block_pos.up(), same_chunk));
-            !above_state.is_solid_block()
         }
         SpawnLocation::OnGround => {
             on_ground_placement_fast(world, block_pos, Some(entity_type), border, same_chunk)
@@ -2373,13 +2377,48 @@ fn on_ground_placement_fast(
     if !world.is_in_build_limit(*pos) || !border.contains(f64::from(pos.0.x), f64::from(pos.0.z)) {
         return false;
     }
-    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), same_chunk) else {
+    if let Some(chunk) = same_chunk {
+        let down = pos.down();
+        if !world.is_in_build_limit(down) {
+            return false;
+        }
+        let rx = (pos.0.x & 15) as usize;
+        let rz = (pos.0.z & 15) as usize;
+        let at_top = pos.0.y == world.get_top_y();
+        let up = pos.up();
+        let up_in_bounds = !at_top && world.is_in_build_limit(up);
+        return chunk.section.with_block_view(|view| {
+            let Some(floor_id) = view.get_block_absolute_y(rx, down.0.y, rz) else {
+                return false;
+            };
+            if !valid_spawn_floor(BlockState::from_id(floor_id), placement_type) {
+                return false;
+            }
+            let Some(cur_id) = view.get_block_absolute_y(rx, pos.0.y, rz) else {
+                return false;
+            };
+            if !valid_spawn_cell(BlockState::from_id(cur_id), placement_type) {
+                return false;
+            }
+            if at_top {
+                return true;
+            }
+            if !up_in_bounds {
+                return false;
+            }
+            view.get_block_absolute_y(rx, up.0.y, rz)
+                .is_some_and(|above_id| {
+                    valid_spawn_cell(BlockState::from_id(above_id), placement_type)
+                })
+        });
+    }
+    let Some(floor) = world.get_block_state_if_loaded(&pos.down()) else {
         return false;
     };
     if !valid_spawn_floor(floor, placement_type) {
         return false;
     }
-    let Some(current) = block_state_if_loaded_fast(world, pos, same_chunk) else {
+    let Some(current) = world.get_block_state_if_loaded(pos) else {
         return false;
     };
     if !valid_spawn_cell(current, placement_type) {
@@ -2388,7 +2427,8 @@ fn on_ground_placement_fast(
     if pos.0.y == world.get_top_y() {
         return true;
     }
-    block_state_if_loaded_fast(world, &pos.up(), same_chunk)
+    world
+        .get_block_state_if_loaded(&pos.up())
         .is_some_and(|above| valid_spawn_cell(above, placement_type))
 }
 
