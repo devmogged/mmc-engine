@@ -46,7 +46,7 @@ impl AttackAnimation {
 #[must_use]
 pub fn should_spawn_as_baby(world: &World) -> bool {
     world
-        .random
+        .gameplay_random
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .next_f32()
@@ -66,7 +66,7 @@ pub fn hurt_and_throw_target(body: &dyn Mob, target: &dyn EntityBase) -> bool {
             .entity
             .world
             .load()
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_bounded_i32(attack_damage as i32);
@@ -118,7 +118,7 @@ pub fn throw_target(body: &dyn Mob, target: &dyn EntityBase) {
     let (horizontal_push_angle, horizontal_scale, vertical_scale) = {
         let world = body_living.entity.world.load();
         let mut random = world
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let angle = (random.next_bounded_i32(21) - 10) as f32;

@@ -564,7 +564,7 @@ impl EntityBase for BoatEntity {
         }
         if self.out_of_control_ticks.load() >= MAX_OUT_OF_CONTROL_TICKS {
             let passengers: Vec<i32> = entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()

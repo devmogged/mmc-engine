@@ -1600,9 +1600,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             let entity = self.get_entity();
             entity.velocity_dirty.store(true, Ordering::SeqCst);
             if self.get_player().is_some() {
-                entity
-                    .push_impulse
-                    .store(entity.push_impulse.load() + impulse);
+                let push_impulse = &entity.cold_or_init().push_impulse;
+                push_impulse.store(push_impulse.load() + impulse);
             }
         }
     }
@@ -4833,6 +4832,62 @@ impl Entity {
 
     /// Vanilla `getOnPosLegacy`: the block that gets `stepOn`, `fallOn` and bounces.
     #[must_use]
+    fn get_pos_with_y_offset(
+        &self,
+        offset: f64,
+    ) -> (
+        BlockPos,
+        Option<&'static Block>,
+        Option<&'static BlockState>,
+    ) {
+        if let Some(mut supporting_block) = self.supporting_block_pos.load() {
+            if offset > 1.0e-5 {
+                let (block, state) = self.world.load().get_block_and_state(&supporting_block);
+
+                // if let Some(props) = block.properties(state.id) {
+                //     let name = props.;
+
+                //     if offset <= 0.5
+                //         && (name == "OakFenceLikeProperties"
+                //             || name == "ResinBrickWallLikeProperties"
+                //             || name == "OakFenceGateLikeProperties"
+                //                 && OakFenceGateLikeProperties::from_state_id(state.id)
+                //                     .r#open)
+                //     {
+                //         return (supporting_block, Some(block), Some(state));
+                //     }
+                // }
+
+                supporting_block.0.y = (self.pos.load().y - offset).floor() as i32;
+
+                return (supporting_block, Some(block), Some(state));
+            }
+
+            return (supporting_block, None, None);
+        }
+
+        let mut block_pos = self.block_pos.load();
+
+        block_pos.0.y = (self.pos.load().y - offset).floor() as i32;
+
+        (block_pos, None, None)
+    }
+
+    fn get_block_with_y_offset(
+        &self,
+        offset: f64,
+    ) -> (BlockPos, &'static Block, &'static BlockState) {
+        let (pos, block, state) = self.get_pos_with_y_offset(offset);
+
+        if let (Some(b), Some(s)) = (block, state) {
+            (pos, b, s)
+        } else {
+            let (b, s) = self.world.load().get_block_and_state(&pos);
+
+            (pos, b, s)
+        }
+    }
+
     pub fn get_on_pos_legacy(&self) -> BlockPos {
         self.get_on_pos_with_offset(ON_POS_LEGACY_OFFSET)
     }
@@ -6193,7 +6248,7 @@ impl Entity {
         tracked: pumpkin_data::tracked_data::TrackedData,
         value: T,
     ) {
-        self.synched_data.set_forced(tracked, value);
+        self.synched_data.set_force(tracked, value);
     }
 
     pub fn send_bedrock_actor_data(&self, bedrock_meta: &SyncedActorDataList) {
@@ -6955,25 +7010,16 @@ impl Entity {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
         let added = dest_world.add_entity_silent(new_entity.clone());
+        // shortcut: player passengers follow but do not remount the moved vehicle; port
+        // upstream's `teleport_world_and_mount` when moddedmc's world teleport takes a mount.
         for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
-            if added && let Some(player) = passenger.get_player() {
-                player.teleport_world_and_mount(
-                    dest_world.clone(),
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    new_base.entity_id,
-                );
-            } else {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
+            passenger.teleport_with_cause(
+                passenger_position,
+                passenger_yaw,
+                passenger_pitch,
+                dest_world.clone(),
+                cause,
+            );
         }
         added.then_some(new_entity)
     }
@@ -7998,10 +8044,18 @@ impl Entity {
 
     fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
         let world = self.world.load_full();
-        let (block, state) = world.get_block_and_state(&self.get_on_pos_legacy());
+        let position = self.get_on_pos_legacy();
+        let (block, state) = world.get_block_and_state(&position);
         world
             .block_registry
-            .on_landed_upon(block, &world, fall_distance, caller);
+            .on_landed_upon(crate::block::OnLandedUponArgs {
+                world: &world,
+                block,
+                position,
+                state_id: state.id,
+                fall_distance,
+                entity: caller,
+            });
         self.emit_hit_ground(caller, &world, state);
     }
 
@@ -9925,9 +9979,9 @@ struct TouchedFluids {
 impl TouchedFluids {
     #[inline]
     fn insert(&mut self, fluid: &'static Fluid) {
-        if fluid.id == Fluid::FLOWING_WATER.id {
+        if fluid.id == Fluid::WATER.id {
             self.water = true;
-        } else if fluid.id == Fluid::FLOWING_LAVA.id {
+        } else if fluid.id == Fluid::LAVA.id {
             self.lava = true;
         } else {
             self.extra
@@ -9944,10 +9998,10 @@ impl TouchedFluids {
     #[inline]
     fn for_each(self, mut f: impl FnMut(&'static Fluid)) {
         if self.water {
-            f(&Fluid::FLOWING_WATER);
+            f(&Fluid::WATER);
         }
         if self.lava {
-            f(&Fluid::FLOWING_LAVA);
+            f(&Fluid::LAVA);
         }
         if let Some(extra) = self.extra {
             for fluid in extra.into_values() {

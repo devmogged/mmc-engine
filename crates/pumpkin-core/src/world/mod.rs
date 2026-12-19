@@ -681,7 +681,7 @@ pub struct World {
     pub players_in_credits: ArcSwap<Vec<Arc<Player>>>,
     /// Active non-player entities in insertion order.
     pub entities: EntityStore,
-    gameplay_random: std::sync::Mutex<LegacyRand>,
+    pub(crate) gameplay_random: std::sync::Mutex<LegacyRand>,
     // Ordinary block mutations take shared ownership. The journal adapter
     // only tries exclusive ownership, so nested vanilla callbacks never
     // wait behind a queued writer while holding a shared guard.
@@ -12608,7 +12608,7 @@ impl World {
 
     pub fn schedule_block_tick(
         &self,
-        block: &'static Block,
+        block: &Block,
         block_pos: BlockPos,
         delay: u8,
         priority: TickPriority,
@@ -12618,7 +12618,7 @@ impl World {
 
     pub fn schedule_block_tick_with_delay(
         &self,
-        block: &'static Block,
+        block: &Block,
         block_pos: BlockPos,
         delay: i32,
         priority: TickPriority,
@@ -12648,8 +12648,9 @@ impl World {
             }
             return false;
         }
+        // The tick list stores the registry entry, not the caller's borrow.
         self.level
-            .schedule_block_tick(block, block_pos, delay, priority)
+            .schedule_block_tick(Block::from_id(block.id), block_pos, delay, priority)
     }
 
     pub fn schedule_fluid_tick(
@@ -12945,13 +12946,25 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
+        self.sync_world_event_from(None, world_event, position, data);
+    }
+
+    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
+    pub fn sync_world_event_from(
+        &self,
+        source: Option<&Player>,
+        world_event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) {
         // Vanilla `ServerLevel.levelEvent`: broadcast within 64.0 blocks (3D Euclidean radius).
         let center = position.to_centered_f64();
         let packet = CWorldEvent::new(world_event as i32, position, data, false);
         let players = self.players.load();
         let mut recipients = Vec::new();
         for player in players.iter() {
-            if player.position().squared_distance_to_vec(&center) < LEVEL_EVENT_RADIUS_SQ
+            if source.is_none_or(|source| source.entity_id() != player.entity_id())
+                && player.position().squared_distance_to_vec(&center) < LEVEL_EVENT_RADIUS_SQ
                 && let ClientPlatform::Java(client) = player.client.as_ref()
             {
                 recipients.push(client);

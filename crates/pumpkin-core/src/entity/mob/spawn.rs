@@ -203,7 +203,7 @@ impl MobEntity {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut rng = world
-                .random
+                .gameplay_random
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(follow_range) = attributes.get_mut(&Attributes::FOLLOW_RANGE.id)

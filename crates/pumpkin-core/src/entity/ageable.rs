@@ -208,7 +208,7 @@ pub trait AgeableMob: Mob {
                 .get_entity()
                 .world
                 .load()
-                .random
+                .gameplay_random
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .next_f32()

@@ -4738,6 +4738,28 @@ impl Player {
         ));
     }
 
+    /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
+    /// spectator, creative tool and adventure `can_break` restrictions.
+    pub(crate) fn cannot_mine_block(
+        &self,
+        server: Option<&Server>,
+        block: &Block,
+        gamemode: GameMode,
+    ) -> bool {
+        let held = self.inventory().held_item();
+        let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
+        !can_mine_item
+            || gamemode == GameMode::Spectator
+            || (gamemode == GameMode::Creative
+                && held
+                    .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
+                    .is_some_and(|t| !t.can_destroy_blocks_in_creative))
+            || (gamemode == GameMode::Adventure
+                && !held
+                    .get_data_component::<pumpkin_data::data_component_impl::CanBreakImpl>()
+                    .is_some_and(|c| c.matches_block(block)))
+    }
+
     /// Clears normal and delayed mining state without sending block updates.
     pub(crate) fn reset_mining(&self) {
         self.mining.store(false, Ordering::Relaxed);
@@ -6485,12 +6507,14 @@ impl Player {
         world
             .get_player_by_uuid(self.gameprofile.id)
             .is_none_or(|player| {
-                let event = PlayerTeleportEvent {
+                let event = PlayerTeleportEvent::new(
                     player,
                     from,
-                    to: position,
-                    cancelled: false,
-                };
+                    position,
+                    None,
+                    None,
+                    crate::plugin::player::player_teleport::TeleportCause::Unknown,
+                );
                 !server
                     .plugin_manager
                     .fire_blocking(&server, event)

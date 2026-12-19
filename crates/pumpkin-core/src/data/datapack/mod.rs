@@ -478,8 +478,12 @@ impl DatapackManager {
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
+        if let Err(err) = self
+            .dynamic_registry_manager
+            .apply_custom_registries(&all_dynamic_registries)
+        {
+            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
+        }
         if self.generation() == 0
             && let Some(entries) = all_dynamic_registries.get("minecraft:enchantment")
             && !entries.is_empty()
@@ -1228,7 +1232,7 @@ impl DatapackManager {
         #[cfg_attr(not(feature = "gametest"), allow(unused_mut))]
         let mut registries = self
             .dynamic_registry_manager
-            .get_synced_registries_for_known_packs(client_knows_vanilla_core);
+            .get_synced_registries_for_client(client_knows_vanilla_core);
         #[cfg(feature = "gametest")]
         if let Some(test_instances) = registries
             .iter_mut()

@@ -489,7 +489,7 @@ impl ShulkerEntity {
                 }
             }
             let passengers = entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
@@ -553,7 +553,7 @@ impl ShulkerEntity {
             })
             .count();
         if world
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_f32()

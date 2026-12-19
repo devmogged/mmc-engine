@@ -270,7 +270,7 @@ fn try_to_sniff() -> OneShot {
             let cooldown = 100
                 + tick
                     .world
-                    .random
+                    .gameplay_random
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .next_bounded_i32(101);

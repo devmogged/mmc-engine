@@ -349,7 +349,7 @@ impl PiglinEntity {
         let first_passenger = {
             vehicle
                 .get_entity()
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .first()

@@ -467,12 +467,13 @@ impl EntityBase for ShulkerBulletEntity {
         );
         entity.set_pos(entity.pos.load() + vel);
         entity.apply_effects_from_blocks(caller);
-        let entered_portal = entity
-            .portal_manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|portal| portal.inside_portal_this_tick);
+        let entered_portal = entity.cold().is_some_and(|cold| {
+            cold.portal_manager
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|portal| portal.inside_portal_this_tick)
+        });
         if entered_portal {
             entity.tick_portal(caller);
         }

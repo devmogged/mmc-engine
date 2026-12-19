@@ -132,7 +132,7 @@ fn click(world: &World, pos: &BlockPos, active: bool) {
     };
     world.play_bedrock_level_sound(bedrock, &pos.to_centered_f64(), -1);
     let pitch = world
-        .random
+        .gameplay_random
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .next_f32()

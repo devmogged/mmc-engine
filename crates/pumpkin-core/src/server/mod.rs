@@ -17,7 +17,6 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -208,8 +207,6 @@ pub struct Server {
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
-    /// The scoreboard of the whole server. Every world holds this one.
-    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -521,7 +518,6 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
@@ -1033,7 +1029,14 @@ impl Server {
                 .plugin_manager
                 .fire(
                     self,
-                    PlayerTeleportEvent::new(player.clone(), player.position(), position),
+                    PlayerTeleportEvent::new(
+                        player.clone(),
+                        player.position(),
+                        position,
+                        Some(yaw),
+                        Some(pitch),
+                        crate::plugin::player::player_teleport::TeleportCause::Unknown,
+                    ),
                 )
                 .await;
             if teleport.cancelled {
@@ -1157,8 +1160,7 @@ impl Server {
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
             let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
-                    .map_err(|err| format!("failed to open world storage: {err}"))?;
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -1203,30 +1205,24 @@ impl Server {
             {
                 return Err("cannot change the seed while another dimension is loaded".into());
             }
-            let generator = saved
-                .as_ref()
-                .and_then(|info| {
-                    info.world_gen_settings
-                        .dimensions
-                        .get(dimension.minecraft_name)
-                })
-                .map(|settings| &settings.generator);
-            let default_generator =
-                Level::configured_generator(Seed(seed as u64), dimension.clone(), generator);
-            let world_gen = build_generator(&default_generator)?;
-            if world_gen.dimension().minecraft_name != dimension.minecraft_name {
-                return Err("worker generator dimension mismatch".into());
-            }
             let initialize = existing.is_none()
                 && (!path.exists()
                     || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
-            let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
-                .map_err(|err| format!("failed to open world storage: {err}"))?;
+            // Opens storage with the saved generator settings; the worker generator replaces
+            // the default one before any chunk is generated.
+            let level =
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
+            let world_gen = build_generator(&level.world_gen())?;
+            if world_gen.dimension().minecraft_name != dimension.minecraft_name {
+                return Err("worker generator dimension mismatch".into());
+            }
+            level.set_world_gen(world_gen.clone());
+            let root_folder = level.level_folder.root_folder.clone();
             let info = if let Some(info) = existing {
                 if changing_seed {
                     let mut updated = (**info.load()).clone();
                     updated.world_gen_settings.seed = seed;
-                    AnvilLevelInfo::write_seed(&updated, &folder.root_folder)
+                    AnvilLevelInfo::write_seed(&updated, &root_folder)
                         .map_err(|err| err.to_string())?;
                     info.store(Arc::new(updated));
                 }
@@ -1240,16 +1236,11 @@ impl Server {
                     info.spawn_y = spawn.0.y;
                     info.spawn_z = spawn.0.z;
                     self.world_info_writer
-                        .write_world_info(&info, &folder.root_folder)
+                        .write_world_info(&info, &root_folder)
                         .map_err(|err| err.to_string())?;
                 }
                 Arc::new(ArcSwap::from_pointee(info))
             };
-            let level = Level::from_folder_with_world_generator(
-                &self.advanced_config.world,
-                folder,
-                world_gen,
-            );
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -1534,10 +1525,7 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
-                error!("{err}");
-                result = result.and(Err(err));
-            }
+            world.save().await;
             if flush {
                 world.level.save_and_flush().await?;
             }

@@ -307,7 +307,7 @@ fn retreat_from_nearest_target(hoglin: &HoglinEntity, new_avoid_target: &Arc<dyn
 
 fn sample_retreat_duration(world: &World) -> i32 {
     world
-        .random
+        .gameplay_random
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .next_inbetween_i32(

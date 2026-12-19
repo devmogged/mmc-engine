@@ -727,7 +727,7 @@ impl DragonFight {
             dragon_entity.summoning_crystal.store(summoning_crystal);
             dragon_entity.start_fight(origin);
             let yaw = world
-                .random
+                .gameplay_random
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .next_f32()
@@ -1321,7 +1321,7 @@ impl DragonFight {
             &EntityType::END_CRYSTAL,
         );
         let yaw = world
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_f32()

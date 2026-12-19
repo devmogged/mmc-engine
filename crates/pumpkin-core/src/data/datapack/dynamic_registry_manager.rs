@@ -111,6 +111,11 @@ pub struct DynamicRegistryManager {
     base_registries: HashMap<String, Arc<DynamicRegistry>>,
     base_synced_order: Vec<String>,
     freeze_worldgen_registries: AtomicBool,
+    /// Set on the first runtime registration, under the registry write lock.
+    has_runtime_entries: AtomicBool,
+    /// Set once any client received the registries. A client only gets them during
+    /// configuration, so it would never learn about entries added later.
+    sent_to_client: AtomicBool,
 }
 
 /// Why [`DynamicRegistryManager::register_entry`] refused an entry.
@@ -167,8 +172,7 @@ impl DynamicRegistryManager {
     /// new entries are appended sequentially; new registries are registered.
     pub(super) fn apply_custom_registries(
         &self,
-        custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
-        publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
+        custom_registries: &HashMap<String, HashMap<String, RegistryEntryData>>,
     ) -> Result<(), RegisterEntryError> {
         let mut reg_guard = self
             .registries
@@ -199,7 +203,7 @@ impl DynamicRegistryManager {
         let mut merged_registries = self.base_registries.clone();
         let mut order = self.base_synced_order.clone();
 
-        for (raw_reg_id, custom_entries) in &custom_registries {
+        for (raw_reg_id, custom_entries) in custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
                 raw_reg_id.clone()
             } else {
@@ -256,7 +260,6 @@ impl DynamicRegistryManager {
         *reg_guard = merged_registries;
         *order_guard = order;
         Self::publish_jukebox_songs(&reg_guard);
-        publish(custom_registries);
         Ok(())
     }
 
@@ -460,11 +463,11 @@ impl DynamicRegistryManager {
 
     /// The synced registries as sent to a client. No entries can be registered after this.
     #[must_use]
-    pub fn get_synced_registries_for_client(&self) -> Vec<Registry> {
+    pub fn get_synced_registries_for_client(&self, knows_core: bool) -> Vec<Registry> {
         // A registration that saw the flag unset still holds the write lock, so the snapshot
         // below waits for it and includes its entry.
         self.sent_to_client.store(true, Ordering::SeqCst);
-        self.get_synced_registries()
+        self.get_synced_registries_for_known_packs(knows_core)
     }
 
     #[must_use]

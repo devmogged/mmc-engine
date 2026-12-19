@@ -223,14 +223,20 @@ impl AreaEffectCloudEntity {
         let resized = self.entity.entity_dimension.load().width != dimensions.width;
         let mut metadata = SyncedActorDataList::new();
         if resized {
-            self.entity.default_dimensions.store(Some(dimensions));
+            self.entity.cold_or_init().default_dimensions.store(Some(dimensions));
             self.entity.refresh_dimensions_into(&mut metadata, false);
         }
         self.entity
             .set_synced_data(pumpkin_data::tracked_data::area_effect_cloud::RADIUS, value);
         // Bedrock packet observers can re-enter bottle collection.
         drop(radius);
-        if resized && self.entity.default_dimensions.load() == Some(dimensions) {
+        if resized
+            && self
+                .entity
+                .cold()
+                .and_then(|cold| cold.default_dimensions.load())
+                == Some(dimensions)
+        {
             self.entity.send_bedrock_actor_data(&metadata);
         }
         value

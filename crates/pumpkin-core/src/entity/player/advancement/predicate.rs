@@ -1200,7 +1200,7 @@ impl KilledArrowVictim {
             .map(|v| v.get_entity().entity_type.resource_name);
         let passenger_types = |entity: &crate::entity::Entity| {
             entity
-                .passengers
+                .passengers()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
