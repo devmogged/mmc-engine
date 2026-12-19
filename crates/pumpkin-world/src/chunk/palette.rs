@@ -637,7 +637,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             }));
         }
 
-        let mut indices = Box::new([[[0u8; DIM]; DIM]; DIM]);
+        let mut indices = [[[0u8; DIM]; DIM]; DIM];
         indices[diff_y][diff_z][diff_x] = 1;
         let mut dense_cube: Option<Box<[[[V; DIM]; DIM]; DIM]>> = None;
         let mut last_val = second;
@@ -728,7 +728,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                     PaletteStorage::Packed4(nibbles)
                 } else {
-                    PaletteStorage::Indexed(indices)
+                    PaletteStorage::Indexed(Box::new(indices))
                 }
             },
             PaletteStorage::Dense,
@@ -767,68 +767,167 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         longs.into_boxed_slice()
     }
 
+    #[inline]
+    fn pack_u8_slice_const<const BITS: u8>(flat: &[u8]) -> Box<[i64]> {
+        let blocks_per_i64 = (64 / BITS) as usize;
+        flat.chunks(blocks_per_i64)
+            .map(|chunk| {
+                let mut acc = 0u64;
+                let mut shift = 0u32;
+                for &key_index in chunk {
+                    acc |= u64::from(key_index) << shift;
+                    shift += u32::from(BITS);
+                }
+                acc as i64
+            })
+            .collect()
+    }
+
+    #[expect(clippy::too_many_lines)]
     pub fn to_palette_and_packed_data(&self, bits_per_entry: u8) -> (Box<[V]>, Box<[i64]>) {
+        const NIBBLE_TO_4: [u16; 16] = {
+            let mut lut = [0u16; 16];
+            let mut i = 0usize;
+            while i < 16 {
+                lut[i] = ((i & 1) as u16)
+                    | ((((i >> 1) & 1) as u16) << 4)
+                    | ((((i >> 2) & 1) as u16) << 8)
+                    | ((((i >> 3) & 1) as u16) << 12);
+                i += 1;
+            }
+            lut
+        };
+        const PACKED2_TO_4: [u16; 256] = {
+            let mut lut = [0u16; 256];
+            let mut i = 0usize;
+            while i < 256 {
+                lut[i] = ((i & 0x03) as u16)
+                    | ((((i >> 2) & 0x03) as u16) << 4)
+                    | ((((i >> 4) & 0x03) as u16) << 8)
+                    | ((((i >> 6) & 0x03) as u16) << 12);
+                i += 1;
+            }
+            lut
+        };
         match self {
             Self::Homogeneous(registry_id) => (Box::new([*registry_id]), Box::new([])),
             Self::Heterogeneous(data) => {
                 debug_assert!(bits_per_entry >= encompassing_bits(data.entries.len()));
                 debug_assert!(bits_per_entry <= 15);
-
-                // Don't use HashMap's here, because its slow
                 let blocks_per_i64 = 64 / bits_per_entry;
-
                 let packed_indices: Box<[i64]> = match &data.storage {
-                    PaletteStorage::Dense(cube) => cube
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key)| {
-                                let key_index = data
-                                    .entries
-                                    .iter()
-                                    .position(|&(x, _)| x == *key)
-                                    .unwrap_or(0);
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
+                    PaletteStorage::Dense(cube) => {
+                        let mut last_key = data.entries[0].0;
+                        let mut last_idx = 0usize;
+                        cube.as_flattened()
+                            .as_flattened()
+                            .chunks(blocks_per_i64 as usize)
+                            .map(|chunk| {
+                                let mut acc = 0u64;
+                                let mut shift = 0u32;
+                                for key in chunk {
+                                    let key_index = if *key == last_key {
+                                        last_idx
+                                    } else {
+                                        let idx = data
+                                            .entries
+                                            .iter()
+                                            .position(|&(x, _)| x == *key)
+                                            .unwrap_or(0);
+                                        last_key = *key;
+                                        last_idx = idx;
+                                        idx
+                                    };
+                                    acc |= (key_index as u64) << shift;
+                                    shift += u32::from(bits_per_entry);
+                                }
+                                acc as i64
                             })
-                        })
-                        .collect(),
-                    PaletteStorage::Indexed(indices) => indices
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key_index)| {
-                                let key_index = *key_index as usize;
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
+                            .collect()
+                    }
+                    PaletteStorage::Indexed(indices) => {
+                        let flat = indices.as_flattened().as_flattened();
+                        match bits_per_entry {
+                            4 if Self::VOLUME.is_multiple_of(16) => {
+                                Self::pack_u8_slice_const::<4>(flat)
+                            }
+                            5 => Self::pack_u8_slice_const::<5>(flat),
+                            6 => Self::pack_u8_slice_const::<6>(flat),
+                            7 => Self::pack_u8_slice_const::<7>(flat),
+                            8 if Self::VOLUME.is_multiple_of(8) => flat
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .map(|b| i64::from_le_bytes(*b))
+                                .collect(),
+                            _ => flat
+                                .chunks(blocks_per_i64 as usize)
+                                .map(|chunk| {
+                                    let mut acc = 0u64;
+                                    let mut shift = 0u32;
+                                    for &key_index in chunk {
+                                        acc |= u64::from(key_index) << shift;
+                                        shift += u32::from(bits_per_entry);
+                                    }
+                                    acc as i64
+                                })
+                                .collect(),
+                        }
+                    }
                     PaletteStorage::Packed1(bits) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i)
-                        })
+                        if bits_per_entry == 4 && Self::VOLUME.is_multiple_of(16) {
+                            bits.as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|&[b0, b1]| {
+                                    let w = u64::from(NIBBLE_TO_4[(b0 & 0x0F) as usize])
+                                        | (u64::from(NIBBLE_TO_4[(b0 >> 4) as usize]) << 16)
+                                        | (u64::from(NIBBLE_TO_4[(b1 & 0x0F) as usize]) << 32)
+                                        | (u64::from(NIBBLE_TO_4[(b1 >> 4) as usize]) << 48);
+                                    w as i64
+                                })
+                                .collect()
+                        } else {
+                            Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
+                                HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i)
+                            })
+                        }
                     }
                     PaletteStorage::Packed2(crumbs) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i)
-                        })
+                        if bits_per_entry == 4 && Self::VOLUME.is_multiple_of(16) {
+                            crumbs
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|&[c0, c1, c2, c3]| {
+                                    let w = u64::from(PACKED2_TO_4[c0 as usize])
+                                        | (u64::from(PACKED2_TO_4[c1 as usize]) << 16)
+                                        | (u64::from(PACKED2_TO_4[c2 as usize]) << 32)
+                                        | (u64::from(PACKED2_TO_4[c3 as usize]) << 48);
+                                    w as i64
+                                })
+                                .collect()
+                        } else {
+                            Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
+                                HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i)
+                            })
+                        }
                     }
                     PaletteStorage::Packed4(nibbles) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i)
-                        })
+                        if bits_per_entry == 4 && Self::VOLUME.is_multiple_of(16) {
+                            nibbles
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .map(|b| i64::from_le_bytes(*b))
+                                .collect()
+                        } else {
+                            Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
+                                HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i)
+                            })
+                        }
                     }
                 };
-
                 (
                     data.entries.iter().map(|&(v, _)| v).collect(),
                     packed_indices,
@@ -836,7 +935,6 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             }
         }
     }
-
     #[must_use]
     #[expect(clippy::too_many_lines)]
     pub fn from_palette_and_packed_data(
@@ -2127,3 +2225,217 @@ pub type BiomePalette = PalettedContainer<u8, 4>;
 const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
+
+impl BlockPalette {
+    fn pack_small_storage(flat: &[u8], entry_count: usize) -> PaletteStorage<BlockStateId, 16> {
+        if entry_count <= 2 {
+            let mut bits = vec![0u8; Self::VOLUME / 8].into_boxed_slice();
+            for (bi, c) in flat.as_chunks::<8>().0.iter().enumerate() {
+                bits[bi] = (c[0] & 1)
+                    | ((c[1] & 1) << 1)
+                    | ((c[2] & 1) << 2)
+                    | ((c[3] & 1) << 3)
+                    | ((c[4] & 1) << 4)
+                    | ((c[5] & 1) << 5)
+                    | ((c[6] & 1) << 6)
+                    | ((c[7] & 1) << 7);
+            }
+            PaletteStorage::Packed1(bits)
+        } else if entry_count <= 4 {
+            let mut crumbs = vec![0u8; Self::VOLUME / 4].into_boxed_slice();
+            for (bi, q) in flat.as_chunks::<4>().0.iter().enumerate() {
+                crumbs[bi] = (q[0] & 3) | ((q[1] & 3) << 2) | ((q[2] & 3) << 4) | ((q[3] & 3) << 6);
+            }
+            PaletteStorage::Packed2(crumbs)
+        } else {
+            let mut packed = vec![0u8; Self::VOLUME / 2].into_boxed_slice();
+            for (bi, p) in flat.as_chunks::<2>().0.iter().enumerate() {
+                packed[bi] = (p[0] & 0x0F) | ((p[1] & 0x0F) << 4);
+            }
+            PaletteStorage::Packed4(packed)
+        }
+    }
+
+    pub(crate) fn from_prepaletted_nibbles(
+        palette: &[BlockStateId],
+        nibbles: &[u8; Self::VOLUME / 2],
+    ) -> Self {
+        debug_assert!(!palette.is_empty() && palette.len() <= 16);
+        let mut counts = [0u16; 16];
+        let mut out = [0u8; Self::VOLUME];
+        for x in 0..16usize {
+            let x_base = x << 8;
+            for y in 0..16usize {
+                let src_base = (x_base | (y << 4)) >> 1;
+                let dst_y = y << 8;
+                for zb in 0..8usize {
+                    let b = nibbles[src_base + zb];
+                    let lo = b & 0x0F;
+                    let hi = b >> 4;
+                    counts[usize::from(lo)] += 1;
+                    counts[usize::from(hi)] += 1;
+                    out[dst_y | ((zb * 2) << 4) | x] = lo;
+                    out[dst_y | ((zb * 2 + 1) << 4) | x] = hi;
+                }
+            }
+        }
+        let mut entries = Vec::with_capacity(palette.len());
+        let mut remap = [0u8; 16];
+        let mut needs_remap = false;
+        for (i, &state) in palette.iter().enumerate() {
+            if counts[i] > 0 {
+                let new_idx = entries.len() as u8;
+                remap[i] = new_idx;
+                needs_remap |= usize::from(new_idx) != i;
+                entries.push((state, counts[i]));
+            }
+        }
+        if entries.len() == 1 {
+            return Self::Homogeneous(entries[0].0);
+        }
+        if needs_remap {
+            for idx in &mut out {
+                *idx = remap[usize::from(*idx)];
+            }
+        }
+        let storage = Self::pack_small_storage(&out, entries.len());
+        Self::Heterogeneous(Box::new(HeterogeneousPaletteData { storage, entries }))
+    }
+
+    pub(crate) fn from_prepaletted_indexed(
+        palette: &[BlockStateId],
+        indices: &[u8; Self::VOLUME],
+    ) -> Self {
+        debug_assert!(!palette.is_empty() && palette.len() <= 256);
+        let mut counts = [0u16; 256];
+        let mut out = Box::new([[[0u8; 16]; 16]; 16]);
+        for (y, plane) in out.iter_mut().enumerate() {
+            for (z, row) in plane.iter_mut().enumerate() {
+                let yz = (y << 4) | z;
+                for (x, cell) in row.iter_mut().enumerate() {
+                    let idx = indices[(x << 8) | yz];
+                    counts[usize::from(idx)] += 1;
+                    *cell = idx;
+                }
+            }
+        }
+        let mut entries = Vec::with_capacity(palette.len());
+        let mut remap = [0u8; 256];
+        let mut needs_remap = false;
+        for (i, &state) in palette.iter().enumerate() {
+            if counts[i] > 0 {
+                let new_idx = entries.len() as u8;
+                remap[i] = new_idx;
+                needs_remap |= usize::from(new_idx) != i;
+                entries.push((state, counts[i]));
+            }
+        }
+        if entries.len() == 1 {
+            return Self::Homogeneous(entries[0].0);
+        }
+        if needs_remap {
+            for idx in out.as_flattened_mut().as_flattened_mut() {
+                *idx = remap[usize::from(*idx)];
+            }
+        }
+        let storage = if entries.len() <= 16 {
+            Self::pack_small_storage(out.as_flattened().as_flattened(), entries.len())
+        } else {
+            PaletteStorage::Indexed(out)
+        };
+        Self::Heterogeneous(Box::new(HeterogeneousPaletteData { storage, entries }))
+    }
+}
+
+#[cfg(test)]
+mod palette_fastpath_tests {
+    use super::*;
+
+    fn reference_pack(container: &BlockPalette, bits_per_entry: u8) -> Box<[i64]> {
+        let blocks_per_i64 = (64 / bits_per_entry) as usize;
+        let BlockPalette::Heterogeneous(data) = container else {
+            return Box::new([]);
+        };
+        let n_longs = BlockPalette::VOLUME.div_ceil(blocks_per_i64);
+        let mut longs = Vec::with_capacity(n_longs);
+        let mut idx = 0usize;
+        for _ in 0..n_longs {
+            let mut acc = 0u64;
+            for slot in 0..blocks_per_i64 {
+                if idx >= BlockPalette::VOLUME {
+                    break;
+                }
+                let val = container.get(idx & 15, idx >> 8, (idx >> 4) & 15);
+                let Some(ki) = data.entries.iter().position(|&(e, _)| e == val) else {
+                    unreachable!()
+                };
+                acc |= (ki as u64) << (u64::from(bits_per_entry) * slot as u64);
+                idx += 1;
+            }
+            longs.push(acc as i64);
+        }
+        longs.into_boxed_slice()
+    }
+
+    #[test]
+    fn to_palette_and_packed_data_matches_reference_all_storages() {
+        for (distinct, bits_list) in [
+            (2u16, &[4u8, 5, 8][..]),
+            (4u16, &[4u8, 5, 8][..]),
+            (13u16, &[4u8, 5, 6, 8][..]),
+            (40u16, &[6u8, 7, 8][..]),
+            (260u16, &[9u8, 15][..]),
+        ] {
+            let c = BlockPalette::from_fn(|x, y, z| {
+                BlockStateId::new_or_air(((x * 7 + y * 13 + z * 31) as u16) % distinct)
+            });
+            for &bits in bits_list {
+                assert_eq!(
+                    c.to_palette_and_packed_data(bits).1,
+                    reference_pack(&c, bits)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn from_prepaletted_matches_from_fn() {
+        let pal4: Vec<BlockStateId> = (0..10u16).map(BlockStateId::new_or_air).collect();
+        let mut nibbles = [0u8; BlockPalette::VOLUME / 2];
+        for x in 0..16usize {
+            for y in 0..16usize {
+                for z in 0..16usize {
+                    let local = (x << 8) | (y << 4) | z;
+                    let idx = ((x * 3 + y * 5 + z * 7) % 10) as u8;
+                    nibbles[local >> 1] |= idx << ((local & 1) << 2);
+                }
+            }
+        }
+        let fast4 = BlockPalette::from_prepaletted_nibbles(&pal4, &nibbles);
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    assert_eq!(fast4.get(x, y, z), pal4[(x * 3 + y * 5 + z * 7) % 10]);
+                }
+            }
+        }
+
+        let pal8: Vec<BlockStateId> = (0..30u16).map(BlockStateId::new_or_air).collect();
+        let mut indices = [0u8; BlockPalette::VOLUME];
+        for x in 0..16usize {
+            for y in 0..16usize {
+                for z in 0..16usize {
+                    indices[(x << 8) | (y << 4) | z] = ((x * 11 + y * 17 + z * 23) % 30) as u8;
+                }
+            }
+        }
+        let fast8 = BlockPalette::from_prepaletted_indexed(&pal8, &indices);
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    assert_eq!(fast8.get(x, y, z), pal8[(x * 11 + y * 17 + z * 23) % 30]);
+                }
+            }
+        }
+    }
+}

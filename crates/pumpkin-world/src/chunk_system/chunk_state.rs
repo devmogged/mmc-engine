@@ -214,15 +214,32 @@ impl Chunk {
         let total_sections = dimension.height as usize / BlockPalette::SIZE;
         let biome_min_y = biome_coords::from_block(dimension.min_y);
         let block_sections = (0..total_sections)
-            .map(|section_index| {
-                if let Some(uniform) = proto_chunk.flat_block_map.section_uniform(section_index) {
-                    return BlockPalette::Homogeneous(uniform);
-                }
-                BlockPalette::from_fn(|x, y, z| {
-                    let y = section_index * BlockPalette::SIZE + y;
-                    proto_chunk.get_block_state_raw(x as i32, y as i32, z as i32)
-                })
-            })
+            .map(
+                |section_index| match proto_chunk.flat_block_map.section(section_index) {
+                    None | Some(crate::generation::proto_chunk::GenerationSection::Air) => {
+                        BlockPalette::Homogeneous(pumpkin_data::BlockStateId::AIR)
+                    }
+                    Some(crate::generation::proto_chunk::GenerationSection::Uniform(uniform)) => {
+                        BlockPalette::Homogeneous(*uniform)
+                    }
+                    Some(crate::generation::proto_chunk::GenerationSection::Packed4(packed)) => {
+                        BlockPalette::from_prepaletted_nibbles(
+                            &packed.palette[..usize::from(packed.palette_len)],
+                            &packed.nibbles,
+                        )
+                    }
+                    Some(crate::generation::proto_chunk::GenerationSection::Indexed8 {
+                        palette,
+                        indices,
+                    }) => BlockPalette::from_prepaletted_indexed(palette, indices),
+                    Some(crate::generation::proto_chunk::GenerationSection::Compact(cells)) => {
+                        BlockPalette::from_fn(|x, y, z| cells[(x << 8) | (y << 4) | z].widen())
+                    }
+                    Some(crate::generation::proto_chunk::GenerationSection::Wide(cells)) => {
+                        BlockPalette::from_fn(|x, y, z| cells[(x << 8) | (y << 4) | z])
+                    }
+                },
+            )
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let biome_sections = (0..total_sections)
