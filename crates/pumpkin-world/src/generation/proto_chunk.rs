@@ -3690,3 +3690,87 @@ mod noise_slab_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod raw_terrain_resume {
+    use super::*;
+    use crate::chunk_system::chunk_state::Chunk;
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_util::world_seed::Seed;
+
+    #[test]
+    fn carvers_pump_save_resumes_602_overlapping_raw_writes_in_release_order() {
+        let generator = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            Seed(42),
+            Dimension::OVERWORLD,
+        )));
+        let make = || ProtoChunk::new(2, -1, &generator);
+        let mut early = make();
+        let mut direct = make();
+        direct.ensure_biome_map().fill(Biome::OCEAN.id);
+        early.ensure_biome_map().fill(Biome::OCEAN.id);
+        early.stage = StagedChunkEnum::Carvers;
+        early.prime_heightmaps();
+        early.snapshot_wg_heightmaps();
+        early.early_raw_terrain = Some(Box::default());
+        let phases = [StructureKeys::Mineshaft, StructureKeys::Stronghold];
+        let mut calls = [Vec::new(), Vec::new()];
+        for write in 0..301 {
+            for (index, key) in phases.into_iter().enumerate().rev() {
+                let k = i32::try_from(index).expect("two writers");
+                let first = -61 + ((write * 7 + k * 5) % 20 + k * 3) * 16;
+                let last = (first + write % 4 * 16).min(319);
+                let biome = if write % 3 == 0 {
+                    &Biome::PLAINS
+                } else if index == 0 {
+                    &Biome::DESERT
+                } else {
+                    &Biome::FOREST
+                };
+                early
+                    .early_raw_terrain
+                    .as_deref_mut()
+                    .expect("active RAW map")
+                    .active = Some(key);
+                early.native_biome_paint(first, last, biome);
+                calls[index].push((first, last, biome));
+            }
+        }
+        let raw = early
+            .early_raw_terrain
+            .as_deref_mut()
+            .expect("two early writers");
+        raw.active = None;
+        raw.complete.extend(phases);
+        let mut swapped = make();
+        swapped.ensure_biome_map().fill(Biome::OCEAN.id);
+        for phase in calls.iter().rev() {
+            for &(first, last, biome) in phase {
+                swapped.native_biome_paint(first, last, biome);
+            }
+        }
+        for phase in calls {
+            for (first, last, biome) in phase {
+                direct.native_biome_paint(first, last, biome);
+            }
+        }
+        assert_ne!(direct.ensure_biome_map(), swapped.ensure_biome_map());
+        let mut staged = Chunk::Proto(Box::new(early));
+        staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = staged else {
+            unreachable!()
+        };
+        let bytes = data.internal_to_pump_bytes();
+        let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1))
+            .expect("load serialized partial chunk");
+        let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+        assert_eq!(resumed.stage, StagedChunkEnum::Carvers);
+        for key in phases {
+            assert!(resumed.apply_early_raw_biomes(key));
+        }
+        assert_eq!(resumed.ensure_biome_map(), direct.ensure_biome_map());
+    }
+}
