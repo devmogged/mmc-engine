@@ -64,6 +64,8 @@ pub struct MaterialRuleContext<'a> {
     pub sea_level: i32,
     pub(super) steep_material_condition: Option<bool>,
     pub(super) computed_steep_condition: Option<bool>,
+    pub(super) column_temperature_noise: Option<f32>,
+    pub(super) column_frozen_ocean_warm: Option<bool>,
     /// Noise samplers built by [`test_noise_threshold`], keyed by noise parameter id.
     ///
     /// Building one is expensive and only depends on `random_deriver`, so they are
@@ -197,6 +199,8 @@ impl<'a> MaterialRuleContext<'a> {
             sea_level,
             steep_material_condition: None,
             computed_steep_condition: None,
+            column_temperature_noise: None,
+            column_frozen_ocean_warm: None,
             noise_threshold_samplers: Vec::new(),
             vertical_gradient_splitters: Vec::new(),
             vein_context: None,
@@ -267,6 +271,8 @@ impl<'a> MaterialRuleContext<'a> {
         self.block_pos_x = x;
         self.block_pos_z = z;
         self.computed_steep_condition = None;
+        self.column_temperature_noise = None;
+        self.column_frozen_ocean_warm = None;
         self.ceiling_min = i32::MAX;
         self.run_depth = self.sample_run_depth();
     }
@@ -411,13 +417,14 @@ pub fn test_condition(
         MaterialCondition::Water(water) => test_water_material(water, context),
         MaterialCondition::Temperature => {
             let biome = context.get_biome(chunk);
-            let temperature = biome.weather.compute_temperature(
-                context.block_pos_x as f64,
+            biome.weather.compute_temperature_cached(
+                f64::from(context.block_pos_x),
                 context.block_pos_y,
-                context.block_pos_z as f64,
+                f64::from(context.block_pos_z),
                 context.sea_level,
-            );
-            temperature < 0.15f32
+                &mut context.column_temperature_noise,
+                &mut context.column_frozen_ocean_warm,
+            ) < 0.15f32
         }
         MaterialCondition::Steep => {
             if let Some(steep) = context.steep_material_condition {

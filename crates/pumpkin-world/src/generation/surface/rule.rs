@@ -918,11 +918,13 @@ impl CompiledSurfaceRule {
             }
             CompiledCondition::Temperature => {
                 let biome = context.get_biome(chunk);
-                biome.weather.compute_temperature(
-                    context.block_pos_x as f64,
+                biome.weather.compute_temperature_cached(
+                    f64::from(context.block_pos_x),
                     context.block_pos_y,
-                    context.block_pos_z as f64,
+                    f64::from(context.block_pos_z),
                     context.sea_level,
+                    &mut context.column_temperature_noise,
+                    &mut context.column_frozen_ocean_warm,
                 ) < 0.15f32
             }
             CompiledCondition::Steep => {
