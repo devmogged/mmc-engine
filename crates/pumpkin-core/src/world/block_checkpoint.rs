@@ -1,8 +1,9 @@
 //! A pinned live chunk cell for cross-file transactions. The caller owns the
 //! entity lifecycle gate and must finish the durable decision before returning.
 use super::{BlockFlags, World, block_entity_nbt};
-use crate::block::entities::{BlockEntity, content::ContentBlockEntity};
-use pumpkin_data::BlockStateId;
+use crate::block::entities::{BlockEntity, barrel::BarrelBlockEntity, content::ContentBlockEntity};
+use pumpkin_data::block_properties::BarrelLikeProperties;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{chunk::io::Dirtiable, level::SyncChunk};
@@ -57,6 +58,26 @@ pub struct BlockCellCheckpoint<'a> {
     chunk: &'a SyncChunk,
     position: BlockPos,
     transition: Option<(BlockStateId, BlockStateId)>,
+    allow_mounted_capture: bool,
+    barrel: Option<MountedBarrelCapture>,
+}
+
+struct MountedBarrelCapture {
+    original: Arc<dyn BlockEntity>,
+    access: u8,
+    removed: bool,
+}
+
+impl Drop for MountedBarrelCapture {
+    fn drop(&mut self) {
+        if !self.removed
+            && let Some(barrel) = self.original.as_any().downcast_ref::<BarrelBlockEntity>()
+        {
+            barrel
+                .inventory_access
+                .store(self.access, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 pub struct BlockCellChange {
@@ -167,6 +188,27 @@ impl World {
         positions: &[BlockPos],
         operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
     ) -> Option<(T, Vec<BlockCellChange>)> {
+        self.with_block_checkpoints_inner(positions, false, operation)
+    }
+
+    /// Cell fence for marked carts collecting an exact native Barrel. Keep
+    /// ordinary inventory ticks excluded through the completed decision.
+    pub fn with_mounted_capture_checkpoints<T>(
+        &self,
+        _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
+        positions: &[BlockPos],
+        operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
+    ) -> Option<(T, Vec<BlockCellChange>)> {
+        let _ticks = self.try_block_entity_tick_checkpoint()?;
+        self.with_block_checkpoints_inner(positions, true, operation)
+    }
+
+    fn with_block_checkpoints_inner<T>(
+        &self,
+        positions: &[BlockPos],
+        allow_mounted_capture: bool,
+        operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
+    ) -> Option<(T, Vec<BlockCellChange>)> {
         if positions.is_empty()
             || positions.iter().enumerate().any(|(index, position)| {
                 !self.is_in_build_limit(*position) || positions[..index].contains(position)
@@ -194,6 +236,8 @@ impl World {
                 chunk: chunk.value(),
                 position,
                 transition: None,
+                allow_mounted_capture,
+                barrel: None,
             })
             .collect::<Vec<_>>();
         let result = operation(&mut checkpoints);
@@ -356,6 +400,8 @@ impl World {
                         chunk,
                         position,
                         transition: None,
+                        allow_mounted_capture: false,
+                        barrel: None,
                     };
                     let result = operation(&mut checkpoint);
                     (result, checkpoint.transition)
@@ -443,6 +489,67 @@ impl BlockCellCheckpoint<'_> {
         })
     }
 
+    /// Reserve an exact closed, unborrowed Barrel before a capture is written
+    /// to the journal. Synchronize only its unchanged live preimage into the
+    /// chunk; an abandoned reservation leaves the barrel and its items live.
+    pub fn prepare_mounted_barrel_capture(&mut self, expected: &BlockCellSnapshot) -> Option<()> {
+        let image = expected.entity.as_ref()?;
+        if !self.allow_mounted_capture
+            || self.barrel.is_some()
+            || expected.incarnation != 0
+            || !expected.state.is_vanilla()
+            || Block::from_state_id(expected.state).id != Block::BARREL.id
+            || BarrelLikeProperties::from_state_id(expected.state).open
+            || self.state() != Some(expected.state)
+            || self.chunk.has_pending_post_processing()
+            || self
+                .world
+                .custom_block_entity_data
+                .contains_key(&self.position)
+            || !crate::block::entities::valid_journaled_vanilla_entity(
+                expected.state,
+                self.position,
+                image,
+            )
+        {
+            return None;
+        }
+
+        let chunk_pos = self.position.chunk_position();
+        let mut records = self.chunk.pending_block_entities.lock().ok()?;
+        let live = self.world.block_entities.get(&chunk_pos)?;
+        let original = live.get(&self.position)?;
+        let barrel = original.as_any().downcast_ref::<BarrelBlockEntity>()?;
+        let ticks = self.world.tickable_block_entities.get(&chunk_pos)?;
+        // Both native indices must contain the same object. Additional Arcs
+        // (including queued native ticks/automation) are conservatively refused
+        // in addition to the real tick, inventory, and viewer-state guards.
+        if !Arc::ptr_eq(ticks.get(&self.position)?, original) || Arc::strong_count(original) != 2 {
+            return None;
+        }
+        if let Some(saved) = records.get(&self.position) {
+            // Delayed native slot dirtiness is the only representational
+            // difference allowed; don't discard private or deferred metadata.
+            let mut synced = saved.clone();
+            synced.child_tags.remove("Items");
+            synced.put("Items", image.get("Items")?.clone());
+            if &synced != image {
+                return None;
+            }
+        }
+        let access = barrel.try_reserve_mounted_capture(image)?;
+        self.barrel = Some(MountedBarrelCapture {
+            original: Arc::clone(original),
+            access,
+            removed: false,
+        });
+        if records.get(&self.position) != Some(image) {
+            records.insert(self.position, image.clone());
+            self.chunk.mark_dirty(true);
+        }
+        Some(())
+    }
+
     /// Flush the pinned chunk and await region durability. The caller holds
     /// the checkpoint until the corresponding archive/player publication.
     pub async fn flush(&self) -> Result<(), String> {
@@ -462,11 +569,12 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
+        let mounted_barrel_removal =
+            self.barrel.is_some() && state == BlockStateId::AIR && entity.is_none();
         if self.snapshot().as_ref() != Some(expected)
             || !valid_entity(state, self.position, entity)
-            // Vanilla records are admitted as newly placed destinations only;
-            // existing inventories have independent mutation/identity rules.
-            || (expected.incarnation == 0 && expected.entity.is_some())
+            // Other settlements never remove existing native inventories.
+            || (expected.incarnation == 0 && expected.entity.is_some() && !mounted_barrel_removal)
         {
             return false;
         }
@@ -475,6 +583,14 @@ impl BlockCellCheckpoint<'_> {
             return false;
         };
         let mut entities = self.world.block_entities.entry(chunk_pos).or_default();
+        if let Some(barrel) = &self.barrel
+            && (!mounted_barrel_removal
+                || !entities
+                    .get(&self.position)
+                    .is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
+        {
+            return false;
+        }
         if expected.state == state {
             match (expected.entity.as_ref(), entity) {
                 (Some(before), Some(after)) => {
@@ -530,6 +646,9 @@ impl BlockCellCheckpoint<'_> {
                 return false;
             }
             entities.remove(&self.position);
+            if let Some(barrel) = &mut self.barrel {
+                barrel.removed = true;
+            }
             self.world
                 .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
             if let Some(next) = next {
