@@ -477,12 +477,7 @@ impl Player {
                                     })
                                 })
                                 .iter()
-                                .any(|id| {
-                                    wanted.matches(
-                                        pumpkin_data::tag::RegistryKey::WorldgenStructure,
-                                        id,
-                                    )
-                                })
+                                .any(|id| wanted.matches_structure_id(id))
                         },
                     ),
                     CriterionConditions::Custom { .. } => true,

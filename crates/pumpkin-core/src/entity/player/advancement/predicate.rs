@@ -145,6 +145,18 @@ pub struct TagOrIdMatcher {
 }
 
 impl TagOrIdMatcher {
+    /// A baked tag table cannot prove membership after a data pack replaces a
+    /// worldgen structure tag. Only literal identifiers have authoritative matches here.
+    #[must_use]
+    pub(super) fn matches_structure_id(&self, actual: &str) -> bool {
+        fn parts(id: &str) -> (&str, &str) {
+            id.split_once(':').unwrap_or(("minecraft", id))
+        }
+        self.patterns
+            .iter()
+            .any(|id| !id.starts_with('#') && parts(id) == parts(actual))
+    }
+
     #[must_use]
     pub fn matches(&self, registry_key: RegistryKey, actual: &str) -> bool {
         if self.patterns.is_empty() {
@@ -170,6 +182,45 @@ impl TagOrIdMatcher {
             }
             _ => None,
         }
+    }
+}
+
+#[test]
+fn structure_location_requires_an_exact_direct_id() {
+    let match_id = |value: serde_json::Value, actual: &str| {
+        let pred = LocationPredicate::from_value(&serde_json::json!({
+            "location": {"structures": value}
+        }));
+        pred.matches_here(
+            (0., 0., 0.),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            |wanted| wanted.matches_structure_id(actual),
+        )
+    };
+    assert!(match_id(
+        serde_json::json!(["other:cabin", "ac:cabin"]),
+        "ac:cabin"
+    ));
+    assert!(match_id(
+        serde_json::json!("fortress"),
+        "minecraft:fortress"
+    ));
+    for value in [
+        serde_json::json!("other:cabin"),
+        serde_json::json!("cabin"),
+        serde_json::json!("minecraft:ac:cabin"),
+        serde_json::json!("#ac:cabin"),
+        serde_json::json!([]),
+        serde_json::json!(null),
+        serde_json::json!(["ac:cabin", 3]),
+    ] {
+        assert!(!match_id(value, "ac:cabin"));
     }
 }
 
@@ -2589,11 +2640,7 @@ pub fn matches_location_condition(
         None,
         step_block,
         feet_item,
-        |wanted| {
-            structures
-                .iter()
-                .any(|id| wanted.matches(RegistryKey::WorldgenStructure, id))
-        },
+        |wanted| structures.iter().any(|id| wanted.matches_structure_id(id)),
     )
 }
 

@@ -643,11 +643,27 @@ fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
     assert!(region.terrain(Vector3::new(0, 10, 1)).is_none());
     assert!(region.terrain(Vector3::new(17, 10, 1)).is_none());
     assert!(!region.align_floor(i32::MAX));
+    // Real writes on both sides of the one permitted alignment do not produce
+    // falsely precise membership. A second alignment cannot discard the first box.
+    let air = Block::AIR.default_state.id.as_u32();
+    let stone = Block::STONE.default_state.id.as_u32();
+    let original = region.bounds;
+    assert!(region.replace(Vector3::new(2, 0, 1), air, stone));
     assert!(region.align_floor(1));
+    assert_eq!(region.before_alignment, Some(original));
+    assert!(!region.wrote_blocks);
+    assert!(!region.align_floor(2));
+    assert!(region.replace(Vector3::new(2, 1, 1), air, stone));
+    let mut observed = PlacedBounds::default();
+    if let Some(earlier) = region.before_alignment {
+        observed.record(earlier);
+    }
+    assert!(region.wrote_blocks);
+    observed.record(region.bounds);
+    assert!(matches!(observed, PlacedBounds::Inconsistent));
     assert_eq!(region.bounds.max.y, 5);
     assert!(region.read(Vector3::new(1, 0, 1)).is_none());
     assert!(!region.align_floor(2));
-    let air = Block::AIR.default_state.id.as_u32();
     let barrel = Block::BARREL.default_state.id.as_u32();
     let pos = Vector3::new(1, 1, 1);
     let mut payload = NbtCompound::new();
