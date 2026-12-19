@@ -1077,7 +1077,8 @@ mod v3_tests {
         assert!(file.v2_deleted.insert(16));
         // Simulate an index advertising one extra slot in an otherwise valid group.
         // The old exact reader reports this as empty after successful decode.
-        file.v3_index.as_mut().unwrap().presence[10 >> 3] |= 1 << (10 & 7);
+        let advertised = 10;
+        file.v3_index.as_mut().unwrap().presence[advertised / 8] |= 1 << (advertised % 8);
         assert!(matches!(file.read_chunk_exact(10), Ok(None)));
         let requested = [9, 0, 16, 10, 8, 2, 1, 11];
         let idx = file.v3_index.as_ref().unwrap();
