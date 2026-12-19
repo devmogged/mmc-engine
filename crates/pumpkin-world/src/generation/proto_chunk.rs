@@ -609,7 +609,7 @@ impl GenerationBlockMap {
 
     /// Compacts flat `Compact`/`Wide` sections into 0-byte `Uniform` or 2 KiB `Packed4`
     /// storage in a single run-length-cached pass so idle border `ProtoChunk`s don't hold
-    /// 8â€“16 KiB per section.
+    /// 8–16 KiB per section.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn compact(&mut self) {
         let mut indices = [0u8; BlockPalette::VOLUME];
