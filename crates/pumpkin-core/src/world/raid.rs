@@ -696,13 +696,20 @@ impl Raid {
                 self.update_bossbar(world);
             }
 
+            let mut failed_spawn_searches = 0;
             while self.should_spawn_group() {
                 let Some(spawn_pos) = self
                     .wave_spawn_pos
                     .filter(|pos| raid_spawn_surface_valid(world, *pos))
                     .or_else(|| self.find_random_spawn_pos(world, 20))
                 else {
-                    break;
+                    // Java stops a raid after six failed searches in this spawn pass.
+                    failed_spawn_searches += 1;
+                    if failed_spawn_searches == 6 {
+                        self.stop(world);
+                        break;
+                    }
+                    continue;
                 };
 
                 self.started = true;
