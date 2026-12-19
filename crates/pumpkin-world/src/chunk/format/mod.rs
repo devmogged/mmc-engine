@@ -36,6 +36,7 @@ mod layered_light;
 pub mod linear;
 pub mod pump;
 pub mod pump_v2;
+mod pump_v3_codec;
 pub(crate) mod zstd;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
