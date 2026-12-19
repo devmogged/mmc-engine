@@ -2436,7 +2436,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true)
+        self.damage_item_stack_internal(stack, amount, true, |_| true)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2465,7 +2465,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false)
+        self.damage_item_stack_internal(stack, amount, false, |_| true)
     }
 
     fn damage_item_stack_internal(
@@ -2473,6 +2473,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
+        commit: impl FnOnce(&ItemStack) -> bool,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2508,6 +2509,11 @@ impl Player {
         } else {
             stack.damage_item_without_breaking(amount)
         };
+        if result != DamageResult::Untouched && !commit(stack) {
+            // A native damage hook can replace the slot. Only a committed wear
+            // gets the durability advancement, break notification, or break effects.
+            return DamageResult::Untouched;
+        }
         if result != DamageResult::Untouched {
             let vehicle_type = self
                 .living_entity
@@ -2537,11 +2543,24 @@ impl Player {
     /// Applies `amount` durability damage to the item in `slot`.
     /// Broadcasts an [`EntityStatus`] break event and syncs the slot if the item is destroyed.
     pub fn damage_item_in_slot(&self, slot: &EquipmentSlot, amount: i32) -> bool {
+        self.damage_item_in_slot_matching(slot, amount, None)
+    }
+
+    pub(super) fn damage_item_in_slot_matching(
+        &self,
+        slot: &EquipmentSlot,
+        amount: i32,
+        expected: Option<&[u8]>,
+    ) -> bool {
         let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
 
         let mut stack = self.inventory.get_slot(slot_index);
+        if expected.is_some_and(|saved| !super::living::same_equipped_stack(&stack, saved)) {
+            return false;
+        }
+        let uid = stack.uid;
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2556,29 +2575,46 @@ impl Player {
             .filter(|container| !container.items.is_empty())
             .and_then(|container| {
                 let saved = pumpkin_nbt::Nbt::from(stack.to_nbt()?).write_canonical();
-                Some((stack.uid, saved, container.items.clone()))
+                Some((saved, container.items.clone()))
             });
-        let result = self.damage_item_stack(&mut stack, amount);
+        let write_slot = |replacement: &ItemStack| {
+            let before = expected.or_else(|| contents.as_ref().map(|(bytes, _)| bytes.as_ref()));
+            before.map_or_else(
+                || {
+                    self.inventory.set_slot(slot_index, replacement.clone());
+                    true
+                },
+                |before| {
+                    self.inventory
+                        .set_slot_if(slot_index, replacement.clone(), |live| {
+                            live.uid == uid && super::living::same_equipped_stack(live, before)
+                        })
+                },
+            )
+        };
+        // Preserve the existing notification/write ordering for ordinary engine callers.
+        // Exact wear compares within the physical slot lock after any plugin veto/mutation,
+        // and publishes its native notifications only after that comparison succeeded.
+        let result = if expected.is_some() {
+            self.damage_item_stack_internal(&mut stack, amount, true, |replacement| {
+                !matches!(
+                    self.gamemode.load(),
+                    GameMode::Creative | GameMode::Spectator
+                ) && self.living_entity.is_alive()
+                    && !self.living_entity.entity.is_removed()
+                    && write_slot(replacement)
+            })
+        } else {
+            self.damage_item_stack(&mut stack, amount)
+        };
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            if let Some((uid, saved, _)) = &contents {
-                if !self
-                    .inventory
-                    .set_slot_if(slot_index, updated_stack.clone(), |live| {
-                        live.uid == *uid
-                            && live.to_nbt().is_some_and(|live| {
-                                pumpkin_nbt::Nbt::from(live).write_canonical() == *saved
-                            })
-                    })
-                {
-                    return false;
-                }
-            } else {
-                self.inventory.set_slot(slot_index, updated_stack.clone());
+            if expected.is_none() && !write_slot(&updated_stack) {
+                return false;
             }
             if result == DamageResult::Broken {
-                if let Some((_, _, contents)) = contents {
+                if let Some((_, contents)) = contents {
                     let world = self.world();
                     let position = self.get_entity().pos.load();
                     for (_, item) in contents {
@@ -2604,6 +2640,13 @@ impl Player {
                 );
             }
 
+            // A native break listener may have equipped a replacement after our
+            // committed wear. Do not publish the old empty slot over that item.
+            let updated_stack = if expected.is_some() {
+                self.inventory.get_slot(slot_index)
+            } else {
+                updated_stack
+            };
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
                 &ItemStackSerializer::from(updated_stack.clone()),
