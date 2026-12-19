@@ -26,14 +26,14 @@ type AbstractCube<T, const DIM: usize> = [[[T; DIM]; DIM]; DIM];
 #[inline]
 #[must_use]
 pub fn has_random_ticking_fluid(id: BlockStateId) -> bool {
-    if id == BlockStateId::AIR {
-        return false;
-    }
     if id.is_vanilla() {
-        if !is_liquid(id) {
-            return false;
-        }
-    } else if !id.to_state().is_liquid() {
+        // In vanilla, Block::LAVA's 16 contiguous state IDs are the only random-ticking fluid
+        // states (verified exhaustively by `vanilla_random_ticking_fluid_matches_fluid_table`).
+        const LAVA_START: u16 = pumpkin_data::Block::LAVA.default_state.id.as_u16();
+        const LAVA_LEN: u16 = pumpkin_data::Block::LAVA.states.len() as u16;
+        return id.as_u16().wrapping_sub(LAVA_START) < LAVA_LEN;
+    }
+    if !id.to_state().is_liquid() {
         return false;
     }
     Fluid::from_state_id(id).is_some_and(|fluid| Fluid::same_fluid_type(fluid.id, Fluid::LAVA.id))
@@ -124,6 +124,14 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> HeterogeneousPaletteData<V
         debug_assert!(x < DIM);
         debug_assert!(y < DIM);
         debug_assert!(z < DIM);
+        // DIM is always a power of 2 (16 for blocks, 4 for biomes); masking lets LLVM elide
+        // all three bounds checks on Dense/Indexed cubes in release builds.
+        let (x, y, z) = if DIM.is_power_of_two() {
+            let mask = DIM - 1;
+            (x & mask, y & mask, z & mask)
+        } else {
+            (x, y, z)
+        };
 
         match &self.storage {
             PaletteStorage::Dense(cube) => cube[y][z][x],
@@ -1041,6 +1049,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                 }
                 PaletteStorage::Packed1(bits) => {
+                    assert!(bits.len() >= (DIM * DIM * DIM) >> 3);
                     let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
@@ -1051,6 +1060,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                 }
                 PaletteStorage::Packed2(crumbs) => {
+                    assert!(crumbs.len() >= (DIM * DIM * DIM) >> 2);
                     let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
@@ -1061,6 +1071,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                     }
                 }
                 PaletteStorage::Packed4(nibbles) => {
+                    assert!(nibbles.len() >= (DIM * DIM * DIM) >> 1);
                     let entries = &data.entries;
                     for _ in 0..samples {
                         let (x, y, z) = next_coords(lcg);
@@ -2127,3 +2138,36 @@ pub type BiomePalette = PalettedContainer<u8, 4>;
 const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
+
+#[cfg(test)]
+mod random_tick_fluid_tests {
+    use super::has_random_ticking_fluid;
+    use pumpkin_data::{BlockStateId, block_properties::is_liquid, fluid::Fluid};
+
+    #[test]
+    fn vanilla_random_ticking_fluid_matches_fluid_table() {
+        let mut checked = 0usize;
+        for raw in 0..=u16::MAX {
+            let Some(id) = BlockStateId::new(raw) else {
+                break;
+            };
+            if !id.is_vanilla() {
+                break;
+            }
+            let expected = id != BlockStateId::AIR
+                && is_liquid(id)
+                && Fluid::from_state_id(id)
+                    .is_some_and(|fluid| Fluid::same_fluid_type(fluid.id, Fluid::LAVA.id));
+            assert_eq!(
+                has_random_ticking_fluid(id),
+                expected,
+                "mismatch for vanilla state {id:?}"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked > 20_000,
+            "expected full vanilla state table, got {checked}"
+        );
+    }
+}
