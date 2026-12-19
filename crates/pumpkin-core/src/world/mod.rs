@@ -5062,23 +5062,37 @@ impl World {
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
-            let mut spawn_order: Vec<usize> = (0..active_loaded.len()).collect();
-            spawn_order.shuffle(&mut tick_rng);
-
-            for idx in spawn_order {
-                let (pos, chunk) = &active_loaded[idx];
-                natural_spawner::spawn_for_chunk_fast(
+            if active_loaded.len() >= 128 {
+                natural_spawner::spawn_for_chunks_parallel(
                     self,
-                    *pos,
-                    chunk,
+                    &active_loaded,
                     &spawn_state,
                     &spawn_list,
                     thundering,
                     spawn_origin,
                     border,
-                    Some(&active_chunks),
+                    &active_chunks,
                     &mut tick_rng,
                 );
+            } else {
+                let mut spawn_order: Vec<usize> = (0..active_loaded.len()).collect();
+                spawn_order.shuffle(&mut tick_rng);
+
+                for idx in spawn_order {
+                    let (pos, chunk) = &active_loaded[idx];
+                    natural_spawner::spawn_for_chunk_fast(
+                        self,
+                        *pos,
+                        chunk,
+                        &spawn_state,
+                        &spawn_list,
+                        thundering,
+                        spawn_origin,
+                        border,
+                        Some(&active_chunks),
+                        &mut tick_rng,
+                    );
+                }
             }
         }
 

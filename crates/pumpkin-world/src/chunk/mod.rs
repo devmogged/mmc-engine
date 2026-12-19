@@ -758,6 +758,31 @@ impl ChunkSections {
         }
     }
 
+    /// Reads multiple `(relative_x, absolute_y, relative_z)` positions under a single
+    /// `block_sections` read lock.
+    pub fn get_blocks_absolute_y(
+        &self,
+        coords: &[(usize, i32, usize)],
+        out: &mut [Option<BlockStateId>],
+    ) {
+        debug_assert_eq!(coords.len(), out.len());
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let min_y = self.min_y;
+        for (&(rx, y, rz), slot) in coords.iter().zip(out.iter_mut()) {
+            let rel = y - min_y;
+            *slot = if rel < 0 {
+                None
+            } else {
+                let rel_y = rel as usize;
+                let idx = rel_y >> 4;
+                sections.get(idx).map(|s| s.get(rx, rel_y & 15, rz))
+            };
+        }
+    }
+
     /// Reads `(y - 1, y, y + 1)` under a single `block_sections` read lock.
     #[must_use]
     pub fn get_block_column_3_absolute_y(
