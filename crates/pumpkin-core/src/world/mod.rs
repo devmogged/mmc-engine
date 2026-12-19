@@ -12629,6 +12629,36 @@ impl World {
             .map_err(|err| err.to_string())
     }
 
+    /// Observe only an already-loaded content block entity that still owns this state.
+    /// Does not hydrate, convert or clone its NBT.
+    pub(crate) fn loaded_content_block_incarnation(
+        &self,
+        pos: &BlockPos,
+        expected: BlockStateId,
+    ) -> Option<u64> {
+        use crate::block::entities::content::ContentBlockEntity;
+        let key = pumpkin_data::content::state(expected.as_u32())?.entity?;
+        let _mutation = self.block_mutation();
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        self.with_cached_chunk(&chunk_pos, |chunk| {
+            let state = chunk.section.get_block_absolute_y(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+            )?;
+            if state != expected {
+                return None;
+            }
+            let entities = self.block_entities.get(&chunk_pos)?;
+            let entity = entities
+                .get(pos)?
+                .as_any()
+                .downcast_ref::<ContentBlockEntity>()?;
+            (entity.resource_location() == key).then(|| entity.incarnation())
+        })
+        .flatten()
+    }
+
     /// Snapshot a loaded custom entity with its exact block state and process-local
     /// incarnation. The latter prevents ABA replacement at the same position.
     pub fn content_entity_snapshot(
