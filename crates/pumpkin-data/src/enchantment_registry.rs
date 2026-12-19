@@ -127,7 +127,7 @@ fn holder_set(
             name,
         ))));
     }
-    let ids = match value {
+    let mut ids = match value {
         NbtTag::String(name) => vec![lookup(name)?],
         NbtTag::List(names) => names
             .iter()
@@ -135,6 +135,9 @@ fn holder_set(
             .collect::<Option<Vec<_>>>()?,
         _ => return None,
     };
+    // Native tag membership binary-searches the IDs, not the authored order.
+    ids.sort_unstable();
+    ids.dedup();
     Some(Box::leak(Box::<Tag>::new((
         crate::tag::PackedStrSlice::EMPTY,
         ids.leak(),
@@ -241,4 +244,29 @@ fn decode(
         },
         description,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Enchantment, NbtTag, RegistryKey, holder_set};
+    use crate::tag::Taggable;
+
+    #[test]
+    fn explicit_enchantment_holders_match_in_descending_wire_order() {
+        let listed = NbtTag::List(vec![
+            NbtTag::String("minecraft:unbreaking".into()),
+            NbtTag::String("minecraft:mending".into()),
+        ]);
+        let exclusive = holder_set(&listed, RegistryKey::Enchantment, |name| {
+            Enchantment::vanilla_from_name(name).map(|enchantment| enchantment.id)
+        })
+        .expect("valid native enchantment holder list");
+
+        assert!(
+            Enchantment::UNBREAKING.has_tag(exclusive),
+            "the authored Unbreaking exclusion disappeared"
+        );
+        assert!(Enchantment::MENDING.has_tag(exclusive));
+        assert!(!Enchantment::EFFICIENCY.has_tag(exclusive));
+    }
 }
