@@ -225,7 +225,23 @@ impl ArmorStandEntity {
     }
 
     pub fn unpack_rotation(&self, packed: &PackedRotation) {
+        use pumpkin_data::tracked_data::armor_stand as data;
         self.rotation.store(packed.to_owned());
+        // Vanilla `ArmorStand.readAdditionalSaveData` sets each pose through its synched data.
+        let entity = self.get_entity();
+        for (tracked, angle) in [
+            (data::DATA_HEAD_POSE, packed.head),
+            (data::DATA_BODY_POSE, packed.body),
+            (data::DATA_LEFT_ARM_POSE, packed.left_arm),
+            (data::DATA_RIGHT_ARM_POSE, packed.right_arm),
+            (data::DATA_LEFT_LEG_POSE, packed.left_leg),
+            (data::DATA_RIGHT_LEG_POSE, packed.right_leg),
+        ] {
+            entity.set_synced_data(
+                tracked,
+                super::display::Vector3fSerializer(angle.pitch, angle.yaw, angle.roll),
+            );
+        }
     }
 
     fn clicked_slot(&self, hit_y: f64, equipment: &EntityEquipment) -> EquipmentSlot {
