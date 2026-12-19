@@ -262,11 +262,9 @@ impl PumpFile {
             // unknown; it is not retried for each slot. Leave the random-access cache alone.
             if let Ok(entries) = read_group(group[0].0) {
                 for &(_, index) in group {
-                    // A slot advertised by the index but absent in its decoded group
-                    // is also unknown, not authoritative absence.
-                    if let Some((_, bytes)) = entries.get(&index) {
-                        visit(index, Some(bytes.clone()));
-                    }
+                    // Match read_v3_slot after a successful decode. A failed
+                    // decode still never calls visit and remains unknown.
+                    visit(index, entries.get(&index).map(|(_, bytes)| bytes.clone()));
                 }
             }
         }
@@ -1077,7 +1075,11 @@ mod v3_tests {
         let mut file = PumpFile::open(&path, region).unwrap();
         file.stage_chunk(2, PumpFile::encode_chunk(staged.clone(), &()).unwrap());
         assert!(file.v2_deleted.insert(16));
-        let requested = [9, 0, 16, 10, 8, 2, 1];
+        // Simulate an index advertising one extra slot in an otherwise valid group.
+        // The old exact reader reports this as empty after successful decode.
+        file.v3_index.as_mut().unwrap().presence[10 >> 3] |= 1 << (10 & 7);
+        assert!(matches!(file.read_chunk_exact(10), Ok(None)));
+        let requested = [9, 0, 16, 10, 8, 2, 1, 11];
         let idx = file.v3_index.as_ref().unwrap();
         let mut groups = Vec::new();
         let mut results = FxHashMap::default();
@@ -1098,7 +1100,8 @@ mod v3_tests {
         assert_eq!(results.get(&2), Some(&Some(staged)));
         assert_eq!(results.get(&8), Some(&Some(payload.clone())));
         assert_eq!(results.get(&9), Some(&Some(payload)));
-        assert_eq!(results.get(&10), Some(&None)); // Absent.
+        assert_eq!(results.get(&10), Some(&None)); // Advertised but absent from a good group.
+        assert_eq!(results.get(&11), Some(&None)); // Not advertised.
         assert_eq!(results.get(&16), Some(&None)); // Staged deletion.
 
         let mut dispatched = FxHashMap::default();
@@ -1132,36 +1135,60 @@ mod v3_tests {
         let path = dir.path().join("r.0.0.pump");
         let region = Vector2::new(0, 0);
         let mut file = PumpFile::open_v2(&path, region).unwrap();
-        for (slot, x, status) in [(0, 0, "full"), (1, 1, "spawn"), (2, 99, "full")] {
+        for slot in 0..CHUNK_COUNT {
+            let x = (slot % 32) as i32;
+            let z = (slot / 32) as i32;
+            let (x, status) = match slot % 4 {
+                0 => (x, "full"),
+                1 => (x, "spawn"),
+                2 => (x + 1, "full"),
+                _ => continue,
+            };
             file.stage_chunk(
                 slot,
-                PumpFile::encode_chunk(status_nbt(x, 0, status), &()).unwrap(),
+                PumpFile::encode_chunk(status_nbt(x, z, status), &()).unwrap(),
             );
         }
         file.flush(true).unwrap();
         drop(file);
 
         let file = PumpFile::open(&path, region).unwrap();
-        let mut snapshot = [None; 5];
-        snapshot[4] = Some(Some(ChunkStatus::Full)); // Authoritative pending write.
-        file.visit_decoded_chunks_exact(&[0, 1, 2, 3], |slot, bytes| {
-            snapshot[slot] = match bytes {
-                Some(bytes) => {
-                    ChunkData::stored_status(&bytes, Vector2::new(slot as i32, 0)).map(Some)
-                }
-                None => Some(None),
-            };
-        });
-        assert_eq!(
-            snapshot,
-            [
-                Some(Some(ChunkStatus::Full)),
-                Some(Some(ChunkStatus::Spawn)),
-                None,
-                Some(None),
-                Some(Some(ChunkStatus::Full)),
-            ],
+        let idx = file.v3_index.as_ref().unwrap();
+        let mut groups = Vec::new();
+        let mut snapshot = [None; CHUNK_COUNT];
+        let position = |slot: usize| Vector2::new((slot % 32) as i32, (slot / 32) as i32);
+        file.visit_decoded_v3(
+            idx,
+            &(0..CHUNK_COUNT).collect::<Vec<_>>(),
+            |group| {
+                groups.push(group);
+                file.read_v3_group(idx, group)
+            },
+            |slot, bytes| {
+                snapshot[slot] = bytes.map_or(Some(None), |bytes| {
+                    ChunkData::stored_status(&bytes, position(slot)).map(Some)
+                });
+            },
         );
+        assert_eq!(groups, (0..16).collect::<Vec<_>>());
+        for (slot, got) in snapshot.into_iter().enumerate() {
+            let exact = match file.read_chunk_exact(slot) {
+                Ok(None) => Some(None),
+                Ok(Some(bytes)) => PumpFile::decode_chunk(bytes)
+                    .ok()
+                    .and_then(|bytes| ChunkData::stored_status(&bytes, position(slot)))
+                    .map(Some),
+                Err(_) => None,
+            };
+            let expected = match slot % 4 {
+                0 => Some(Some(ChunkStatus::Full)),
+                1 => Some(Some(ChunkStatus::Spawn)),
+                2 => None,
+                _ => Some(None),
+            };
+            assert_eq!(got, exact, "slot {slot}");
+            assert_eq!(got, expected, "slot {slot}");
+        }
     }
 
     #[test]

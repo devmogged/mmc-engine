@@ -966,10 +966,9 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
                         region.x * 32 + (index % 32) as i32,
                         region.y * 32 + (index / 32) as i32,
                     );
-                    statuses[index] = match payload {
-                        None => Some(None),
-                        Some(bytes) => ChunkData::stored_status(&bytes, pos).map(Some),
-                    };
+                    statuses[index] = payload.map_or(Some(None), |bytes| {
+                        ChunkData::stored_status(&bytes, pos).map(Some)
+                    });
                 });
             statuses
         })
@@ -1133,5 +1132,58 @@ where
             Self::Anvil(io) => io.delete_chunk(folder, coord).await,
             Self::Pump(io) => io.delete_chunk(folder, coord).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod region_status_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn queued_pump_write_overrides_saved_status_before_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = LevelFolder {
+            root_folder: root.to_path_buf(),
+            dim_folder: root.to_path_buf(),
+            region_folder: root.join("region"),
+            entities_folder: root.join("entities"),
+            poi_folder: root.join("poi"),
+        };
+        let origin = Vector2::new(0, 0);
+        let writer = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let saved = ChunkData::empty_sync(0, 0);
+        saved.dirty.store(true, Ordering::Relaxed);
+        writer
+            .save_chunk_durable(&folder, origin, saved)
+            .await
+            .unwrap();
+
+        let manager = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        assert_eq!(
+            manager.region_chunk_statuses(&folder, origin).await[0],
+            Some(Some(ChunkStatus::Full))
+        );
+        let entry = manager.entry(
+            origin,
+            folder.region_folder.join(PumpFile::file_name(origin)),
+        );
+        let held = entry.save_lock.lock().await;
+        let mut pending = ChunkData::empty(0, 0);
+        pending.status = ChunkStatus::Spawn;
+        pending.dirty.store(true, Ordering::Relaxed);
+        let snapshot = manager.region_chunk_statuses(&folder, origin);
+        tokio::pin!(snapshot);
+        assert!(futures::poll!(&mut snapshot).is_pending());
+        let save = manager.save_chunks(&folder, vec![(origin, Arc::new(pending))]);
+        tokio::pin!(save);
+        assert!(futures::poll!(&mut save).is_pending());
+        drop(held);
+
+        // Tokio's FIFO lock lets the already-queued snapshot acquire first.
+        let pending_snapshot = snapshot.await;
+        assert_eq!(pending_snapshot[0], Some(Some(ChunkStatus::Spawn)));
+        assert!(pending_snapshot[1..].iter().all(|s| *s == Some(None)));
+        save.await.unwrap();
     }
 }

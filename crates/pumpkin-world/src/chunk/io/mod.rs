@@ -164,7 +164,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
         }
     }
 
-    fn visit_decoded_chunk_exact(&self, index: usize, visit: &mut impl FnMut(usize, Option<Bytes>)) {
+    fn visit_decoded_chunk_exact(
+        &self,
+        index: usize,
+        visit: &mut impl FnMut(usize, Option<Bytes>),
+    ) {
         match self.read_chunk_exact(index) {
             Ok(None) => visit(index, None),
             Ok(Some(raw)) => {
