@@ -4,7 +4,7 @@ use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData, finalize_spaw
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use dashmap::DashMap;
-use pumpkin_data::biome::Spawner;
+use pumpkin_data::biome::{SpawnCosts, SpawnCostsLookup, Spawner};
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::{EntityType, MobCategory, SpawnLocation};
@@ -38,7 +38,7 @@ pub struct EmbedderSpawn {
     pub id: &'static str,
     /// Stable registration index within the embedder's mob type.
     pub index: usize,
-    /// The vanilla type whose size, spawn costs, caps and despawn rules the mob uses.
+    /// The vanilla type used for size, caps, despawn and any non-overridden spawn cost.
     pub carrier: &'static EntityType,
     /// Native dimensions for the registered type when they differ from the carrier.
     pub dimensions: Option<pumpkin_util::math::boundingbox::EntityDimensions>,
@@ -269,7 +269,38 @@ pub enum SpawnEntry {
     Embedder(EmbedderSpawn),
 }
 
+// Built-in biomes need no registered-name lookup. A runtime biome may explicitly price a
+// registered mob differently from the carrier; when absent, retain the established fallback.
+fn registered_spawn_cost<'a, 'n>(
+    table: &'a SpawnCostsLookup,
+    carrier: &str,
+    name: impl FnOnce() -> Option<&'n str>,
+) -> Option<&'a SpawnCosts> {
+    if let SpawnCostsLookup::Runtime(costs) = table
+        && !costs.is_empty()
+        && let Some(cost) = name().and_then(|id| costs.get(id))
+    {
+        return Some(cost);
+    }
+    table.get(carrier)
+}
+
+fn counted_spawn_cost<'a>(biome: &'a Biome, entity: &dyn EntityBase) -> Option<&'a SpawnCosts> {
+    registered_spawn_cost(
+        &biome.spawn_costs,
+        entity.get_entity().entity_type.resource_name,
+        || entity.named_entity_type(),
+    )
+}
+
 impl SpawnEntry {
+    const fn cost_name(self) -> Option<&'static str> {
+        match self {
+            Self::Vanilla(..) => None,
+            Self::Embedder(spawn) => Some(spawn.id),
+        }
+    }
+
     fn spawn_bounds(self, position: Vector3<f64>) -> pumpkin_util::math::boundingbox::BoundingBox {
         if let Self::Embedder(spawn) = self
             && let Some(dimensions) = spawn.dimensions
@@ -1075,7 +1106,7 @@ impl SpawnState {
         }
         let entity_pos = base_entity.block_pos.load();
         let biome = base_entity.current_biome.load();
-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+        if let Some(cost) = counted_spawn_cost(biome, entity) {
             self.spawn_potential.add_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
@@ -1097,7 +1128,7 @@ impl SpawnState {
         }
         let entity_pos = base_entity.block_pos.load();
         let biome = base_entity.current_biome.load();
-        if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+        if let Some(cost) = counted_spawn_cost(biome, entity) {
             self.spawn_potential.remove_charge(&entity_pos, cost.charge);
         }
         if entity.get_mob().is_some() || entity_type.mob {
@@ -1124,7 +1155,7 @@ impl SpawnState {
             let chunk_pos = base_entity.chunk_pos.load();
             let entity_pos = base_entity.block_pos.load();
             let biome = base_entity.current_biome.load();
-            if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
+            if let Some(cost) = counted_spawn_cost(biome, entity.as_ref()) {
                 potential.add_charge(&entity_pos, cost.charge);
             }
             if entity.get_mob().is_some() || entity_type.mob {
@@ -1162,15 +1193,24 @@ impl SpawnState {
         pos: &BlockPos,
         world: &Arc<World>,
     ) -> bool {
+        self.can_spawn_named(entity_type, None, pos, world)
+    }
+
+    fn can_spawn_named(
+        &self,
+        carrier: &'static EntityType,
+        registered: Option<&str>,
+        pos: &BlockPos,
+        world: &Arc<World>,
+    ) -> bool {
         let biome = world.level.get_rough_biome(pos);
-        biome
-            .spawn_costs
-            .get(entity_type.resource_name)
-            .is_none_or(|cost| {
+        registered_spawn_cost(&biome.spawn_costs, carrier.resource_name, || registered).is_none_or(
+            |cost| {
                 self.spawn_potential
                     .get_potential_energy_change(pos, cost.charge)
                     <= cost.energy_budget
-            })
+            },
+        )
     }
 }
 
@@ -1711,9 +1751,13 @@ fn spawn_category_for_position_fast(
                     is_thundering,
                     border,
                     just_chosen,
-                ) && spawn_state.can_spawn(entity_type, &check_pos, world)
-                    && let Some(entity) =
-                        entry.create(world, Vector3::new(xx, f64::from(y_start), zz))
+                ) && spawn_state.can_spawn_named(
+                    entity_type,
+                    entry.cost_name(),
+                    &check_pos,
+                    world,
+                ) && let Some(entity) =
+                    entry.create(world, Vector3::new(xx, f64::from(y_start), zz))
                 {
                     entity
                         .get_entity()
@@ -2681,6 +2725,40 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod natural_spawner_hotpath_tests {
     use super::*;
+
+    #[test]
+    fn named_spawn_costs_override_carriers_at_the_native_energy_boundary() {
+        let authored = |charge, energy_budget| SpawnCosts {
+            charge,
+            energy_budget,
+        };
+        let table = SpawnCostsLookup::Runtime(std::collections::BTreeMap::from([
+            ("sample:burrower".into(), authored(0.4, 0.1)),
+            ("sample:flier".into(), authored(0.25, 0.1)),
+            ("zombie".into(), authored(0.75, 0.2)),
+        ]));
+        let cost =
+            |name| registered_spawn_cost(&table, "zombie", || Some(name)).expect("priced entry");
+        let other = cost("sample:burrower");
+        let charges = PotentialCalculator::default();
+        let source = BlockPos::new(0, 64, 0);
+        let near = BlockPos::new(1, 64, 0);
+        let far = BlockPos::new(2, 64, 0);
+        charges.add_charge(&source, other.charge);
+        assert!(charges.get_potential_energy_change(&near, other.charge) > other.energy_budget);
+        assert!(charges.get_potential_energy_change(&far, other.charge) <= other.energy_budget);
+        let flier = cost("sample:flier");
+        assert!(charges.get_potential_energy_change(&near, flier.charge) <= flier.energy_budget);
+        assert_eq!(cost("sample:unknown").charge.to_bits(), 0.75f64.to_bits());
+        assert!(registered_spawn_cost(&table, "bat", || Some("sample:uncharged")).is_none());
+        charges.remove_charge(&source, other.charge);
+        assert!(charges.get_potential_energy_change(&near, other.charge) <= other.energy_budget);
+        let stock = SpawnCostsLookup::Vanilla(&[]);
+        assert!(
+            registered_spawn_cost(&stock, "bat", || panic!("stock biome must not query mod"))
+                .is_none()
+        );
+    }
 
     #[test]
     fn resolved_vanilla_pools_match_raw_biome_spawners() {
