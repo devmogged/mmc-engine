@@ -1018,12 +1018,12 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            if active_chunks.len() >= 1024 {
+            if active_chunks.len() >= 4096 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
                 let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
                 let batches: Vec<RandomTickBatch> = active_chunks
-                    .par_chunks(128)
+                    .par_chunks(512)
                     .enumerate()
                     .map(|(chunk_idx, slice)| {
                         let mut local = TickData {

@@ -3291,7 +3291,7 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        if players.len() < 4 {
+        if players.len() <= 16 {
             let _chunk_cache = self.enter_chunk_lookup_cache();
             for player in players.iter() {
                 player.tick(server);
@@ -4954,16 +4954,21 @@ impl World {
                 }
             }
         };
-        if tick_data.random_ticks.len() > BATCH_SIZE {
-            tick_data.random_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_random_batch(batch),
-            );
+        const RANDOM_TICK_PAR_THRESHOLD: usize = 4096;
+        const RANDOM_TICK_PAR_CHUNK: usize = 512;
+        if tick_data.random_ticks.len() > RANDOM_TICK_PAR_THRESHOLD {
+            tick_data
+                .random_ticks
+                .par_chunks(RANDOM_TICK_PAR_CHUNK)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_random_batch(batch),
+                );
         } else if !tick_data.random_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
