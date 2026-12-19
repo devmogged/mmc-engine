@@ -98,6 +98,12 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
             })
     }
 
+    fn prepared_structure_floor(
+        &self,
+        _id: super::structure::native::prepared::PieceId,
+    ) -> Option<&super::structure::native::prepared::PreparedInput> {
+        None
+    }
     fn native_feature_ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
         let chunk = self.get_chunk(x >> 4, z >> 4)?;
         (chunk.stage >= StagedChunkEnum::Carvers)
@@ -868,6 +874,8 @@ pub struct ProtoChunk {
 
     pub(crate) structure_starts: FxHashMap<StructureKeys, StructureInstance>,
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
+    pub(crate) prepared_terrain: Option<Box<super::structure::native::prepared::PreparedChunk>>,
+    pub(crate) prepared_decisions: Vec<super::structure::native::prepared::Decision>,
     // Set only while the named structure writes into this fresh center chunk.
     structure_replacements: Option<&'static super::structure::replacement::StateReplacements>,
     // Native storage entities created by a replacement, reconciled after decoration.
@@ -992,6 +1000,8 @@ impl ProtoChunk {
             heightmaps: None,
             structure_starts: FxHashMap::default(),
             structure_references: Vec::new(),
+            prepared_terrain: None,
+            prepared_decisions: Vec::new(),
             structure_replacements: None,
             structure_entities: FxHashMap::default(),
             height,
@@ -1057,6 +1067,12 @@ impl ProtoChunk {
         generator: &super::generator::WorldGenerator,
     ) -> Self {
         let mut proto_chunk = Self::new(chunk_data.x, chunk_data.z, generator);
+        proto_chunk.prepared_decisions = super::structure::native::prepared::read_decisions(
+            &chunk_data
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         proto_chunk.light = chunk_data
             .light_engine
@@ -1975,6 +1991,7 @@ impl ProtoChunk {
         self.prime_heightmaps();
         self.snapshot_wg_heightmaps();
         self.stage = StagedChunkEnum::Carvers;
+        super::structure::native::capture_floor_inputs(self);
     }
 
     pub fn populate_biomes(

@@ -354,6 +354,10 @@ impl Chunk {
             Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
         let mut preserved_tags = NbtCompound::new();
+        crate::generation::structure::native::prepared::write_decisions(
+            &mut preserved_tags,
+            &proto_chunk.prepared_decisions,
+        );
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
             let collectors = || {
                 proto_chunk

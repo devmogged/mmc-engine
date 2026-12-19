@@ -1,4 +1,7 @@
 //! Bounded native structure starts and chunk-local generation pieces.
+#[doc(hidden)]
+pub mod prepared;
+
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
@@ -13,14 +16,15 @@ use pumpkin_util::{
 
 use crate::{
     ProtoChunk,
+    chunk_system::ChunkPos,
     generation::{
         native_features::{initialize_native_entity, replace_native_state},
         proto_chunk::GenerationCache,
         structure::{
             piece::StructurePieceType,
             structures::{
-                StructureGeneratorContext, StructurePiece, StructurePieceBase,
-                StructurePiecesCollector, StructurePosition,
+                StructureGeneratorContext, StructureInstance, StructurePiece, StructurePieceBase,
+                StructurePiecesCollector, StructurePosition, create_chunk_random,
             },
         },
     },
@@ -33,18 +37,61 @@ const MAX_PAYLOAD_BYTES: usize = 256 * 1024;
 // The structure reference scheduler visits eight chunks in each direction.
 const REFERENCE_RADIUS: u32 = 8;
 
+/// Read-only inputs for floor preparation, seeded at the structure's start.
+pub struct FloorPlan<'a> {
+    terrain: prepared::Terrain<'a>,
+    random: RandomGenerator,
+    /// Original, unaligned piece bounds.
+    pub bounds: BlockBox,
+    /// The dimension's seed.
+    pub seed: i64,
+}
+
+impl FloorPlan<'_> {
+    /// Reads a state from the piece's declared pre-Features sample bounds.
+    #[must_use]
+    pub fn terrain(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
+        self.terrain.state(pos)
+    }
+
+    /// The exclusive ocean floor height at this footprint column after Carvers.
+    #[must_use]
+    pub fn ocean_floor(&self, x: i32, z: i32) -> Option<i32> {
+        self.terrain.ocean_floor(x, z)
+    }
+
+    /// Draws from the deterministic stream for this start and piece.
+    pub fn next_int(&mut self, bound: i32) -> Option<i32> {
+        (bound > 0).then(|| self.random.next_bounded_i32(bound))
+    }
+}
+
 pub trait Handler: Send + Sync {
+    /// Opt in to immutable, whole-footprint pre-Features inputs.
+    fn prepares_floors(&self) -> bool {
+        false
+    }
+
+    /// Returns the aligned floor, or skips the entire piece. Does not have write access.
+    fn prepare_floor(&self, _plan: &mut FloorPlan<'_>, _payload: &[u8]) -> Option<i32> {
+        None
+    }
+
     fn start(&self, context: &mut Context<'_, '_>, pieces: &mut Pieces) -> Option<BlockPos>;
     fn place(&self, region: &mut Region<'_>, payload: &[u8]);
 }
 
 pub type Registry = BTreeMap<String, Box<dyn Handler>>;
 static STRUCTURES: OnceLock<Registry> = OnceLock::new();
+static PREPARED_FLOORS_ENABLED: OnceLock<bool> = OnceLock::new();
 
 pub fn install(structures: Registry) -> Result<(), &'static str> {
+    let prepared = structures.values().any(|handler| handler.prepares_floors());
     STRUCTURES
         .set(structures)
-        .map_err(|_| "native structure handlers already installed")
+        .map_err(|_| "native structure handlers already installed")?;
+    PREPARED_FLOORS_ENABLED.get_or_init(|| prepared);
+    Ok(())
 }
 
 pub(super) fn get(key: StructureKeys) -> Option<&'static dyn Handler> {
@@ -76,10 +123,32 @@ pub struct Pieces {
     bottom_y: i32,
     top_y: i32,
     payload_bytes: usize,
+    key: Option<StructureKeys>,
+    prepared_samples: u32,
 }
 
 impl Pieces {
     pub fn add(&mut self, bounds: BlockBox, payload: &[u8]) -> bool {
+        self.add_inner(bounds, payload, None)
+    }
+
+    /// Register a piece with an explicit inclusive read band for its immutable floor plan.
+    pub fn add_prepared(
+        &mut self,
+        bounds: BlockBox,
+        sample_y: [i32; 2],
+        revision: u16,
+        payload: &[u8],
+    ) -> bool {
+        self.add_inner(bounds, payload, Some((sample_y, revision)))
+    }
+
+    fn add_inner(
+        &mut self,
+        bounds: BlockBox,
+        payload: &[u8],
+        preparation: Option<([i32; 2], u16)>,
+    ) -> bool {
         if self.collector.pieces.len() >= MAX_PIECES
             || payload.len() > MAX_PIECE_BYTES
             || self.payload_bytes.saturating_add(payload.len()) > MAX_PAYLOAD_BYTES
@@ -97,13 +166,49 @@ impl Pieces {
         {
             return false;
         }
+        let prepared = if let Some(([bottom, top], revision)) = preparation {
+            let Some(key) = self.key.filter(|_| self.handler.prepares_floors()) else {
+                return false;
+            };
+            if !(self.bottom_y..self.top_y).contains(&bottom)
+                || !(self.bottom_y..self.top_y).contains(&top)
+            {
+                return false;
+            }
+            let footprint = prepared::Footprint {
+                id: prepared::PieceId {
+                    key,
+                    start: ChunkPos::new(self.chunk_x, self.chunk_z),
+                    ordinal: self.collector.pieces.len() as u16,
+                },
+                bounds,
+                bottom,
+                top,
+                revision,
+                payload: Arc::from(payload),
+            };
+            let Some(total) = footprint
+                .sample_count()
+                .and_then(|count| self.prepared_samples.checked_add(count))
+            else {
+                return false;
+            };
+            if total > prepared::MAX_TOTAL_SAMPLES {
+                return false;
+            }
+            self.prepared_samples = total;
+            Some(Arc::new(footprint))
+        } else {
+            None
+        };
+        self.payload_bytes += payload.len();
         self.collector.add_piece(Box::new(Piece {
             metadata: StructurePiece::new(StructurePieceType::Native, bounds, 0),
             floor: None,
             payload: payload.to_vec(),
+            prepared,
             handler: self.handler,
         }));
-        self.payload_bytes += payload.len();
         true
     }
 }
@@ -121,6 +226,8 @@ pub(super) fn find_start(
         bottom_y: generation.min_y,
         top_y: generation.min_y + i32::from(generation.height),
         payload_bytes: 0,
+        key: generation.structure_key,
+        prepared_samples: 0,
     };
     let start_pos = handler.start(
         &mut Context {
@@ -144,7 +251,94 @@ struct Piece {
     metadata: StructurePiece,
     floor: Option<i32>,
     payload: Vec<u8>,
+    prepared: Option<Arc<prepared::Footprint>>,
     handler: &'static dyn Handler,
+}
+
+pub(crate) fn prepared_floors_enabled() -> bool {
+    PREPARED_FLOORS_ENABLED.get().copied().unwrap_or(false)
+}
+
+pub(crate) fn capture_floor_inputs(chunk: &mut ProtoChunk) {
+    if !prepared_floors_enabled() {
+        return;
+    }
+    let starts = chunk.structure_starts.iter().map(|(key, instance)| {
+        let collector = match instance {
+            StructureInstance::Start(start) => &start.collector,
+            StructureInstance::Reference(collector) => collector,
+        };
+        (*key, collector)
+    });
+    let references = chunk
+        .structure_references
+        .iter()
+        .map(|(key, collector)| (*key, collector));
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut footprints = Vec::new();
+    for (key, collector) in starts.chain(references) {
+        if !get(key).is_some_and(Handler::prepares_floors) || !seen.insert(Arc::as_ptr(collector)) {
+            continue;
+        }
+        let collector = collector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        footprints.extend(collector.pieces.iter().filter_map(|p| {
+            let piece = p.as_any().downcast_ref::<Piece>()?;
+            let footprint = piece.prepared.as_ref()?;
+            footprint
+                .includes_chunk(ChunkPos::new(chunk.x, chunk.z))
+                .then(|| Arc::clone(footprint))
+        }));
+    }
+    if !footprints.is_empty() {
+        chunk.prepared_terrain = Some(Box::new(prepared::PreparedChunk::capture(
+            chunk, footprints,
+        )));
+    }
+}
+
+impl Piece {
+    fn prepared_floor(
+        &self,
+        cache: &mut dyn GenerationCache,
+        footprint: &Arc<prepared::Footprint>,
+        seed: i64,
+    ) -> Option<i32> {
+        use prepared::PreparedInput;
+        let floor = match cache.prepared_structure_floor(footprint.id)? {
+            PreparedInput::Resolved(floor) => floor.y(),
+            PreparedInput::Copied(fragments) => {
+                let mut random =
+                    create_chunk_random(seed, footprint.id.start.x, footprint.id.start.y);
+                for _ in 0..footprint.id.ordinal {
+                    random.next_i64();
+                }
+                let mut plan = FloorPlan {
+                    terrain: prepared::Terrain {
+                        footprint,
+                        fragments,
+                    },
+                    random,
+                    bounds: footprint.bounds,
+                    seed,
+                };
+                self.handler.prepare_floor(&mut plan, &self.payload)
+            }
+        };
+        let center = cache.get_center_chunk_mut();
+        let bottom = i32::from(center.bottom_y());
+        let span = footprint.bounds.max.y - footprint.bounds.min.y;
+        let floor = floor.filter(|&y| {
+            y >= bottom
+                && y.checked_add(span)
+                    .is_some_and(|top| top < bottom + i32::from(center.height()))
+        });
+        center
+            .prepared_decisions
+            .push(prepared::Decision::new(Arc::clone(footprint), floor));
+        floor
+    }
 }
 
 impl StructurePieceBase for Piece {
@@ -179,24 +373,36 @@ impl StructurePieceBase for Piece {
         seed: i64,
         chunk_box: &BlockBox,
     ) {
+        let floor = if let Some(footprint) = self.prepared.as_ref() {
+            let Some(y) = self.prepared_floor(cache, footprint, seed) else {
+                return;
+            };
+            Some(y)
+        } else {
+            self.floor
+        };
         let mut region = Region {
             cache,
+            prepared: self.prepared.is_some(),
             bounds: self.metadata.bounding_box,
             floor: None,
             chunk_box: *chunk_box,
             random,
             seed,
         };
-        if let Some(y) = self.floor {
+        if let Some(y) = floor {
             region.align_floor(y);
         }
         self.handler.place(&mut region, &self.payload);
-        self.floor = region.floor;
+        if self.prepared.is_none() {
+            self.floor = region.floor;
+        }
     }
 }
 
 pub struct Region<'a> {
     cache: &'a mut dyn GenerationCache,
+    prepared: bool,
     floor: Option<i32>,
     pub bounds: BlockBox,
     pub chunk_box: BlockBox,
@@ -213,7 +419,7 @@ impl Region<'_> {
     /// Inspect generated terrain under this piece without widening the write bounds.
     #[must_use]
     pub fn terrain(&self, pos: Vector3<i32>) -> Option<BlockStateId> {
-        if !self.in_footprint(pos.x, pos.z) {
+        if self.prepared || !self.in_footprint(pos.x, pos.z) {
             return None;
         }
         self.cache.native_feature_state(&pos)
@@ -221,7 +427,7 @@ impl Region<'_> {
 
     #[must_use]
     pub fn ocean_floor(&self, x: i32, z: i32) -> Option<i32> {
-        if !self.in_footprint(x, z) {
+        if self.prepared || !self.in_footprint(x, z) {
             return None;
         }
         self.cache.native_feature_ocean_floor_height(x, z)
@@ -337,6 +543,7 @@ fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
     let mut region = Region {
         cache: &mut chunk,
+        prepared: false,
         floor: None,
         bounds: BlockBox::new(1, 0, 1, 17, 4, 4),
         chunk_box: BlockBox::new(0, 0, 0, 15, 4, 15),
