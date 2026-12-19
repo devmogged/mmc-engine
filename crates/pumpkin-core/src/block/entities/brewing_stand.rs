@@ -1032,7 +1032,7 @@ mod brewing_resolution_tests {
         assert!(
             resolve_brewing_with(
                 &water,
-                &ItemStack::EMPTY,
+                ItemStack::EMPTY,
                 |_, _| panic!("empty reagent"),
                 || panic!("empty reagent")
             )
