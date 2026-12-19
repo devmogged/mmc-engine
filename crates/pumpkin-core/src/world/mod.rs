@@ -10536,7 +10536,7 @@ impl World {
         self.spawn_entity_when(entity, || true)
     }
 
-    fn spawn_entity_when(
+    pub(crate) fn spawn_entity_when(
         self: &Arc<Self>,
         entity: Arc<dyn EntityBase>,
         commit: impl FnOnce() -> bool,
@@ -11769,33 +11769,6 @@ impl World {
         _tool: &ItemStack,
     ) -> Option<BlockStateId> {
         self.break_block_inner(position, Some(player), flags, None)
-    }
-
-    /// Removes a creaking heart only while `heart` is still the live block entity.
-    pub(crate) fn remove_creaking_heart(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        expected: BlockStateId,
-        flags: BlockFlags,
-        heart: Option<&Arc<dyn BlockEntity>>,
-        on_removed: impl FnOnce(&dyn BlockEntity),
-    ) -> Option<(BlockStateId, BlockStateId)> {
-        let live = self.get_block_entity(position);
-        let same = match (heart, live.as_ref()) {
-            (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            return None;
-        }
-        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let previous =
-            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
-        if let Some(entity) = live.as_deref() {
-            on_removed(entity);
-        }
-        Some((previous, replacement))
     }
 
     pub(crate) fn remove_infested_block(
@@ -13278,6 +13251,7 @@ impl World {
         if has_physics_event {
             let mut event =
                 crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
+                    self.clone(),
                     *position,
                     *source_position,
                 );

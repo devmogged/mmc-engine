@@ -4558,7 +4558,7 @@ impl Player {
                 );
                 if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
                     p.stop_mining();
-                    p.break_block(&pos);
+                    p.break_block(&p.world(), &pos);
                 }
             }
         }
@@ -4710,11 +4710,11 @@ impl Player {
         let speed = block::calc_block_breaking(self, state, Block::from_state_id(state.id));
         if speed <= 0.0 {
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
-            self.refuse_delayed_destroy(&world, position);
+            self.refuse_delayed_destroy(&world, position, state);
         } else if self.continue_mining(position, &world, state, starting_time) {
             self.has_delayed_destroy.store(false, Ordering::Relaxed);
             if !self.break_block(&world, &position) {
-                self.refuse_delayed_destroy(&world, position);
+                self.refuse_delayed_destroy(&world, position, state);
             }
         } else {
             return;
@@ -6642,6 +6642,7 @@ impl Player {
                 Vector3::new(0.0, 0.0, 0.0),
                 yaw,
                 pitch,
+                yaw,
                 entity.on_ground.load(Ordering::SeqCst),
             ),
         );
@@ -9330,7 +9331,10 @@ impl Player {
         {
             let mut event =
                 crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
+                    self.world(),
                     player_arc,
+                    None,
+                    None,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {

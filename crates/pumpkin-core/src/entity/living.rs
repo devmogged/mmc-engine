@@ -3718,7 +3718,12 @@ impl LivingEntity {
                     .get_player()
                     .is_some_and(crate::entity::player::Player::is_connectionless_actor)
             });
-            self.update_death_stats(&*dyn_self, detached_killer.or(kill_credit.as_deref()));
+            self.update_death_stats(
+                &*dyn_self,
+                detached_killer.or(kill_credit.as_deref()),
+                damage_type,
+                source,
+            );
 
             if play_death_sound {
                 if let Some((death, volume)) = self.entity.mob_sounds().and_then(|sounds| {
@@ -4079,7 +4084,13 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(&self, dyn_self: &dyn EntityBase, cause: Option<&dyn EntityBase>) {
+    fn update_death_stats(
+        &self,
+        dyn_self: &dyn EntityBase,
+        cause: Option<&dyn EntityBase>,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+    ) {
         if let Some(victim_player) = dyn_self.get_player() {
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
@@ -4120,35 +4131,21 @@ impl LivingEntity {
                     1,
                 );
 
-                let resource_name = self.entity.entity_type.resource_name;
+                // 26.4 checks sniper_duel, two_birds_one_arrow and arbalistic through the
+                // data-driven entity_killed_player predicates on these fields.
                 let criterion_key =
                     crate::entity::player::advancement::trigger::criterion_entity_type(dyn_self);
+                let distance = killer_player.position() - self.entity.pos.load();
                 killer_player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
                         entity_type_resource: criterion_key,
+                        horizontal_distance: distance.horizontal_length(),
+                        absolute_distance: distance.length(),
+                        damage_type,
+                        direct_entity_type: source
+                            .map(|entity| entity.get_entity().entity_type.resource_name),
                     },
                 );
-
-                if resource_name == "skeleton" {
-                    let distance_sq = killer_player
-                        .position()
-                        .squared_distance_to_vec(&self.entity.pos.load());
-                    if distance_sq >= 2500.0 {
-                        killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::SniperDuel);
-                    }
-                }
-
-                if resource_name == "phantom" {
-                    killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::TwoBirdsOneArrow);
-                }
-
-                let held_item = killer_player.inventory().held_item();
-                let is_crossbow = held_item.item.registry_key == "crossbow";
-                if is_crossbow {
-                    killer_player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::Arbalistic,
-                    );
-                }
 
                 killer_player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::KillMobNearSculkCatalyst,
@@ -5769,7 +5766,7 @@ impl LivingEntity {
                     self.get_pitch(),
                 );
             } else {
-                self.make_voice_sound(caller, self.hurt_sound(caller));
+                self.make_voice_sound(caller, self.hurt_sound(caller, damage_type));
             }
         }
 
@@ -5871,6 +5868,7 @@ impl LivingEntity {
             let absorption = self.absorption.load();
             let event = crate::plugin::api::events::entity::EntityDamageFinalEvent {
                 hit: crate::plugin::api::events::entity::EntityDamageEvent::new(
+                    self.entity.world.load_full(),
                     self.entity.entity_id,
                     damage_type,
                     effective_amount,

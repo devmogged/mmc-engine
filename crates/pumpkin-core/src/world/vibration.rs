@@ -115,6 +115,10 @@ pub struct VibrationData {
 }
 
 impl VibrationData {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.current.is_none() && self.candidate.is_none() && self.delay == 0 && !self.reload_particle
+    }
+
     // Forced steps can enter the selector while another vibration is travelling.
     pub(crate) fn offer(&mut self, info: VibrationInfo, time: i64) {
         if self.candidate.as_ref().is_none_or(|(previous, tick)| {

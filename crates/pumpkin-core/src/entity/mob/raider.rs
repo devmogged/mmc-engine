@@ -685,11 +685,7 @@ impl Goal for RaiderCelebrationGoal {
         };
         let entity = mob.get_entity();
         if !entity.has_vehicle() && mob.get_random().random_range(0..to_goal_ticks(50)) == 0 {
-            mob.get_mob_entity()
-                .jump_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .jump();
+            mob.get_mob_entity().jump_control.jump();
         }
         if mob.get_random().random_range(0..to_goal_ticks(100)) == 0
             && !entity.silent.load(Ordering::Relaxed)

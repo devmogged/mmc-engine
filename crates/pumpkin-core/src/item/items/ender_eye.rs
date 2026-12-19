@@ -140,6 +140,9 @@ impl ItemBehaviour for EnderEyeItem {
 fn find_stronghold(world: &Arc<World>, origin: BlockPos) -> Option<BlockPos> {
     let level = &world.level;
     let generator = level.world_gen();
+    let seed = level.seed.0;
+
+    let global_cache = generator.global_structure_cache()?;
 
     let strongholds = StructureSet::get("strongholds")?;
 
@@ -148,7 +151,8 @@ fn find_stronghold(world: &Arc<World>, origin: BlockPos) -> Option<BlockPos> {
         origin,
         &[&strongholds.placement],
         100, // max search radius in chunks, matches vanilla default
-        &generator,
+        seed as i64,
+        global_cache,
     ) {
         StructureSearch::Found(pos) => Some(pos),
         StructureSearch::NotFound | StructureSearch::Pending => None,

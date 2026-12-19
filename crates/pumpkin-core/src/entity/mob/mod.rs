@@ -1242,7 +1242,7 @@ impl MobEntity {
     }
 
     pub fn brain_memory<T: MemoryValue + Clone>(&self, key: MemoryModuleType<T>) -> Option<T> {
-        let slot = match self.brain.try_lock() {
+        let slot = match self.brain.get()?.try_lock() {
             Ok(slot) => slot,
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -1657,8 +1657,10 @@ impl MobEntity {
         apply: impl FnOnce(&mut Brain, Option<Arc<dyn EntityBase>>),
     ) -> BrainCallbackResult {
         let (previous, owner, revision) = {
-            let mut slot = self
-                .brain
+            let Some(brain_lock) = self.brain.get() else {
+                return BrainCallbackResult::Interrupted;
+            };
+            let mut slot = brain_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(brain) = slot.as_mut() else {

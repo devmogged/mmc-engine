@@ -979,7 +979,7 @@ impl DragonFight {
                 && fight.respawn_crystals == crystals
         };
         // A spawn handler can destroy a crystal before the dragon is registered.
-        if !world.spawn_entity_with(dragon, || {
+        if !world.spawn_entity_when(dragon, || {
             let mut fight = lock();
             if !current(&fight) {
                 return false;
@@ -1370,7 +1370,7 @@ impl DragonFight {
         crystal.summoning_crystal.store(crystals.first().copied());
         crystal.get_entity().set_invulnerable(true);
         crystal.set_beam_target(Some(origin_target));
-        if world.spawn_entity_with(crystal, || {
+        if world.spawn_entity_when(crystal, || {
             if !current(&lock()) {
                 return false;
             }

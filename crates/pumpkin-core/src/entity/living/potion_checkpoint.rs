@@ -579,7 +579,7 @@ impl LivingEntity {
                 None,
                 None,
             );
-            self.make_voice_sound(player, self.hurt_sound(player));
+            self.make_voice_sound(player, self.hurt_sound(player, DamageType::MAGIC));
             if !DamageType::MAGIC.has_tag(&tag::DamageType::MINECRAFT_NO_IMPACT) {
                 self.entity.mark_hurt();
             }

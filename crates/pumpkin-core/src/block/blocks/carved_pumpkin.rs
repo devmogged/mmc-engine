@@ -129,7 +129,7 @@ impl SummonPattern {
         let kind = entity.get_entity().entity_type;
         let mut cleared = None;
         // Consuming after the spawn event also catches listeners that changed the structure.
-        if !world.spawn_entity_with(entity, || {
+        if !world.spawn_entity_when(entity, || {
             cleared = self.consume(world, &cell_matches);
             cleared.is_some()
         }) {

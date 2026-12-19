@@ -240,8 +240,6 @@ impl Mob for RavagerEntity {
         }
         self.mob_entity
             .sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .has_line_of_sight(self.get_entity(), target)
     }
 

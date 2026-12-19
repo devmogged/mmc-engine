@@ -4464,6 +4464,100 @@ impl Entity {
         suffocating
     }
 
+    // TODO: vanilla `applyEffectsFromBlocks` checks the blocks along every move of the tick,
+    // not only the final box.
+    pub fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
+        if !self.is_affected_by_blocks() {
+            return false;
+        }
+
+        let bounding_box = self.bounding_box.load();
+        let aabb = bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7);
+
+        let min = aabb.min_block_pos();
+        let max = aabb.max_block_pos();
+
+        let eye_height = self.get_eye_height();
+        let eye_width = f64::from(self.width()) * 0.8;
+        let mut eye_level_box = aabb;
+        let shrink_x = (aabb.max.x - aabb.min.x - eye_width) / 2.0;
+        let shrink_z = (aabb.max.z - aabb.min.z - eye_width) / 2.0;
+        eye_level_box.min.x += shrink_x;
+        eye_level_box.max.x -= shrink_x;
+        eye_level_box.min.z += shrink_z;
+        eye_level_box.max.z -= shrink_z;
+        eye_level_box.min.y += eye_height;
+        eye_level_box.max.y = eye_level_box.min.y;
+
+        let mut suffocating = false;
+        let world = self.world.load();
+        let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
+            let block = Block::from_state_id(state_id);
+            let state = BlockState::from_id(state_id);
+
+            let check_suffocation = !suffocating
+                && state.is_suffocating()
+                && self.pass_through_block.load() != Some(block.id.as_u16());
+
+            World::check_collision(
+                &bounding_box,
+                pos,
+                state,
+                check_suffocation,
+                |collision_shape: &BoundingBox| {
+                    if collision_shape.intersects(&eye_level_box) {
+                        suffocating = true;
+                    }
+                },
+            );
+
+            let collision_shape = if block == &Block::POWDER_SNOW {
+                crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
+            } else {
+                world
+                    .block_registry
+                    .get_inside_collision_shape(block, &world, state, &pos)
+            };
+
+            if bounding_box.intersects(&collision_shape.at_pos(pos)) {
+                if block == &Block::POWDER_SNOW {
+                    self.is_in_powder_snow.store(true, Relaxed);
+                }
+                if let Some(server_arc) = world.server.upgrade() {
+                    world.block_registry.on_entity_collision(
+                        block,
+                        &world,
+                        caller,
+                        &pos,
+                        state,
+                        &server_arc,
+                    );
+                }
+            }
+        };
+
+        if let Some(Some((blocks, count))) =
+            world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
+                state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
+            })
+        {
+            for &(pos, state_id) in &blocks[..count] {
+                handle_block(pos, state_id);
+            }
+        } else {
+            for pos in BlockPos::iterate(min, max) {
+                let state_id = world.get_block_state_id(&pos);
+                if state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
+                {
+                    continue;
+                }
+                handle_block(pos, state_id);
+            }
+        }
+
+        suffocating
+    }
+
     /// Publish relative hitboxes, retaining the prior frame in world coordinates.
     pub fn replace_multipart_regions(&self, regions: Vec<(BoundingBox, f32)>) -> bool {
         let tick = self.tick_count.load(Relaxed);
@@ -4871,21 +4965,6 @@ impl Entity {
         block_pos.0.y = (self.pos.load().y - offset).floor() as i32;
 
         (block_pos, None, None)
-    }
-
-    fn get_block_with_y_offset(
-        &self,
-        offset: f64,
-    ) -> (BlockPos, &'static Block, &'static BlockState) {
-        let (pos, block, state) = self.get_pos_with_y_offset(offset);
-
-        if let (Some(b), Some(s)) = (block, state) {
-            (pos, b, s)
-        } else {
-            let (b, s) = self.world.load().get_block_and_state(&pos);
-
-            (pos, b, s)
-        }
     }
 
     pub fn get_on_pos_legacy(&self) -> BlockPos {

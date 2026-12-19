@@ -659,6 +659,15 @@ impl DispenserBlock {
         );
     }
 
+    fn play_dispense_effects(ctx: &DispenseContext<'_>, sound_event: WorldEvent) {
+        ctx.world.sync_world_event(sound_event, *ctx.position, 0);
+        ctx.world.sync_world_event(
+            WorldEvent::ParticlesShootSmoke,
+            *ctx.position,
+            to_data3d(ctx.facing),
+        );
+    }
+
     fn fire_arrow(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
         let config = Self::shoot_config(item);
         let projectile = item.split(1);
@@ -815,7 +824,7 @@ impl DispenserBlock {
             ctx.world,
             spawn_pos,
         ) else {
-            return;
+            return false;
         };
         let yaw = wrap_degrees(rng().random::<f32>() * 360.0) % 360.0;
         mob.get_entity().set_rotation(yaw, 0.0);

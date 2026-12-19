@@ -6,7 +6,6 @@ use std::sync::{
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
-use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
@@ -21,7 +20,6 @@ use crate::enchantment::EnchantmentHelper;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::crackiness::{Crackiness, CrackinessLevel};
-use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::neutral::apply_targets,
@@ -40,7 +38,9 @@ use crate::entity::{
     player::Player,
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
-use crate::world::natural_spawner::is_valid_empty_spawn_block;
+use crate::world::{World, natural_spawner::is_valid_empty_spawn_block};
+
+use super::water_animal;
 
 const IRON_INGOT_HEAL_AMOUNT: f32 = 25.0;
 const ATTACK_ANIMATION_TICKS: i32 = 10;
@@ -258,8 +258,8 @@ impl Mob for IronGolemEntity {
             damage,
             DamageType::MOB_ATTACK,
             None,
-            Some(self),
-            Some(self),
+            Some(entity),
+            Some(entity),
         );
         if hurt {
             let knockback_resistance = target.get_living_entity().map_or(0.0, |living| {
@@ -305,22 +305,19 @@ impl Mob for IronGolemEntity {
         true
     }
 
-    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
         let pos = self.get_entity().block_pos.load();
-        if !level
+        if !world
             .get_block_state(&pos.down())
             .is_side_solid(BlockDirection::Up)
         {
             return false;
         }
         let entity_type = &EntityType::IRON_GOLEM;
-        [pos.up(), pos.up_height(2)].iter().all(|pos| {
-            let state = level.get_block_state(pos);
-            is_valid_empty_spawn_block(level, state, Fluid::of_block_state(state.id), entity_type)
-        })
-            // Vanilla passes Fluids.EMPTY for the feet block, so golems can spawn standing in water.
-            && is_valid_empty_spawn_block(level, level.get_block_state(&pos), &Fluid::EMPTY, entity_type)
-            && level.world().is_unobstructed(self.get_entity())
+        [pos, pos.up(), pos.up().up()]
+            .iter()
+            .all(|pos| is_valid_empty_spawn_block(world.get_block_state(pos), entity_type))
+            && water_animal::check_spawn_obstruction(self, world)
     }
 
     fn mob_init_data_tracker(&self) {

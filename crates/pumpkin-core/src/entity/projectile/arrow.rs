@@ -957,6 +957,7 @@ impl ArrowEntity {
         let mut pierced = self
             .flight
             .pierced
+            .get_or_init(Box::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pierced.len() > usize::from(pierce) {

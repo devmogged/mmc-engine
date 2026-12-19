@@ -133,6 +133,8 @@ impl BlockBehaviour for ShulkerBoxBlock {
 }
 
 impl ShulkerBoxBlock {
+    pub const OPEN_ANIMATION_EVENT_TYPE: u8 = 1;
+
     const LID_OPEN_PROGRESS: f32 = 0.5;
     const LID_OPEN_INSET: f64 = 1.0E-6;
 

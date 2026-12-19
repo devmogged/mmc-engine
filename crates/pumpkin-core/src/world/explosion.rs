@@ -1376,6 +1376,28 @@ impl<'a> Explosion<'a> {
         Some(count)
     }
 
+    fn allow_block_damage(&self, world: &World) -> bool {
+        if matches!(
+            self.block_interaction,
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
+        ) {
+            let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
+            let yield_rate = if self.power > 0.0 {
+                1.0 / self.power
+            } else {
+                1.0
+            };
+            if world.cancelled_by_plugin(|| {
+                crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
+                    center_pos, yield_rate,
+                )
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn interact_with_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) -> u32 {
         match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
