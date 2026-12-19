@@ -239,6 +239,39 @@ impl PumpFile {
         Ok(res)
     }
 
+    fn visit_decoded_v3(
+        &self,
+        idx: &V3RegionIndex,
+        indices: &[usize],
+        mut read_group: impl FnMut(usize) -> Result<FxHashMap<usize, (u64, Bytes)>, ChunkReadingError>,
+        mut visit: impl FnMut(usize, Option<Bytes>),
+    ) {
+        let mut requested = Vec::new();
+        for &index in indices {
+            if self.staged.contains_key(&index) {
+                self.visit_decoded_chunk_exact(index, &mut visit);
+            } else if self.v2_deleted.contains(&index) || !idx.has_slot(index) {
+                visit(index, None);
+            } else {
+                requested.push((v3_group_id(index, idx.group_shift), index));
+            }
+        }
+        requested.sort_unstable();
+        for group in requested.chunk_by(|a, b| a.0 == b.0) {
+            // Retain one decoded group only for this snapshot. A failed group stays
+            // unknown; it is not retried for each slot. Leave the random-access cache alone.
+            if let Ok(entries) = read_group(group[0].0) {
+                for &(_, index) in group {
+                    // A slot advertised by the index but absent in its decoded group
+                    // is also unknown, not authoritative absence.
+                    if let Some((_, bytes)) = entries.get(&index) {
+                        visit(index, Some(bytes.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     fn flush_v2(
         &mut self,
@@ -923,6 +956,23 @@ impl RegionFile for PumpFile {
         self.read_chunk(index)
     }
 
+    fn visit_decoded_chunks_exact(
+        &self,
+        indices: &[usize],
+        mut visit: impl FnMut(usize, Option<Bytes>),
+    ) {
+        if self.v2_solid
+            && !self.inexact_header
+            && let Some(idx) = &self.v3_index
+        {
+            self.visit_decoded_v3(idx, indices, |group| self.read_v3_group(idx, group), visit);
+        } else {
+            for &index in indices {
+                self.visit_decoded_chunk_exact(index, &mut visit);
+            }
+        }
+    }
+
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
         if raw.starts_with(&V2_PASSTHROUGH_MAGIC) {
             return Ok(raw.slice(V2_PASSTHROUGH_MAGIC.len()..));
@@ -1001,6 +1051,145 @@ impl RegionFile for PumpFile {
 #[cfg(test)]
 mod v3_tests {
     use super::*;
+
+    #[test]
+    fn exact_batch_reads_each_requested_v3_group_once_and_keeps_other_slots_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let region = Vector2::new(0, 0);
+        let payload = Bytes::from_static(b"saved");
+        let staged = Bytes::from_static(b"staged");
+        let mut file = PumpFile::open_v2(&path, region).unwrap();
+        for slot in [0, 1, 2, 8, 9, 16] {
+            file.stage_chunk(slot, PumpFile::encode_chunk(payload.clone(), &()).unwrap());
+        }
+        file.flush(true).unwrap();
+        let idx = file.v3_index.as_ref().unwrap();
+        let group0 = v3_group_id(0, idx.group_shift);
+        let group1 = v3_group_id(8, idx.group_shift);
+        assert_ne!(group0, group1);
+        let group0_offset = idx.groups[group0].offset as usize;
+        drop(file);
+
+        let mut raw = std::fs::read(&path).unwrap();
+        raw[group0_offset] ^= 0xff;
+        std::fs::write(&path, raw).unwrap();
+        let mut file = PumpFile::open(&path, region).unwrap();
+        file.stage_chunk(2, PumpFile::encode_chunk(staged.clone(), &()).unwrap());
+        assert!(file.v2_deleted.insert(16));
+        let requested = [9, 0, 16, 10, 8, 2, 1];
+        let idx = file.v3_index.as_ref().unwrap();
+        let mut groups = Vec::new();
+        let mut results = FxHashMap::default();
+        file.visit_decoded_v3(
+            idx,
+            &requested,
+            |group| {
+                groups.push(group);
+                file.read_v3_group(idx, group)
+            },
+            |slot, bytes| {
+                assert!(results.insert(slot, bytes).is_none());
+            },
+        );
+        assert_eq!(groups, [group0, group1]);
+        assert_eq!(results.get(&0), None); // Group checksum failed.
+        assert_eq!(results.get(&1), None);
+        assert_eq!(results.get(&2), Some(&Some(staged)));
+        assert_eq!(results.get(&8), Some(&Some(payload.clone())));
+        assert_eq!(results.get(&9), Some(&Some(payload)));
+        assert_eq!(results.get(&10), Some(&None)); // Absent.
+        assert_eq!(results.get(&16), Some(&None)); // Staged deletion.
+
+        let mut dispatched = FxHashMap::default();
+        file.visit_decoded_chunks_exact(&requested, |slot, bytes| {
+            dispatched.insert(slot, bytes);
+        });
+        assert_eq!(dispatched, results);
+    }
+
+    #[test]
+    fn exact_batch_preserves_stored_full_partial_and_wrong_position() {
+        use crate::chunk::ChunkData;
+        use pumpkin_data::chunk::ChunkStatus;
+
+        fn status_nbt(x: i32, z: i32, status: &str) -> Bytes {
+            let mut nbt = vec![10, 0, 0]; // Named root compound, empty name.
+            for (name, value) in [(b"xPos", x), (b"zPos", z)] {
+                nbt.extend_from_slice(&[3, 0, 4]);
+                nbt.extend_from_slice(name);
+                nbt.put_i32(value);
+            }
+            nbt.extend_from_slice(&[8, 0, 6]);
+            nbt.extend_from_slice(b"Status");
+            nbt.put_u16(u16::try_from(status.len()).unwrap());
+            nbt.extend_from_slice(status.as_bytes());
+            nbt.put_u8(0);
+            nbt.into()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let region = Vector2::new(0, 0);
+        let mut file = PumpFile::open_v2(&path, region).unwrap();
+        for (slot, x, status) in [(0, 0, "full"), (1, 1, "spawn"), (2, 99, "full")] {
+            file.stage_chunk(
+                slot,
+                PumpFile::encode_chunk(status_nbt(x, 0, status), &()).unwrap(),
+            );
+        }
+        file.flush(true).unwrap();
+        drop(file);
+
+        let file = PumpFile::open(&path, region).unwrap();
+        let mut snapshot = [None; 5];
+        snapshot[4] = Some(Some(ChunkStatus::Full)); // Authoritative pending write.
+        file.visit_decoded_chunks_exact(&[0, 1, 2, 3], |slot, bytes| {
+            snapshot[slot] = match bytes {
+                Some(bytes) => {
+                    ChunkData::stored_status(&bytes, Vector2::new(slot as i32, 0)).map(Some)
+                }
+                None => Some(None),
+            };
+        });
+        assert_eq!(
+            snapshot,
+            [
+                Some(Some(ChunkStatus::Full)),
+                Some(Some(ChunkStatus::Spawn)),
+                None,
+                Some(None),
+                Some(Some(ChunkStatus::Full)),
+            ],
+        );
+    }
+
+    #[test]
+    fn exact_batch_legacy_v1_preserves_staged_saved_and_absent_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let region = Vector2::new(0, 0);
+        let saved = Bytes::from_static(b"legacy");
+        let staged = Bytes::from_static(b"replacement");
+        let mut file = PumpFile::open(&path, region).unwrap();
+        file.set_v2_solid(false);
+        for slot in [0, 1] {
+            file.stage_chunk(slot, PumpFile::encode_chunk(saved.clone(), &()).unwrap());
+        }
+        file.flush(true).unwrap();
+        drop(file);
+
+        let mut file = PumpFile::open(&path, region).unwrap();
+        assert!(file.v3_index.is_none());
+        file.stage_chunk(1, PumpFile::encode_chunk(staged.clone(), &()).unwrap());
+        let mut got = FxHashMap::default();
+        file.visit_decoded_chunks_exact(&[0, 1, 2], |slot, bytes| {
+            got.insert(slot, bytes);
+        });
+        assert_eq!(got.get(&0), Some(&Some(saved)));
+        assert_eq!(got.get(&1), Some(&Some(staged)));
+        assert_eq!(got.get(&2), Some(&None));
+    }
 
     #[test]
     fn v3_indexed_groups_round_trip_incremental_flush_and_corruption_isolation() {

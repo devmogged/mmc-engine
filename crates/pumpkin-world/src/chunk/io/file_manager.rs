@@ -954,23 +954,23 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
             let state = state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (index, status) in statuses.iter_mut().enumerate() {
-                if status.is_some() {
-                    continue;
-                }
-                let pos = Vector2::new(
-                    region.x * 32 + (index % 32) as i32,
-                    region.y * 32 + (index / 32) as i32,
-                );
-                *status = match state.file.read_chunk_exact(index) {
-                    Ok(None) => Some(None),
-                    Ok(Some(raw)) => R::decode_chunk(raw)
-                        .ok()
-                        .and_then(|bytes| ChunkData::stored_status(&bytes, pos))
-                        .map(Some),
-                    Err(_) => None,
-                };
-            }
+            let indices = statuses
+                .iter()
+                .enumerate()
+                .filter_map(|(index, status)| status.is_none().then_some(index))
+                .collect::<Vec<_>>();
+            state
+                .file
+                .visit_decoded_chunks_exact(&indices, |index, payload| {
+                    let pos = Vector2::new(
+                        region.x * 32 + (index % 32) as i32,
+                        region.y * 32 + (index / 32) as i32,
+                    );
+                    statuses[index] = match payload {
+                        None => Some(None),
+                        Some(bytes) => ChunkData::stored_status(&bytes, pos).map(Some),
+                    };
+                });
             statuses
         })
         .await

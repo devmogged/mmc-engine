@@ -152,6 +152,30 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
         self.read_chunk(index)
     }
 
+    /// Visits exact decoded snapshot slots. A missing callback indicates an unreadable slot,
+    /// not an empty one. Order is unspecified; callers supply valid unique indices.
+    fn visit_decoded_chunks_exact(
+        &self,
+        indices: &[usize],
+        mut visit: impl FnMut(usize, Option<Bytes>),
+    ) {
+        for &index in indices {
+            self.visit_decoded_chunk_exact(index, &mut visit);
+        }
+    }
+
+    fn visit_decoded_chunk_exact(&self, index: usize, visit: &mut impl FnMut(usize, Option<Bytes>)) {
+        match self.read_chunk_exact(index) {
+            Ok(None) => visit(index, None),
+            Ok(Some(raw)) => {
+                if let Ok(bytes) = Self::decode_chunk(raw) {
+                    visit(index, Some(bytes));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Returns the uncompressed NBT of a chunk from `read_chunk`.
     fn decode_chunk(raw: Self::Raw) -> Result<Bytes, ChunkReadingError>;
 
