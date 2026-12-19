@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
-use pumpkin_data::Block;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::{Block, BlockState};
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -943,5 +943,5 @@ fn raid_spawn_surface_valid(world: &World, pos: BlockPos) -> bool {
             .is_some_and(|id| Block::from_state_id(id).id == Block::SNOW.id)
             && world
                 .get_block_state_if_loaded(&pos)
-                .is_some_and(|state| state.is_air())))
+                .is_some_and(BlockState::is_air)))
 }
