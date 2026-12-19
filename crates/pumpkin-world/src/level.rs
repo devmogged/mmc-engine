@@ -936,6 +936,44 @@ impl Level {
 
         for i in ticking_sections {
             let y_base = min_y + (i as i32 * 16);
+            if let crate::chunk::palette::PalettedContainer::Homogeneous(block_state_id) =
+                sections[i]
+            {
+                let tick_block =
+                    block_state_id != BlockStateId::AIR && has_random_ticks(block_state_id);
+                let tick_fluid =
+                    block_state_id != BlockStateId::AIR && has_random_ticking_fluid(block_state_id);
+                if !(tick_block || tick_fluid) {
+                    for _ in 0..samples_per_section {
+                        *lcg = lcg.wrapping_mul(3).wrapping_add(1_013_904_223);
+                    }
+                    continue;
+                }
+                let custom_block = tick_block && !block_state_id.is_vanilla();
+                let vanilla_tick_block = tick_block && !custom_block;
+                sections[i].sample_random_ticks(
+                    lcg,
+                    samples_per_section,
+                    |x_off, y_in, z_off, _| {
+                        let position = BlockPos::new(
+                            chunk_x_base + x_off as i32,
+                            y_base + y_in as i32,
+                            chunk_z_base + z_off as i32,
+                        );
+                        if custom_block {
+                            ticks.content_random_ticks.push((position, block_state_id));
+                        }
+                        if vanilla_tick_block || tick_fluid {
+                            ticks.random_ticks.push(RandomTickSample {
+                                position,
+                                tick_block: vanilla_tick_block,
+                                tick_fluid,
+                            });
+                        }
+                    },
+                );
+                continue;
+            }
             sections[i].sample_random_ticks(
                 lcg,
                 samples_per_section,
