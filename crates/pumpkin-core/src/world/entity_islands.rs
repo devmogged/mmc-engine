@@ -468,27 +468,38 @@ impl EntityReach {
                 .and_then(AbstractMinecart::explosion_reach)
                 .unwrap_or(0.0),
         );
-        let radius = movement
-            + margin
-            + entity.get_living_entity().map_or(0.0, |living| {
-                living
-                    .get_attribute_value(&Attributes::FOLLOW_RANGE)
-                    .max(0.0)
-            });
+        let body_radius = movement + margin;
+        let follow_range = entity.get_living_entity().map_or(0.0, |living| {
+            living
+                .get_attribute_value(&Attributes::FOLLOW_RANGE)
+                .max(0.0)
+        });
+        let sense_radius = body_radius + follow_range;
         let body = if multipart {
             base.bounding_box.load().expand_all(64.0)
         } else {
             base.bounding_box.load()
         };
-        let mut reach = TickReach::conservative(&body, radius, links_of(entity));
+        // Physical occupancy (`body`) and block mutations (`block_writes`) happen within
+        // `body_radius`, whereas targeting/sensing (`entities`, `players`, `block_reads`)
+        // can inspect out to `sense_radius` (which includes `FOLLOW_RANGE`). Keeping
+        // `body` and `block_writes` tight prevents modded/conservative mobs with large
+        // follow ranges from chaining into a single giant island.
+        let mut reach = TickReach::conservative(&body, body_radius, links_of(entity));
+        if follow_range > 0.0 {
+            reach.entities = body.expand(sense_radius, sense_radius, sense_radius);
+            reach.players = body.expand(sense_radius, sense_radius, sense_radius);
+            let sense_blocks = sense_radius + BLOCK_UPDATE_REACH;
+            reach.block_reads = body.expand(sense_blocks, sense_blocks, sense_blocks);
+        }
         if let Some(mob) = entity.get_mob() {
-            let player_radius = radius.max(mob.player_tick_range() + movement);
+            let player_radius = sense_radius.max(mob.player_tick_range() + movement);
             reach.players =
                 base.bounding_box
                     .load()
                     .expand(player_radius, player_radius, player_radius);
             let block_radius = mob.conservative_block_read_radius() + movement;
-            if block_radius > radius + BLOCK_UPDATE_REACH {
+            if block_radius > sense_radius + BLOCK_UPDATE_REACH {
                 reach.block_reads =
                     base.bounding_box
                         .load()
@@ -849,7 +860,6 @@ pub(crate) fn resolve_with_flags(
                 }
             }
         }
-        let threat_boxes = &threats.boxes;
         let has_writes = std::sync::atomic::AtomicBool::new(false);
         let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
         let reaches: Vec<TickReach> = reports
@@ -864,7 +874,7 @@ pub(crate) fn resolve_with_flags(
                         } else if has_threats {
                             let probe = grown_body(&audited, probe_pad);
                             if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
-                                && threat_boxes.iter().any(|b| overlaps(&probe, b))
+                                && threats.any_overlapping(&probe)
                             {
                                 knockback_reach
                             } else {
@@ -2674,6 +2684,99 @@ impl Grid {
             member_next: Vec::with_capacity(capacity),
             boxes: Vec::with_capacity(capacity),
         }
+    }
+
+    fn any_overlapping(&self, area: &BoundingBox) -> bool {
+        if self.boxes.is_empty() {
+            return false;
+        }
+        let check_cell = |cell: &Cell| -> bool {
+            if area.min.x > cell.outer_max.x
+                || area.max.x < cell.outer_min.x
+                || area.min.y > cell.outer_max.y
+                || area.max.y < cell.outer_min.y
+                || area.min.z > cell.outer_max.z
+                || area.max.z < cell.outer_min.z
+            {
+                return false;
+            }
+            if area.min.x <= cell.lowest_max.x
+                && area.max.x >= cell.highest_min.x
+                && area.min.y <= cell.lowest_max.y
+                && area.max.y >= cell.highest_min.y
+                && area.min.z <= cell.lowest_max.z
+                && area.max.z >= cell.highest_min.z
+            {
+                return true;
+            }
+            let mut idx = cell.head;
+            while idx != NO_MEMBER {
+                let slot = self.member_slot[idx as usize] as usize;
+                if overlaps(area, &self.boxes[slot]) {
+                    return true;
+                }
+                idx = self.member_next[idx as usize];
+            }
+            false
+        };
+        if !self.cells.is_empty()
+            && let (Some(xs), Some(zs)) = (
+                cells_of(area.min.x, area.max.x, CELL_SIZE),
+                cells_of(area.min.z, area.max.z, CELL_SIZE),
+            )
+        {
+            for cx in xs {
+                for cz in zs.clone() {
+                    if let Some(cell) = self.cells.get(&(cx, cz))
+                        && check_cell(cell)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        if !self.small_cells.is_empty() {
+            let small_size = self.small_cell_size();
+            if let (Some(xs), Some(zs)) = (
+                cells_of(area.min.x, area.max.x, small_size),
+                cells_of(area.min.z, area.max.z, small_size),
+            ) {
+                let min_sx = *xs.start();
+                let max_sx = *xs.end();
+                let min_sz = *zs.start();
+                let max_sz = *zs.end();
+                let per = self.small_per_coarse();
+                let shift = self.small_shift();
+                let min_cx = min_sx.div_euclid(per);
+                let max_cx = max_sx.div_euclid(per);
+                let min_cz = min_sz.div_euclid(per);
+                let max_cz = max_sz.div_euclid(per);
+                for cx in min_cx..=max_cx {
+                    for cz in min_cz..=max_cz {
+                        let Some(&mask) = self.small_coarse.get(&(cx, cz)) else {
+                            continue;
+                        };
+                        let sx_lo = min_sx.max(cx * per) - cx * per;
+                        let sx_hi = max_sx.min(cx * per + per - 1) - cx * per;
+                        let sz_lo = min_sz.max(cz * per) - cz * per;
+                        let sz_hi = max_sz.min(cz * per + per - 1) - cz * per;
+                        for lx in sx_lo..=sx_hi {
+                            for lz in sz_lo..=sz_hi {
+                                let bit = 1u64 << ((lx << shift) | lz);
+                                if (mask & bit) != 0
+                                    && let Some(cell) =
+                                        self.small_cells.get(&(cx * per + lx, cz * per + lz))
+                                    && check_cell(cell)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn insert(
