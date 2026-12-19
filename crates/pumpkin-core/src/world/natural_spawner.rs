@@ -2389,16 +2389,29 @@ fn is_spawn_position_ok_at_fast(
             if !border.contains_block(block_pos.0.x, block_pos.0.z) {
                 return false;
             }
-            if !pumpkin_data::fluid::Fluid::of_block_state(block_state_id_fast(
-                world, block_pos, same_chunk,
-            ))
-            .has_tag(&MINECRAFT_WATER)
-            {
+            let (cur_id, above_id) = same_chunk.map_or_else(
+                || {
+                    (
+                        block_state_id_fast(world, block_pos, None),
+                        block_state_id_fast(world, &block_pos.up(), None),
+                    )
+                },
+                |chunk| {
+                    let (c, a) = chunk.section.get_block_pair_up_absolute_y(
+                        (block_pos.0.x & 15) as usize,
+                        block_pos.0.y,
+                        (block_pos.0.z & 15) as usize,
+                    );
+                    (
+                        c.unwrap_or(Block::AIR.default_state.id),
+                        a.unwrap_or(Block::AIR.default_state.id),
+                    )
+                },
+            );
+            if !pumpkin_data::fluid::Fluid::of_block_state(cur_id).has_tag(&MINECRAFT_WATER) {
                 return false;
             }
-            let above_state =
-                BlockState::from_id(block_state_id_fast(world, &block_pos.up(), same_chunk));
-            !above_state.is_solid_block()
+            !BlockState::from_id(above_id).is_solid_block()
         }
         SpawnLocation::OnGround => {
             on_ground_placement_fast(world, block_pos, Some(entity_type), border, same_chunk)
@@ -2417,13 +2430,33 @@ fn on_ground_placement_fast(
     if !world.is_in_build_limit(*pos) || !border.contains(f64::from(pos.0.x), f64::from(pos.0.z)) {
         return false;
     }
-    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), same_chunk) else {
+    if let Some(chunk) = same_chunk {
+        let (floor_id, current_id, above_id) = chunk.section.get_block_column_3_absolute_y(
+            (pos.0.x & 15) as usize,
+            pos.0.y,
+            (pos.0.z & 15) as usize,
+        );
+        let floor = BlockState::from_id(floor_id.unwrap_or(Block::AIR.default_state.id));
+        if !valid_spawn_floor(floor, placement_type) {
+            return false;
+        }
+        let current = BlockState::from_id(current_id.unwrap_or(Block::AIR.default_state.id));
+        if !valid_spawn_cell(current, placement_type) {
+            return false;
+        }
+        if pos.0.y == world.get_top_y() {
+            return true;
+        }
+        let above = BlockState::from_id(above_id.unwrap_or(Block::AIR.default_state.id));
+        return valid_spawn_cell(above, placement_type);
+    }
+    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), None) else {
         return false;
     };
     if !valid_spawn_floor(floor, placement_type) {
         return false;
     }
-    let Some(current) = block_state_if_loaded_fast(world, pos, same_chunk) else {
+    let Some(current) = block_state_if_loaded_fast(world, pos, None) else {
         return false;
     };
     if !valid_spawn_cell(current, placement_type) {
@@ -2432,7 +2465,7 @@ fn on_ground_placement_fast(
     if pos.0.y == world.get_top_y() {
         return true;
     }
-    block_state_if_loaded_fast(world, &pos.up(), same_chunk)
+    block_state_if_loaded_fast(world, &pos.up(), None)
         .is_some_and(|above| valid_spawn_cell(above, placement_type))
 }
 

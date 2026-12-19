@@ -399,6 +399,32 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
+    /// Visits every player currently tracking this entity under a single read lock,
+    /// returning immediately via a relaxed atomic load when there are no viewers.
+    pub fn for_each_viewer(&self, mut f: impl FnMut(Uuid, &Arc<Player>)) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*seen_by {
+            SeenBy::Empty => {}
+            SeenBy::One(id, player) => f(*id, player),
+            SeenBy::Small(entries) => {
+                for (id, player) in entries {
+                    f(*id, player);
+                }
+            }
+            SeenBy::Large(map) => {
+                for (id, player) in map.iter() {
+                    f(*id, player);
+                }
+            }
+        }
+    }
+
     /// Send an immediate absolute position and rebase subsequent movement deltas.
     pub(crate) fn sync_teleport_position(&self, world: &World) {
         let entity = self.entity.get_entity();

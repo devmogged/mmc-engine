@@ -758,6 +758,85 @@ impl ChunkSections {
         }
     }
 
+    /// Reads `(y - 1, y, y + 1)` under a single `block_sections` read lock.
+    #[must_use]
+    pub fn get_block_column_3_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> (
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+    ) {
+        let rel = y - self.min_y;
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rel > 0 {
+            let u = rel as usize;
+            let sec = u >> 4;
+            let in_sec = u & 15;
+            if in_sec > 0 && in_sec < 15 && sec < sections.len() {
+                let palette = &sections[sec];
+                return (
+                    Some(palette.get(relative_x, in_sec - 1, relative_z)),
+                    Some(palette.get(relative_x, in_sec, relative_z)),
+                    Some(palette.get(relative_x, in_sec + 1, relative_z)),
+                );
+            }
+        }
+        let read_at = |ry: i32| -> Option<BlockStateId> {
+            if ry < 0 {
+                return None;
+            }
+            let u = ry as usize;
+            sections
+                .get(u >> 4)
+                .map(|palette| palette.get(relative_x, u & 15, relative_z))
+        };
+        (read_at(rel - 1), read_at(rel), read_at(rel + 1))
+    }
+
+    /// Reads `(y, y + 1)` under a single `block_sections` read lock.
+    #[must_use]
+    pub fn get_block_pair_up_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> (Option<BlockStateId>, Option<BlockStateId>) {
+        let rel = y - self.min_y;
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rel >= 0 {
+            let u = rel as usize;
+            let sec = u >> 4;
+            let in_sec = u & 15;
+            if in_sec < 15 && sec < sections.len() {
+                let palette = &sections[sec];
+                return (
+                    Some(palette.get(relative_x, in_sec, relative_z)),
+                    Some(palette.get(relative_x, in_sec + 1, relative_z)),
+                );
+            }
+        }
+        let read_at = |ry: i32| -> Option<BlockStateId> {
+            if ry < 0 {
+                return None;
+            }
+            let u = ry as usize;
+            sections
+                .get(u >> 4)
+                .map(|palette| palette.get(relative_x, u & 15, relative_z))
+        };
+        (read_at(rel), read_at(rel + 1))
+    }
+
     /// Visit every block in a chunk-local `[min_rx..=max_rx, min_y..=max_y, min_rz..=max_rz]`
     /// box while holding `block_sections` read lock once, skipping homogeneous sections
     /// that match `skip_homogeneous`.
