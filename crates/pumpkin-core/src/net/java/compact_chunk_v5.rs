@@ -1176,6 +1176,8 @@ fn section_has_non_uniform_full(sections: &[LightContainer], block_section_count
         .take(block_section_count)
         .any(|section| match section {
             LightContainer::Empty(_) | LightContainer::Uniform(_) => false,
+            // `LightContainer::new` only layers a section that is not uniform.
+            LightContainer::Layered(_) => true,
             LightContainer::Full(data) => {
                 let slice = data.as_slice();
                 let first = slice[0];
@@ -1861,8 +1863,17 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                     s.light_headers.write_u8(1)?;
                     s.light_headers.write_u8((*level << 4) | *level)?;
                 }
-                LightContainer::Full(data) => {
-                    let slice = data.as_slice();
+                LightContainer::Full(_) | LightContainer::Layered(_) => {
+                    // Layered sections are encoded from their decoded nibbles, like full ones.
+                    let decoded;
+                    let slice: &[u8] = if let LightContainer::Full(data) = section {
+                        data.as_slice()
+                    } else {
+                        let mut nibbles = [0u8; LightContainer::ARRAY_SIZE];
+                        section.write_nibble_array(&mut nibbles);
+                        decoded = nibbles;
+                        &decoded
+                    };
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
                         s.light_headers.write_u8(1)?;
@@ -1916,8 +1927,17 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                     s.light_headers.write_u8(1)?;
                     s.light_headers.write_u8((*level << 4) | *level)?;
                 }
-                LightContainer::Full(data) => {
-                    let slice = data.as_slice();
+                LightContainer::Full(_) | LightContainer::Layered(_) => {
+                    // Layered sections are encoded from their decoded nibbles, like full ones.
+                    let decoded;
+                    let slice: &[u8] = if let LightContainer::Full(data) = section {
+                        data.as_slice()
+                    } else {
+                        let mut nibbles = [0u8; LightContainer::ARRAY_SIZE];
+                        section.write_nibble_array(&mut nibbles);
+                        decoded = nibbles;
+                        &decoded
+                    };
                     let first = slice[0];
                     if slice.iter().all(|&b| b == first) {
                         s.light_headers.write_u8(1)?;
