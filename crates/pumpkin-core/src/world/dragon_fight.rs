@@ -666,6 +666,15 @@ impl DragonFight {
         !self.bossbar_players.is_empty()
     }
 
+    /// Center of the arena ticket `tick` holds while players are in the fight.
+    pub(super) fn active_arena_center(&self) -> Option<Vector2<i32>> {
+        self.has_players().then(|| Vector2::new(0, 0))
+    }
+
+    pub(super) fn keeps_chunk_active(&self, pos: Vector2<i32>) -> bool {
+        self.has_players() && self.arena_chunks().any(|chunk| chunk == pos)
+    }
+
     #[must_use]
     pub fn is_arena_loaded(&self, world: &Arc<World>) -> bool {
         // Pumpkin activates saved entities asynchronously. Scanning earlier can duplicate the dragon or abort a ritual.

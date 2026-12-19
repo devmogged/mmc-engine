@@ -2795,7 +2795,7 @@ impl Entity {
         entity_type: &'static EntityType,
     ) -> Self {
         let id_count = if entity_type == &EntityType::ENDER_DRAGON {
-            1 + boss::ender_dragon::PART_COUNT as i32
+            1 + boss::ender_dragon::EnderDragonPart::COUNT
         } else {
             1
         };
@@ -6307,14 +6307,6 @@ impl Entity {
                     ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 });
             if !tracked.has_bedrock_watchers() && self_bedrock.is_none() {
-                return;
-            }
-            if let Some(warden) = tracked
-                .entity
-                .cast_any()
-                .downcast_ref::<mob::warden::WardenEntity>()
-            {
-                warden.pending_metadata.send(&tracked, Some(bedrock_meta));
                 return;
             }
             let packet = CSetActorData {

@@ -861,8 +861,8 @@ fn get_wall_support_direction(block: &Block, state_id: BlockStateId) -> Option<B
 }
 
 fn is_hanging_sign(block: &Block) -> bool {
-    block.default_state.block_entity_type
-        == Block::SPRUCE_HANGING_SIGN.default_state.block_entity_type
+    block.block_entity_type
+        == Block::SPRUCE_HANGING_SIGN.block_entity_type
 }
 
 fn is_wall_sign(block: &Block) -> bool {

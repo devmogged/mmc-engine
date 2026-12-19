@@ -196,8 +196,8 @@ impl DynamicRegistryManager {
                 ]
                 .map(|key| (key, reg_guard.get(key).cloned()))
             });
-        (*reg_guard).clone_from(&self.base_registries);
-        (*order_guard).clone_from(&self.base_synced_order);
+        let mut merged_registries = self.base_registries.clone();
+        let mut order = self.base_synced_order.clone();
 
         for (raw_reg_id, custom_entries) in &custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
@@ -213,7 +213,7 @@ impl DynamicRegistryManager {
             }) {
                 continue;
             }
-            if let Some(existing) = reg_guard.get_mut(&reg_id) {
+            if let Some(existing) = merged_registries.get_mut(&reg_id) {
                 let merged = super::dynamic_registry_loader::merge_dynamic_registry_entries(
                     &existing.entries,
                     custom_entries,
@@ -229,19 +229,132 @@ impl DynamicRegistryManager {
                     .collect();
                 entries.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
                 let dyn_reg = Arc::new(DynamicRegistry::new(reg_id.clone(), entries));
-                reg_guard.insert(reg_id.clone(), dyn_reg);
-                order_guard.push(reg_id);
+                merged_registries.insert(reg_id.clone(), dyn_reg);
+                order.push(reg_id);
             }
-            return Some(existing_id);
         }
         if let Some(registries) = frozen {
             for (key, registry) in registries {
                 if let Some(registry) = registry {
-                    reg_guard.insert(key.to_owned(), registry);
+                    merged_registries.insert(key.to_owned(), registry);
                 }
             }
         }
+        if let Some(biomes) = merged_registries.get("minecraft:worldgen/biome") {
+            if biomes.len() > usize::from(u8::MAX) + 1 {
+                return Err(RegisterEntryError::RawIdLimit);
+            }
+            pumpkin_world::biome::custom::replace(biomes.entries.iter().enumerate().filter_map(
+                |(index, entry)| {
+                    let id = u8::try_from(index).ok()?;
+                    pumpkin_data::biome::Biome::from_id(id)
+                        .is_none()
+                        .then_some((id, entry.entry_id.as_str()))
+                },
+            ));
+        }
+        *reg_guard = merged_registries;
+        *order_guard = order;
         Self::publish_jukebox_songs(&reg_guard);
+        publish(custom_registries);
+        Ok(())
+    }
+
+    /// Registers or updates a single entry in a synced dynamic registry (e.g.
+    /// `"minecraft:worldgen/biome"`) and returns its assigned network raw ID.
+    ///
+    /// Fails without changing the registry once a client received the registries, or if a new
+    /// entry would get a raw ID above `max_raw_id`.
+    pub fn register_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Result<u32, RegisterEntryError> {
+        let reg_id = if registry_id.contains(':') {
+            registry_id.to_string()
+        } else {
+            format!("minecraft:{registry_id}")
+        };
+        let normalized_entry = if entry_id.contains(':') {
+            entry_id
+        } else {
+            format!("minecraft:{entry_id}")
+        };
+
+        let mut reg_guard = self
+            .registries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut order_guard = self
+            .synced_order
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.sent_to_client.load(Ordering::SeqCst) {
+            return Err(RegisterEntryError::SentToClient);
+        }
+
+        let raw_id = Self::insert_entry(
+            &mut reg_guard,
+            &mut order_guard,
+            &reg_id,
+            &normalized_entry,
+            data,
+            max_raw_id,
+        )
+        .ok_or(RegisterEntryError::RawIdLimit)?;
+
+        if reg_id == "minecraft:worldgen/biome"
+            && let Ok(id) = u8::try_from(raw_id)
+        {
+            pumpkin_world::biome::custom::register(id, &normalized_entry);
+        }
+        if reg_id == "minecraft:jukebox_song" {
+            Self::publish_jukebox_songs(&reg_guard);
+        }
+        self.has_runtime_entries.store(true, Ordering::Relaxed);
+        Ok(raw_id)
+    }
+
+    fn insert_entry(
+        reg_guard: &mut HashMap<String, Arc<DynamicRegistry>>,
+        order_guard: &mut Vec<String>,
+        reg_id: &str,
+        normalized_entry: &str,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Option<u32> {
+        let reg = reg_guard.entry(reg_id.to_string()).or_insert_with(|| {
+            order_guard.push(reg_id.to_string());
+            Arc::new(DynamicRegistry::new(reg_id.to_string(), Vec::new()))
+        });
+
+        if let Some(existing_id) = reg.get_raw_id(normalized_entry) {
+            if existing_id > max_raw_id {
+                return None;
+            }
+            if let Some(slot) = Arc::make_mut(reg).entries.get_mut(existing_id as usize) {
+                slot.data = Some(data);
+            }
+            return Some(existing_id);
+        }
+
+        let new_idx = reg.entries.len();
+        if u32::try_from(new_idx).map_or(true, |id| id > max_raw_id) {
+            return None;
+        }
+        let reg = Arc::make_mut(reg);
+        reg.entries.push(RegistryEntryData {
+            entry_id: normalized_entry.to_string(),
+            data: Some(data),
+        });
+        reg.id_to_index
+            .insert(normalized_entry.to_string(), new_idx);
+        if let Some(stripped) = normalized_entry.strip_prefix("minecraft:") {
+            reg.id_to_index.insert(stripped.to_string(), new_idx);
+        }
+        Some(new_idx as u32)
     }
 
     fn publish_jukebox_songs(registries: &HashMap<String, Arc<DynamicRegistry>>) {

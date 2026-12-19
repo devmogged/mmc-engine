@@ -1284,8 +1284,7 @@ impl World {
         // POI regions are loaded from disk when queried.
         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let dragon_fight = (dimension.minecraft_name == Dimension::THE_END.minecraft_name)
-            .then(|| std::sync::Mutex::new(dragon_fight::DragonFight::new()));
+        let dragon_fight = dragon_fight::DragonFight::for_dimension(&level, &dimension);
 
         let custom_data = Self::read_custom_data(&level);
 
@@ -1551,7 +1550,7 @@ impl World {
         // can both consume load notices, so only copy the queue under reservation.
         let data = || {
             chunk
-                .custom_data
+                .custom_data()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
@@ -1902,7 +1901,7 @@ impl World {
                 if let Some(center) = dragon_arena_center {
                     forced_chunks.extend(
                         pumpkin_data::chunk_view_lut::get_chebyshev_square(
-                            dragon_fight::ARENA_TICKET_LEVEL,
+                            dragon_fight::ARENA_TICKET_LEVEL as u8,
                         )
                         .iter()
                         .map(|&(dx, dz)| center.add_raw(i32::from(dx), i32::from(dz))),
@@ -2276,7 +2275,9 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
-            self.save_raids().await;
+            if let Err(error) = self.save_dimension_data(true).await {
+                warn!("{error}");
+            }
         };
         Ok(())
     }
@@ -3832,7 +3833,7 @@ impl World {
 
     pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {
         let sample = self
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_f32();
@@ -3948,10 +3949,6 @@ impl World {
         self.tick_environment();
         self.tick_raids();
 
-        // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
-        // random ticks and precipitation read light from the last tick's changes. One
-        // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
-        self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
         self.handling_tick.store(true, Ordering::Relaxed);
         let content_random_ticks = self.tick_chunks();
@@ -4024,7 +4021,7 @@ impl World {
                 || (info.game_rules.command_blocks_work
                     && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0)
         };
-        let allow_sleeping = !has_minecart && !entity_islands::plugins_observe_entity_ticks(server);
+        let allow_sleeping = !has_minecart && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
         let (tickable, idle_indices): (Vec<&Arc<dyn EntityBase>>, Vec<usize>) = {
             let mut scheduler = self
                 .sleeping_scheduler
@@ -4077,7 +4074,7 @@ impl World {
         let islands_config = &server.advanced_config.world.entity_islands;
         let plan_islands = !tickable.is_empty()
             && !needs_ordered_entity_ticks
-            && !entity_islands::plugins_observe_entity_ticks(server)
+            && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager)
             && self
                 .island_schedule
                 .lock()
@@ -5103,7 +5100,7 @@ impl World {
                         &CBlockUpdate::new(block_pos, (block_state_id.as_u32() as i32).into()),
                         java_recipients.iter().copied(),
                     );
-                    if block_state_id.to_state().block_entity_type != u16::MAX
+                    if block_state_id.to_block().block_entity_type != u16::MAX
                         && let Some(block_entity) = self.get_block_entity(&block_pos)
                         && let Some(nbt) = block_entity.update_packet_nbt()
                     {
@@ -5174,7 +5171,7 @@ impl World {
                     );
 
                     for (block_pos, block_state_id) in &updates {
-                        if block_state_id.to_state().block_entity_type != u16::MAX
+                        if block_state_id.to_block().block_entity_type != u16::MAX
                             && let Some(block_entity) = self.get_block_entity(block_pos)
                             && let Some(nbt) = block_entity.update_packet_nbt()
                         {
@@ -9227,7 +9224,7 @@ impl World {
 
     pub(crate) fn get_entity_or_part(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
         self.get_entity_by_id(id)
-            .or_else(|| self.entity_index.part_by_id(&self.entities.load_full(), id))
+            .or_else(|| self.entity_index.part_by_id(&self.entities, id))
     }
 
     /// Gets an entity by an entity id
@@ -9242,27 +9239,6 @@ impl World {
         {
             entity_islands::check_reached(id);
             return Some(player as Arc<dyn EntityBase>);
-        }
-        None
-    }
-
-    /// The Java client assigns the dragon's parts the IDs immediately after the parent.
-    pub(crate) fn get_dragon_part_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        use crate::entity::boss::ender_dragon::{EnderDragonEntity, PART_COUNT};
-
-        for offset in 1..=PART_COUNT {
-            let Some(parent) = self
-                .entity_index
-                .by_id(&self.entities, id.wrapping_sub(offset as i32))
-            else {
-                continue;
-            };
-            if !parent.get_entity().is_removed()
-                && let Some(dragon) = parent.cast_any().downcast_ref::<EnderDragonEntity>()
-            {
-                entity_islands::check_reached(parent.get_entity().entity_id);
-                return Some(dragon.parts[offset - 1].clone());
-            }
         }
         None
     }
@@ -10165,13 +10141,13 @@ impl World {
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let Some(chunk) = self
+        let chunk = self
             .level
             .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
             .await;
         if chunk.has_pending_post_processing() {
             // The normal batch sends the watched chunk after post-processing.
-            return;
+            return true;
         }
         // A cancelled `ChunkSend` keeps the chunk pending -> the batch path fires it again,
         // and parks it for a later retry if cancelled there too.
@@ -11116,7 +11092,7 @@ impl World {
         entity: &dyn EntityBase,
         condition: impl FnOnce() -> bool,
     ) -> bool {
-        self.discard_entity_when(entity, condition, || {})
+        self.discard_entity_when(entity, RemovalReason::Discarded, condition, || {})
     }
 
     /// Run the pickup notification only for the collector that claimed removal,
@@ -11126,12 +11102,21 @@ impl World {
         entity: &dyn EntityBase,
         on_claim: impl FnOnce(),
     ) -> bool {
-        self.discard_entity_when(entity, || true, on_claim)
+        self.discard_entity_when(entity, RemovalReason::Discarded, || true, on_claim)
+    }
+
+    pub(crate) fn remove_entity_with_reason(
+        &self,
+        entity: &dyn EntityBase,
+        reason: RemovalReason,
+    ) -> bool {
+        self.discard_entity_when(entity, reason, || true, || {})
     }
 
     fn discard_entity_when(
         &self,
         entity: &dyn EntityBase,
+        reason: RemovalReason,
         condition: impl FnOnce() -> bool,
         on_claim: impl FnOnce(),
     ) -> bool {
@@ -11215,7 +11200,7 @@ impl World {
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
-        crate::entity::interaction::finish_removal(entity, RemovalReason::Discarded);
+        crate::entity::interaction::finish_removal(entity, reason);
         true
     }
 
@@ -11251,7 +11236,7 @@ impl World {
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
-            .filter(|pos| !active.contains(pos) && !self.level.is_chunk_retained(pos))
+            .filter(|pos| !self.level.is_chunk_retained(pos))
             .collect();
         if chunks_set.is_empty() {
             return;
@@ -11588,10 +11573,10 @@ impl World {
 
         if !entity_replaced
             && is_new_block
-            && old_block.default_state.block_entity_type != u16::MAX
-            && (old_block.default_state.block_entity_type
-                != new_block.default_state.block_entity_type
-                || old_block.default_state.block_entity_type
+            && old_block.block_entity_type != u16::MAX
+            && (old_block.block_entity_type
+                != new_block.block_entity_type
+                || old_block.block_entity_type
                     == pumpkin_data::content::CUSTOM_ENTITY_TYPE)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK)
@@ -11648,7 +11633,7 @@ impl World {
             }
         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && is_new_block
-            && new_block.default_state.block_entity_type != u16::MAX
+            && new_block.block_entity_type != u16::MAX
             && !pumpkin_data::content::is_lazy_entity(block_state_id)
             && self.get_block_entity(position).is_none()
             && let Some(entity) =
@@ -12117,7 +12102,7 @@ impl World {
         };
         let block_entity = cause
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
-            .filter(|_| broken_block_state.block_entity_type != u16::MAX)
+            .filter(|_| broken_block.block_entity_type != u16::MAX)
             .and_then(|player| {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
@@ -15420,6 +15405,34 @@ impl World {
         }
     }
 
+    /// Saves raids and the dragon fight.
+    // shortcut: the dragon arena's blocks and entities are not snapshotted with the fight
+    // (upstream does); port upstream's arena snapshot if saves race a respawn ritual.
+    async fn save_dimension_data(&self, _save_all_entities: bool) -> Result<(), String> {
+        self.save_raids().await;
+        let Some(mutex) = &self.dragon_fight else {
+            if self.dimension.minecraft_name == Dimension::THE_END.minecraft_name {
+                return Err("Dragon fight disabled because its save could not be loaded".into());
+            }
+            return Ok(());
+        };
+        let data = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save();
+        let folder = self.level.level_folder.dim_folder.clone();
+        tokio::task::spawn_blocking(move || {
+            pumpkin_world::world_info::data_files::write_saved_data(
+                &folder,
+                dragon_fight::SAVE_FILE,
+                data,
+            )
+        })
+        .await
+        .map_err(|err| format!("Dimension save task failed: {err}"))?
+        .map_err(|err| format!("Failed to save dragon fight: {err}"))
+    }
+
     async fn save_raids(&self) {
         let data = {
             let _snapshot = self
@@ -15448,7 +15461,9 @@ impl World {
             let entities = self.entities.load_full();
             self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
                 .await;
-            self.save_raids().await;
+            if let Err(error) = self.save_dimension_data(true).await {
+                warn!("{error}");
+            }
         };
 
         let chunks: Vec<Vector2<i32>> = self

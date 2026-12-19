@@ -47,7 +47,7 @@ use crate::entity::{
     Entity, EntityBase,
     mob::{Mob, MobEntity},
 };
-use crate::world::{World, entity_tracker::PendingActorData};
+use crate::world::World;
 
 const EMERGE_DURATION: i32 = 134;
 const POSE_EXIT_RETRY_TICKS: i32 = 10;
@@ -119,7 +119,6 @@ pub struct WardenEntity {
     eye_offset: f32,
     listener: Mutex<listener::Listener>,
     heartbeat_interval: AtomicI32,
-    pub(in crate::entity) pending_metadata: PendingActorData,
     pub mob_entity: MobEntity,
     anger: Mutex<AngerManagement>,
 }
@@ -158,7 +157,6 @@ impl WardenEntity {
             listener: Mutex::default(),
             anger: Mutex::default(),
             heartbeat_interval: AtomicI32::new(40),
-            pending_metadata: PendingActorData::default(),
         })
     }
 
@@ -740,8 +738,6 @@ impl Mob for WardenEntity {
     fn prepare_mob_tick(&self) -> bool {
         let world = self.get_entity().world.load_full();
         let owner = self.mob_entity.with_brain(self, Brain::identity);
-        self.pending_metadata
-            .retry(&world, self.get_entity().entity_id);
         if !self.still_current(&world, &owner) {
             return false;
         }

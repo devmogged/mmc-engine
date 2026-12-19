@@ -155,6 +155,14 @@ impl Default for RaiderData {
 pub trait Raider: PatrollingMonster {
     fn get_raider_data(&self) -> &RaiderData;
 
+    fn raid_id(&self) -> Option<i32> {
+        self.get_raider_data().raid_id.load()
+    }
+
+    fn is_living_raid_member(&self) -> bool {
+        self.get_mob_entity().living_entity.is_alive() && self.has_active_raid()
+    }
+
     fn can_join_raid(&self) -> bool {
         self.get_raider_data().can_join_raid.load(Ordering::Relaxed)
     }

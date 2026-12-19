@@ -708,11 +708,11 @@ pub(crate) struct BlockLootPreimage {
 impl BlockLootPreimage {
     pub(crate) fn capture(world: &World, pos: &BlockPos, state: BlockStateId) -> Option<Self> {
         if BLOCK_LOOT_TRANSFORM.get().is_none()
-            || (!state.is_vanilla() && state.to_state().block_entity_type == u16::MAX)
+            || (!state.is_vanilla() && state.to_block().block_entity_type == u16::MAX)
         {
             return None;
         }
-        let entity = if state.to_state().block_entity_type == u16::MAX {
+        let entity = if state.to_block().block_entity_type == u16::MAX {
             None
         } else {
             world.get_block_entity_nbt(pos)

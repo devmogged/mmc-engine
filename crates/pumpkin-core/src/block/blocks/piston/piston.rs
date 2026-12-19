@@ -82,7 +82,7 @@ impl PistonBlock {
             pumpkin_data::block_state::PistonBehavior::PushOnly => return dir == piston_dir,
             _ => {}
         }
-        state.block_entity_type == u16::MAX
+        state.id.to_block().block_entity_type == u16::MAX
             || BLOCK_ENTITY_MOVEMENT
                 .get()
                 .is_some_and(|policy| policy(state))
@@ -470,7 +470,7 @@ fn move_piston(
     let mut carried_entities = FxHashMap::default();
     if let Some(policy) = BLOCK_ENTITY_MOVEMENT.get() {
         for (&pos, &state) in moved_blocks.iter().zip(&moved_block_states) {
-            if state.block_entity_type != u16::MAX && policy(state) {
+            if state.id.to_block().block_entity_type != u16::MAX && policy(state) {
                 world.close_container_screens_at(&pos);
                 if let Some(payload) = world.piston_block_entity_image(&pos) {
                     carried_entities.insert(pos, payload);

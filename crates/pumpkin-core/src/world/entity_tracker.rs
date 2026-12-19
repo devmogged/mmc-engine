@@ -316,6 +316,61 @@ const fn unpack_bedrock_rot(packed: u32) -> [u8; 3] {
 }
 
 impl TrackedEntity {
+    fn player_list_entries(
+        mut payload: &[u8],
+    ) -> Option<impl Iterator<Item = (u8, Uuid, &[u8])>> {
+        use pumpkin_protocol::codec::var_uint::VarUInt;
+        use pumpkin_protocol::serial::PacketRead as _;
+        if VarUInt::read(&mut payload).ok()?.0 as i32
+            != pumpkin_protocol::bedrock::client::player_list::CPlayerList::PACKET_ID
+        {
+            return None;
+        }
+        let count = VarUInt::read(&mut payload).ok()?.0;
+        Some((0..count).map_while(move |_| {
+            let start = payload;
+            let (action, uuid) =
+                pumpkin_protocol::bedrock::client::player_list::CPlayerList::read_entry_key(
+                    &mut payload,
+                )?;
+            Some((action, uuid, &start[..start.len() - payload.len()]))
+        }))
+    }
+
+    /// Drops `uuid`'s `action` entry from a queued Bedrock player-list packet.
+    pub(super) fn without_list_entry(
+        data: bytes::Bytes,
+        uuid: Uuid,
+        action: u8,
+    ) -> Option<bytes::Bytes> {
+        use pumpkin_protocol::codec::var_uint::VarUInt;
+        use pumpkin_protocol::serial::PacketWrite as _;
+        let Some(mut entries) = Self::player_list_entries(&data) else {
+            return Some(data);
+        };
+        if !entries.any(|(kind, id, _)| kind == action && id == uuid) {
+            return Some(data);
+        }
+        let mut kept = Vec::new();
+        let mut count = 0;
+        for (kind, id, entry) in Self::player_list_entries(&data)? {
+            if kind != action || id != uuid {
+                kept.extend_from_slice(entry);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut packet = Vec::new();
+        VarUInt(pumpkin_protocol::bedrock::client::player_list::CPlayerList::PACKET_ID as u32)
+            .write(&mut packet)
+            .ok()?;
+        VarUInt(count).write(&mut packet).ok()?;
+        packet.extend(kept);
+        Some(packet.into())
+    }
+
     #[must_use]
     pub fn new(
         entity: Arc<dyn EntityBase>,
