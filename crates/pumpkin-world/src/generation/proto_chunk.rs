@@ -56,10 +56,7 @@ use crate::generation::structure::structures::{
 };
 use crate::generation::structure::{
     lazily_generate_structure,
-    native::{
-        self,
-        raw::{Paint, RawTerrain},
-    },
+    native::{self, raw::RawTerrain},
 };
 use crate::generation::surface::rule::{BelowPrelimYAction, CompiledSurfaceRule};
 use crate::{
@@ -612,7 +609,7 @@ impl GenerationBlockMap {
 
     /// Compacts flat `Compact`/`Wide` sections into 0-byte `Uniform` or 2 KiB `Packed4`
     /// storage in a single run-length-cached pass so idle border `ProtoChunk`s don't hold
-    /// 8–16 KiB per section.
+    /// 8â€“16 KiB per section.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn compact(&mut self) {
         let mut indices = [0u8; BlockPalette::VOLUME];
@@ -1235,7 +1232,7 @@ impl ProtoChunk {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_compound(native::raw::TAG)
-                .and_then(RawTerrain::decode)
+                .and_then(|tag| RawTerrain::decode(tag, bottom_y, proto_chunk.height()))
         {
             // Native saves share one Terrain status for Noise through Carvers.
             // Only our exact completion marker restores a previously applied RAW chunk.
@@ -2025,30 +2022,36 @@ impl ProtoChunk {
             return None;
         }
         let heights = self.heightmaps.as_deref()?;
-        self.early_raw_terrain
-            .as_deref()?
-            .encode(&heights.surface_wg, &heights.ocean_floor_wg)
+        self.early_raw_terrain.as_deref()?.encode(
+            i32::from(self.bottom_y),
+            self.height,
+            &heights.surface_wg,
+            &heights.ocean_floor_wg,
+        )
     }
 
     pub(crate) fn native_biome_paint(&mut self, first: i32, last: i32, biome: &'static Biome) {
-        if let Some(raw) = self.early_raw_terrain.as_deref_mut()
-            && let Some(key) = raw.active
-        {
-            raw.paints.push(Paint {
-                key,
-                first,
-                last,
-                biome,
-            });
-            return;
-        }
         let bottom = i32::from(self.bottom_y);
         let height = i32::from(self.height);
         if first < bottom || last >= bottom + height || first > last {
             return;
         }
-        let first_quart = (first - bottom) / 16 * 4;
-        let last_quart = ((last - bottom) / 16 + 1) * 4;
+        let first_section = (first - bottom) / 16;
+        let last_section = (last - bottom) / 16;
+        if let Some(raw) = self.early_raw_terrain.as_deref_mut()
+            && let Some(key) = raw.active
+        {
+            // Early execution has already admitted this dimension's whole-section count.
+            raw.paint(
+                key,
+                first_section as usize..=last_section as usize,
+                biome,
+                usize::from(self.height) / 16,
+            );
+            return;
+        }
+        let first_quart = first_section * 4;
+        let last_quart = (last_section + 1) * 4;
         // Each X slice stores four contiguous Z cells per quart Y.
         for column in self.ensure_biome_map().chunks_exact_mut(height as usize) {
             column[first_quart as usize * 4..last_quart as usize * 4].fill(biome.id);
@@ -2062,12 +2065,14 @@ impl ProtoChunk {
         if !raw.complete.contains(&key) {
             return false;
         }
-        let paints: Vec<_> = raw
-            .paints
-            .extract_if(.., |paint| paint.key == key)
-            .collect();
-        for paint in paints {
-            self.native_biome_paint(paint.first, paint.last, paint.biome);
+        if let Some(sections) = raw.take_sections(key) {
+            // The ordinary decorator calls this in STRUCTURES_PER_STEP[0] order, never in
+            // footprint discovery order. Keep later producers' paints for their own callback.
+            for (first, biome) in (i32::from(self.bottom_y)..).step_by(16).zip(sections) {
+                if let Some(biome) = biome {
+                    self.native_biome_paint(first, first + 15, biome);
+                }
+            }
         }
         true
     }
@@ -2092,7 +2097,7 @@ impl ProtoChunk {
                     .is_some_and(|raw| raw.complete.contains(key))
             })
             .collect();
-        if !raw.is_empty() {
+        if !raw.is_empty() && RawTerrain::section_count(center.height()).is_some() {
             let seed = generator.random_config.seed;
             let population_seed = WorldgenRandom::get_population_seed(
                 seed,
@@ -2922,7 +2927,13 @@ impl ProtoChunk {
         let structures = &STRUCTURES_PER_STEP[step];
         for (index, &structure_key) in structures.iter().enumerate() {
             if let Some(keys) = early_raw {
-                if !keys.contains(&structure_key) {
+                if !keys.contains(&structure_key)
+                    || cache
+                        .get_center_chunk()
+                        .early_raw_terrain
+                        .as_deref()
+                        .is_some_and(|raw| !raw.can_admit())
+                {
                     continue;
                 }
             } else if step == 0
