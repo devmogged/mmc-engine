@@ -8,10 +8,13 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::{Block, BlockState};
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::chunk::ChunkHeightmapType;
 
 use crate::entity::EntityBase;
 use crate::entity::mob::raider::{Raider, create_ominous_banner};
@@ -497,28 +500,29 @@ impl Raid {
         }
     }
 
-    #[must_use]
-    pub fn find_random_spawn_pos(&self, max_tries: usize) -> Option<BlockPos> {
+    fn find_random_spawn_pos(&self, world: &World, max_tries: usize) -> Option<BlockPos> {
         let seconds_remaining = self.raid_cooldown_ticks / 20;
         let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
-        let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
-
-        for i in 0..max_tries {
+        let start_angle = rand::random::<f32>() * std::f32::consts::TAU;
+        (0..max_tries).find_map(|i| {
             let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
-            let spawn_x = self.center.0.x
-                + ((angle.cos() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_z = self.center.0.z
-                + ((angle.sin() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_y = self.center.0.y;
-
-            if (spawn_y - self.center.0.y).abs() <= 96 {
-                let spawn_pos = BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z));
-                return Some(spawn_pos);
+            let jitter = || rand::random_range(0..3) * how_far.floor() as i32;
+            let x = self.center.0.x + (angle.cos() * 32.0 * how_far).floor() as i32 + jitter();
+            let z = self.center.0.z + (angle.sin() * 32.0 * how_far).floor() as i32 + jitter();
+            if !((x - 10) >> 4..=(x + 10) >> 4).all(|cx| {
+                ((z - 10) >> 4..=(z + 10) >> 4)
+                    .all(|cz| world.level.is_chunk_loaded(&Vector2::new(cx, cz)))
+            }) {
+                return None;
             }
-        }
-        None
+            let y = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
+            let pos = BlockPos::new(x, y, z);
+            if y.abs_diff(self.center.0.y) > 96 || (seconds_remaining > 7 && world.is_village(&pos))
+            {
+                return None;
+            }
+            raid_spawn_surface_valid(world, pos).then_some(pos)
+        })
     }
 
     pub fn play_sound(&self, world: &World, pos: BlockPos) {
@@ -664,7 +668,7 @@ impl Raid {
                     }
                 } else {
                     if self.wave_spawn_pos.is_none() && self.raid_cooldown_ticks % 5 == 0 {
-                        self.wave_spawn_pos = self.find_random_spawn_pos(8);
+                        self.wave_spawn_pos = self.find_random_spawn_pos(world, 8);
                     }
 
                     if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
@@ -692,11 +696,21 @@ impl Raid {
                 self.update_bossbar(world);
             }
 
+            let mut failed_spawn_searches = 0;
             while self.should_spawn_group() {
-                let spawn_pos = self
+                let Some(spawn_pos) = self
                     .wave_spawn_pos
-                    .or_else(|| self.find_random_spawn_pos(20))
-                    .unwrap_or(self.center);
+                    .filter(|pos| raid_spawn_surface_valid(world, *pos))
+                    .or_else(|| self.find_random_spawn_pos(world, 20))
+                else {
+                    // Java stops a raid after six failed searches in this spawn pass.
+                    failed_spawn_searches += 1;
+                    if failed_spawn_searches == 6 {
+                        self.stop(world);
+                        break;
+                    }
+                    continue;
+                };
 
                 self.started = true;
                 self.spawn_group(world, spawn_pos);
@@ -918,4 +932,23 @@ impl Raids {
             }
         }
     }
+}
+
+fn raid_spawn_surface_valid(world: &World, pos: BlockPos) -> bool {
+    world.is_in_build_limit(pos)
+        && world
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&pos.chunk_position())
+        && (crate::world::natural_spawner::is_on_ground_spawn_position_ok_loaded(
+            world,
+            &pos,
+            &EntityType::RAVAGER,
+        ) || (world
+            .get_block_state_id_if_loaded(&pos.down())
+            .is_some_and(|id| Block::from_state_id(id).id == Block::SNOW.id)
+            && world
+                .get_block_state_if_loaded(&pos)
+                .is_some_and(BlockState::is_air)))
 }
