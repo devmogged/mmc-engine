@@ -5434,6 +5434,7 @@ impl LivingEntity {
 
     pub fn damage_with_context(
         &self,
+        caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
         position: Option<Vector3<f64>>,
@@ -5554,7 +5555,6 @@ impl LivingEntity {
 
         let mut damage_event =
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
-                event_world.clone(),
                 self.entity.entity_id,
                 damage_type,
                 amount,
@@ -5568,33 +5568,26 @@ impl LivingEntity {
             damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
-            return None;
+            return false;
         }
         amount = damage_event.damage;
 
         if let Some(damager) = source.or(cause) {
-            let shooter_uuid = cause
-                .filter(|c| {
-                    source.is_some_and(|s| s.get_entity().entity_id != c.get_entity().entity_id)
-                })
-                .map(|c| c.get_entity().entity_uuid);
             let mut by_entity_event =
                 crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
-                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_id: damager.get_entity().entity_id,
-                    shooter_uuid,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = event_world.server.upgrade() {
+            if let Some(server) = self.entity.world.load().server.upgrade() {
                 by_entity_event = server
                     .plugin_manager
                     .fire_blocking(&server, by_entity_event);
             }
             if by_entity_event.cancelled {
-                return None;
+                return false;
             }
             amount = by_entity_event.damage;
         } else if position.is_some()
@@ -5616,48 +5609,19 @@ impl LivingEntity {
             });
             let mut by_block_event =
                 crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
-                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_pos,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = event_world.server.upgrade() {
+            if let Some(server) = self.entity.world.load().server.upgrade() {
                 by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {
-                return None;
+                return false;
             }
             amount = by_block_event.damage;
-        }
-
-        Some(amount)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub fn damage_with_context(
-        &self,
-        caller: &dyn EntityBase,
-        amount: f32,
-        damage_type: DamageType,
-        position: Option<Vector3<f64>>,
-        source: Option<&dyn EntityBase>,
-        cause: Option<&dyn EntityBase>,
-    ) -> bool {
-        if caller.is_invulnerable_to(&damage_type, source, cause)
-            || self.health.load() <= 0.0
-            || self.dead.load(Relaxed)
-        {
-            return false;
-        }
-        let Some(mut amount) =
-            self.fire_damage_events(amount, damage_type, position, source, cause)
-        else {
-            return false;
-        };
-        if let Some(mob) = caller.get_mob() {
-            mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
 
         let world = self.entity.world.load();
@@ -5678,14 +5642,6 @@ impl LivingEntity {
             {
                 return false;
             }
-        }
-
-        // Vanilla `LivingEntity.hurtServer`, through the `Player.stopSleeping` override;
-        // villagers wake in `on_damage_with_context`.
-        if let Some(player) = caller.get_player()
-            && player.is_sleeping()
-        {
-            player.stop_sleep_in_bed(true, true);
         }
 
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
@@ -5893,9 +5849,6 @@ impl LivingEntity {
             death_event.causing_entity_id = cause.map(|entity| entity.get_entity().entity_id);
             if let Some(server) = world.server.upgrade() {
                 server.plugin_manager.fire_blocking(&server, death_event);
-            }
-            if took_full_damage {
-                self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
         }
