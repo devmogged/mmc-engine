@@ -498,6 +498,13 @@ fn play_bucket_evaporation(world: &Arc<World>, position: &Vector3<f64>) {
     );
 }
 
+/// Native bucket's solid/replaceable admission, including the portal exceptions.
+/// Eligibility alone does not authorize breaking a block or bypassing its events.
+#[must_use]
+pub fn bucket_can_replace(state: BlockStateId) -> bool {
+    can_be_replaced_by_fluid(state.to_block(), state.to_state())
+}
+
 fn can_be_replaced_by_fluid(block: &Block, state: &BlockState) -> bool {
     block.id != Block::END_PORTAL.id
         && block.id != Block::END_GATEWAY.id
@@ -1260,6 +1267,16 @@ impl ItemBehaviour for MilkBucketItem {
 mod waterlogging_tests {
     use super::{Block, Property, SlabType, WaterlogExtinguish, bucket_waterlogging};
     use pumpkin_data::block_properties::StairsShape;
+
+    #[test]
+    fn bucket_material_lookup_keeps_native_plant_and_portal_rules() {
+        for block in [&Block::POPPY, &Block::SHORT_GRASS] {
+            assert!(super::bucket_can_replace(block.default_state.id));
+        }
+        for block in [&Block::STONE, &Block::END_PORTAL, &Block::END_GATEWAY] {
+            assert!(!super::bucket_can_replace(block.default_state.id));
+        }
+    }
 
     #[test]
     fn waterlogging_keeps_stair_shape_and_refuses_wet_or_double_cells() {

@@ -11225,6 +11225,29 @@ impl World {
         Some(broken_state_id)
     }
 
+    /// Publish the normal server-side break feedback for an already committed
+    /// machine replacement. Does not mutate a cell or create more loot.
+    pub fn publish_displaced_block(
+        &self,
+        position: &BlockPos,
+        before: BlockStateId,
+        after: BlockStateId,
+    ) {
+        // No player predicts machine destruction. Stock Java needs event 2001
+        // for the baked block sound as well as its particles.
+        self.broadcast_block_break_feedback(
+            position,
+            before,
+            after,
+            None,
+            WorldEvent::ParticlesAndSoundDestroyBlock,
+        );
+        self.emit_game_event(
+            pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+            position.to_centered_f64(),
+        );
+    }
+
     fn broadcast_destroy_block_particles(
         &self,
         position: &BlockPos,
@@ -11232,37 +11255,60 @@ impl World {
         new_state_id: BlockStateId,
         cause: Option<&Arc<Player>>,
     ) {
+        self.broadcast_block_break_feedback(
+            position,
+            broken_state_id,
+            new_state_id,
+            cause,
+            WorldEvent::ParticlesDestroyBlock,
+        );
+    }
+
+    fn broadcast_block_break_feedback(
+        &self,
+        position: &BlockPos,
+        broken_state_id: BlockStateId,
+        new_state_id: BlockStateId,
+        cause: Option<&Arc<Player>>,
+        native_event: WorldEvent,
+    ) {
         let broken_block = Block::from_state_id(broken_state_id);
         if !broken_block.is_air()
             && broken_state_id != new_state_id
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
-                let center = position.to_centered_f64();
-                let volume = profile.volume.midpoint(1.0);
-                let pitch = profile.pitch * 0.8;
-                if let Some(player) = cause {
-                    self.play_sound_raw_expect(
-                        player,
-                        profile.break_sound as u16,
-                        SoundCategory::Blocks,
-                        &center,
-                        volume,
-                        pitch,
-                    );
-                } else {
-                    self.play_sound_fine(
-                        profile.break_sound,
-                        SoundCategory::Blocks,
-                        &center,
-                        volume,
-                        pitch,
-                    );
-                }
-            }
+            let java_event =
+                broken_state_id
+                    .to_state()
+                    .custom_sound_profile()
+                    .map_or(native_event, |profile| {
+                        let center = position.to_centered_f64();
+                        let volume = profile.volume.midpoint(1.0);
+                        let pitch = profile.pitch * 0.8;
+                        if let Some(player) = cause {
+                            self.play_sound_raw_expect(
+                                player,
+                                profile.break_sound as u16,
+                                SoundCategory::Blocks,
+                                &center,
+                                volume,
+                                pitch,
+                            );
+                        } else {
+                            self.play_sound_fine(
+                                profile.break_sound,
+                                SoundCategory::Blocks,
+                                &center,
+                                volume,
+                                pitch,
+                            );
+                        }
+                        // The exact custom sound was already sent above.
+                        WorldEvent::ParticlesDestroyBlock
+                    });
             let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+                java_event as i32,
                 *position,
                 broken_state_id.vanilla_view().as_u16().into(),
                 false,
@@ -11820,17 +11866,20 @@ impl World {
             return;
         }
 
+        self.spawn_item_at_with_options(Self::block_drop_position(pos), stack, options);
+    }
+
+    /// Roll the ordinary native block-drop origin without publishing an item.
+    #[must_use]
+    pub fn block_drop_position(pos: &BlockPos) -> Vector3<f64> {
         let half_height = f64::from(EntityType::ITEM.dimension[1]) / 2.0;
         // TODO: vanilla `popResource` rolls from `level.random`; not seed-reproducible.
-        let spawn_pos = {
-            let mut r = rand::rng();
-            Vector3::new(
-                f64::from(pos.0.x) + 0.5 + r.random_range(-0.25..0.25),
-                f64::from(pos.0.y) + 0.5 + r.random_range(-0.25..0.25) - half_height,
-                f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
-            )
-        };
-        self.spawn_item_at_with_options(spawn_pos, stack, options);
+        let mut r = rand::rng();
+        Vector3::new(
+            f64::from(pos.0.x) + 0.5 + r.random_range(-0.25..0.25),
+            f64::from(pos.0.y) + 0.5 + r.random_range(-0.25..0.25) - half_height,
+            f64::from(pos.0.z) + 0.5 + r.random_range(-0.25..0.25),
+        )
     }
 
     /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
