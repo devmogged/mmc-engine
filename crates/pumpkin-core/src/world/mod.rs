@@ -1210,6 +1210,7 @@ impl World {
         server: Weak<Server>,
     ) -> Arc<Self> {
         let generation_settings = level.noise_settings;
+        let sea_level = level.sea_level;
 
         // POI regions are loaded from disk when queried.
         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
@@ -1264,7 +1265,7 @@ impl World {
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
-            sea_level: generation_settings.sea_level,
+            sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
             unsent_block_changes: UnsentBlockChanges::new(),

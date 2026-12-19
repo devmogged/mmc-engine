@@ -154,6 +154,9 @@ impl WorldGenInit {
     }
 }
 
+/// `FlatLevelSource.getSeaLevel()` in Java 26.3: flat worlds ignore their noise settings.
+pub const FLAT_SEA_LEVEL: i32 = -63;
+
 pub struct Level {
     pub seed: Seed,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
@@ -192,6 +195,8 @@ pub struct Level {
     world_gen_init: Mutex<Option<WorldGenInit>>,
     pub dimension: Dimension,
     pub noise_settings: &'static NoiseSettings,
+    /// The generator's sea level: the noise settings' value, or Java's `FlatLevelSource` -63.
+    pub sea_level: i32,
     pub dimension_type_id: i32,
 
     /// Handles runtime lighting updates
@@ -462,6 +467,11 @@ impl Level {
             world_gen_init: Mutex::new(Some(world_gen_init)),
             dimension,
             noise_settings,
+            sea_level: if is_flat {
+                FLAT_SEA_LEVEL
+            } else {
+                noise_settings.sea_level
+            },
             dimension_type_id,
             level_folder,
             lighting_config: level_config.lighting,
