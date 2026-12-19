@@ -192,9 +192,9 @@ pub(crate) struct GenerationBlockMap {
 }
 
 pub(crate) struct Packed4Section {
-    palette: [BlockStateId; 16],
-    palette_len: u8,
-    nibbles: [u8; BlockPalette::VOLUME / 2],
+    pub(crate) palette: [BlockStateId; 16],
+    pub(crate) palette_len: u8,
+    pub(crate) nibbles: [u8; BlockPalette::VOLUME / 2],
 }
 
 pub(crate) enum GenerationSection {
@@ -260,6 +260,11 @@ impl GenerationBlockMap {
             self.sections.get(section_index),
             None | Some(GenerationSection::Air)
         )
+    }
+
+    #[inline]
+    pub(crate) fn section(&self, section_index: usize) -> Option<&GenerationSection> {
+        self.sections.get(section_index)
     }
 
     #[inline]
@@ -612,8 +617,13 @@ impl GenerationBlockMap {
                 | GenerationSection::Indexed8 { .. } => {}
                 GenerationSection::Compact(cells) => {
                     let mut pal = [CompactBlockStateId::AIR; 256];
+                    let mut ht_key = [CompactBlockStateId::AIR; 64];
+                    let mut ht_idx = [u8::MAX; 64];
                     let first = cells[0];
                     pal[0] = first;
+                    let h0 = ((first.widen().as_u32() as usize).wrapping_mul(0x9E37)) & 63;
+                    ht_key[h0] = first;
+                    ht_idx[h0] = 0;
                     let mut plen = 1usize;
                     let mut last_c = first;
                     let mut last_idx = 0u8;
@@ -623,14 +633,25 @@ impl GenerationBlockMap {
                             *dst = last_idx;
                             continue;
                         }
-                        if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                        let slot = ((c.widen().as_u32() as usize).wrapping_mul(0x9E37)) & 63;
+                        let cached = ht_idx[slot];
+                        if cached != u8::MAX && ht_key[slot] == c {
                             last_c = c;
-                            last_idx = pos as u8;
-                            *dst = last_idx;
+                            last_idx = cached;
+                            *dst = cached;
+                        } else if let Some(pos) = pal[..plen].iter().position(|&p| p == c) {
+                            let idx = pos as u8;
+                            ht_key[slot] = c;
+                            ht_idx[slot] = idx;
+                            last_c = c;
+                            last_idx = idx;
+                            *dst = idx;
                         } else if plen < 256 {
                             let idx = plen as u8;
                             pal[plen] = c;
                             plen += 1;
+                            ht_key[slot] = c;
+                            ht_idx[slot] = idx;
                             last_c = c;
                             last_idx = idx;
                             *dst = idx;
