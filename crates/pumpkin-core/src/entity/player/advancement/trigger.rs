@@ -451,8 +451,11 @@ impl Player {
                             .map(|stack| stack.item.registry_key.to_string())
                     });
 
+                // Resolve the loaded piece list lazily, at most once for this player's
+                // event. Normal location criteria do not read any structure data.
+                let pieces = std::cell::OnceCell::new();
                 self.trigger_criterion_event("minecraft:location", |cond| match cond {
-                    CriterionConditions::Location(pred) => pred.matches(
+                    CriterionConditions::Location(pred) => pred.matches_here(
                         (pos.x, pos.y, pos.z),
                         Some(biome),
                         Some(dimension),
@@ -461,6 +464,21 @@ impl Player {
                         None,
                         stepping_block,
                         feet_item.as_deref(),
+                        |wanted| {
+                            pieces
+                                .get_or_init(|| {
+                                    let chunk = world
+                                        .level
+                                        .loaded_chunks
+                                        .get(&block_pos.chunk_position())
+                                        .map(|entry| entry.value().clone());
+                                    chunk.map_or_else(Vec::new, |chunk| {
+                                        chunk.structures_at_block(&block_pos)
+                                    })
+                                })
+                                .iter()
+                                .any(|id| wanted.matches_structure_id(id))
+                        },
                     ),
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
