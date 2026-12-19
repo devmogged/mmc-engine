@@ -93,6 +93,10 @@ impl RegisteredCloudSpec {
     }
 }
 
+fn cloud_tracker_is_waiting(wait: i32, saved_age: Option<i32>) -> bool {
+    saved_age.unwrap_or_default() < wait
+}
+
 impl AreaEffectCloudEntity {
     /// Create a managed cloud without publishing it to the world.
     pub fn create_registered(
@@ -163,8 +167,8 @@ impl AreaEffectCloudEntity {
                 if victims.contains_key(&id) {
                     continue;
                 }
-                victims.insert(id, reapply);
-            }
+                victims.insert(id, reapply)
+            };
             living.add_effect_with_source(registered.effect.clone(), Some(self));
         }
     }
@@ -384,7 +388,12 @@ impl EntityBase for AreaEffectCloudEntity {
 
         // Initial waiting flag
         let wait_time = self.wait_time.load(Ordering::Relaxed);
-        let is_waiting = 0 < wait_time;
+        let is_waiting = cloud_tracker_is_waiting(
+            wait_time,
+            self.registered
+                .get()
+                .map(|_| self.age.load(Ordering::Relaxed)),
+        );
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::area_effect_cloud::WAITING,
             is_waiting,
@@ -739,4 +748,13 @@ fn registered_cloud_accepts_exact_timed_effect_and_rejects_invalid_config() {
     spec.effect_id = "test:precise_cloud".into();
     spec.effect.effect_type = &StatusEffect::INSTANT_DAMAGE;
     assert!(!spec.valid());
+}
+
+#[test]
+fn registered_cloud_tracker_resumes_full_radius_after_elapsed_wait() {
+    assert!(cloud_tracker_is_waiting(10, None));
+    assert!(cloud_tracker_is_waiting(10, Some(9)));
+    assert!(!cloud_tracker_is_waiting(10, Some(10)));
+    assert!(!cloud_tracker_is_waiting(10, Some(11)));
+    assert!(!cloud_tracker_is_waiting(0, Some(0)));
 }
