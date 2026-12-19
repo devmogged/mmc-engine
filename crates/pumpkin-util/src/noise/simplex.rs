@@ -2,7 +2,10 @@ use std::hash::Hash;
 
 use num_traits::Pow;
 
-use crate::random::{RandomImpl, legacy_rand::LegacyRand};
+use crate::{
+    math::floor_to_i32,
+    random::{RandomImpl, legacy_rand::LegacyRand},
+};
 
 use super::GRADIENTS;
 
@@ -113,6 +116,20 @@ impl SimplexNoiseSampler {
         usize::from(self.perm_mod12[(input & 0xFF) as usize])
     }
 
+    const GRAD_2D: [[f64; 2]; 12] = [
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [-1.0, -1.0],
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+    ];
     #[inline]
     #[expect(clippy::suboptimal_flops)]
     const fn grad_2d(gradient_index: usize, x: f64, y: f64) -> f64 {
@@ -121,8 +138,8 @@ impl SimplexNoiseSampler {
             0f64
         } else {
             let d = d * d;
-            let g = &GRADIENTS[gradient_index];
-            d * d * (g.x * x + g.y * y)
+            let g = Self::GRAD_2D[gradient_index];
+            d * d * (g[0] * x + g[1] * y)
         }
     }
 
@@ -159,34 +176,35 @@ impl SimplexNoiseSampler {
     ///
     /// # Returns
     /// A noise value in the range [-1, 1].
+    #[inline]
     #[must_use]
     #[expect(clippy::many_single_char_names)]
     #[expect(clippy::suboptimal_flops)]
     pub fn sample_2d(&self, x: f64, y: f64) -> f64 {
         let d = (x + y) * Self::SKEW_FACTOR_2D;
-        let i = (x + d).floor() as i32;
-        let j = (y + d).floor() as i32;
-
+        let i = floor_to_i32(x + d);
+        let j = floor_to_i32(y + d);
         let e = f64::from(i.wrapping_add(j)) * Self::UNSKEW_FACTOR_2D;
         let f = f64::from(i) - e;
         let g = f64::from(j) - e;
-
         let h = x - f;
         let k = y - g;
-
-        let (l, m) = if h > k { (1, 0) } else { (0, 1) };
-
+        let x_gt_y = h > k;
+        let (l, m) = if x_gt_y { (1, 0) } else { (0, 1) };
         let n = h - f64::from(l) + Self::UNSKEW_FACTOR_2D;
         let o = k - f64::from(m) + Self::UNSKEW_FACTOR_2D;
         let p = 2.0 * Self::UNSKEW_FACTOR_2D + (h - 1.0);
         let q = 2.0 * Self::UNSKEW_FACTOR_2D + (k - 1.0);
-
         let r = i & 0xFF;
         let s = j & 0xFF;
-
-        let t = self.map_mod12(r.wrapping_add(self.map(s)));
-        let u = self.map_mod12(r.wrapping_add(l).wrapping_add(self.map(s.wrapping_add(m))));
-        let v = self.map_mod12(r.wrapping_add(1).wrapping_add(self.map(s.wrapping_add(1))));
+        let ps0 = self.map(s);
+        let ps1 = self.map(s.wrapping_add(1));
+        let t = self.map_mod12(r.wrapping_add(ps0));
+        let u = self.map_mod12(
+            r.wrapping_add(l)
+                .wrapping_add(if x_gt_y { ps0 } else { ps1 }),
+        );
+        let v = self.map_mod12(r.wrapping_add(1).wrapping_add(ps1));
 
         let w = Self::grad_2d(t, h, k);
         let z = Self::grad_2d(u, n, o);
@@ -211,9 +229,9 @@ impl SimplexNoiseSampler {
     pub fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
         let e = (x + y + z) * 0.3333333333333333;
 
-        let i = (x + e).floor() as i32;
-        let j = (y + e).floor() as i32;
-        let k = (z + e).floor() as i32;
+        let i = floor_to_i32(x + e);
+        let j = floor_to_i32(y + e);
+        let k = floor_to_i32(z + e);
 
         let g = f64::from(i.wrapping_add(j).wrapping_add(k)) * 0.16666666666666666;
         let h = f64::from(i) - g;
@@ -394,6 +412,7 @@ impl OctaveSimplexNoiseSampler {
     ///
     /// # Returns
     /// The combined noise value from all octaves.
+    #[inline]
     #[must_use]
     #[expect(clippy::suboptimal_flops)]
     pub fn sample(&self, x: f64, y: f64, use_origin: bool) -> f64 {

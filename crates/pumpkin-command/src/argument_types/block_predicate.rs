@@ -85,7 +85,7 @@ impl BlockPredicate {
                     || !content::state(state_id.as_u32()).is_some_and(|state| {
                         properties
                             .iter()
-                            .all(|(key, value)| state.properties.get(key) == Some(value))
+                            .all(|(key, value)| state.properties.get(key) == Some(value.as_str()))
                     })
                 {
                     return false;
@@ -105,7 +105,7 @@ impl BlockPredicate {
                     let all_match = if let Some(state) = content::state(state_id.as_u32()) {
                         properties
                             .iter()
-                            .all(|(key, value)| state.properties.get(key) == Some(value))
+                            .all(|(key, value)| state.properties.get(key) == Some(value.as_str()))
                     } else {
                         let Some(state_properties) = block.properties(state_id) else {
                             return false;

@@ -154,7 +154,8 @@ impl MobData {
 pub struct BaseNodeEvaluator {
     pub context: Option<Box<PathfindingContext>>,
     pub mob_data: Option<Box<MobData>>,
-    pub nodes: FxHashMap<Vector3<i32>, Node>,
+    pub(crate) nodes_arena: Vec<Node>,
+    pub(crate) node_indices: FxHashMap<Vector3<i32>, u32>,
     pub entity_width: i32,
     pub entity_height: i32,
     pub entity_depth: i32,
@@ -170,28 +171,44 @@ impl Default for BaseNodeEvaluator {
     }
 }
 
+pub(crate) struct EvalNodesScratch {
+    pub(crate) arena: Vec<Node>,
+    pub(crate) indices: FxHashMap<Vector3<i32>, u32>,
+}
+
 thread_local! {
-    static EVAL_NODES_SCRATCH: std::cell::RefCell<Option<FxHashMap<Vector3<i32>, Node>>> =
+    static EVAL_NODES_SCRATCH: std::cell::RefCell<Option<EvalNodesScratch>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn take_eval_nodes_scratch() -> FxHashMap<Vector3<i32>, Node> {
-    let mut map = EVAL_NODES_SCRATCH
+pub(crate) fn take_eval_nodes_scratch() -> EvalNodesScratch {
+    let mut scratch = EVAL_NODES_SCRATCH
         .with(|cell| cell.borrow_mut().take())
-        .unwrap_or_default();
-    map.clear();
-    map
+        .unwrap_or_else(|| EvalNodesScratch {
+            arena: Vec::new(),
+            indices: FxHashMap::default(),
+        });
+    scratch.arena.clear();
+    scratch.indices.clear();
+    scratch
 }
 
-pub(crate) fn return_eval_nodes_scratch(mut map: FxHashMap<Vector3<i32>, Node>) {
+pub(crate) fn return_eval_nodes_scratch(
+    mut arena: Vec<Node>,
+    mut indices: FxHashMap<Vector3<i32>, u32>,
+) {
     const MAX_RETAINED_SCRATCH_CAP: usize = 2048;
-    if map.capacity() == 0 || map.capacity() > MAX_RETAINED_SCRATCH_CAP {
+    if (arena.capacity() == 0 && indices.capacity() == 0)
+        || arena.capacity() > MAX_RETAINED_SCRATCH_CAP
+        || indices.capacity() > MAX_RETAINED_SCRATCH_CAP
+    {
         return;
     }
-    map.clear();
+    arena.clear();
+    indices.clear();
     let _ = EVAL_NODES_SCRATCH.try_with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
-            *slot = Some(map);
+            *slot = Some(EvalNodesScratch { arena, indices });
         }
     });
 }
@@ -202,7 +219,8 @@ impl BaseNodeEvaluator {
         Self {
             context: None,
             mob_data: None,
-            nodes: FxHashMap::default(),
+            nodes_arena: Vec::new(),
+            node_indices: FxHashMap::default(),
             entity_width: 1,
             entity_height: 2,
             entity_depth: 1,
@@ -213,23 +231,50 @@ impl BaseNodeEvaluator {
         }
     }
 
-    pub fn get_node(&mut self, pos: BlockPos) -> Node {
-        if let Some(node) = self.nodes.get(&pos.0) {
-            *node
+    pub(crate) fn prepare_nodes(&mut self) {
+        if self.nodes_arena.capacity() == 0 && self.node_indices.capacity() == 0 {
+            let scratch = take_eval_nodes_scratch();
+            self.nodes_arena = scratch.arena;
+            self.node_indices = scratch.indices;
         } else {
-            let node = Node::new(pos);
-            self.nodes.insert(pos.0, node);
-            node
+            self.nodes_arena.clear();
+            self.node_indices.clear();
         }
     }
 
+    #[inline]
+    pub(crate) fn get_node_index(&mut self, pos: BlockPos) -> u32 {
+        if let Some(&idx) = self.node_indices.get(&pos.0) {
+            idx
+        } else {
+            let idx = self.nodes_arena.len() as u32;
+            self.nodes_arena.push(Node::new(pos));
+            self.node_indices.insert(pos.0, idx);
+            idx
+        }
+    }
+
+    pub fn get_node(&mut self, pos: BlockPos) -> Node {
+        let idx = self.get_node_index(pos);
+        self.nodes_arena[idx as usize]
+    }
+
     pub fn update_node(&mut self, node: Node) -> Node {
-        self.nodes.insert(node.pos.0, node);
+        if let Some(&idx) = self.node_indices.get(&node.pos.0) {
+            self.nodes_arena[idx as usize] = node;
+        } else {
+            let idx = self.nodes_arena.len() as u32;
+            self.nodes_arena.push(node);
+            self.node_indices.insert(node.pos.0, idx);
+        }
         node
     }
 
     pub fn reset(&mut self) {
-        return_eval_nodes_scratch(std::mem::take(&mut self.nodes));
+        return_eval_nodes_scratch(
+            std::mem::take(&mut self.nodes_arena),
+            std::mem::take(&mut self.node_indices),
+        );
         self.context = None;
         self.mob_data = None;
     }

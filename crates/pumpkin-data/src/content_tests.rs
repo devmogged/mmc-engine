@@ -1020,3 +1020,19 @@ fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()>
     registry.add_flower_pot("test:other_pot", "minecraft:potato")?;
     Ok(())
 }
+
+#[test]
+fn saved_ids_list_every_saved_block_item_and_fluid_name() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("registry.dat");
+    std::fs::write(
+        &path,
+        r#"{"blocks":{"test:ore":1},"states":{"test:ore[]":7},"items":{"test:gem":2},"fluids":{"test:goo":3}}"#,
+    )?;
+    let saved = super::SavedIds::read(&path)?;
+    let mut names: Vec<&str> = saved.names().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["test:gem", "test:goo", "test:ore"]);
+    Ok(())
+}

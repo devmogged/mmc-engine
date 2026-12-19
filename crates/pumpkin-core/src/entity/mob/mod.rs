@@ -78,6 +78,8 @@ pub mod carrier_behavior {
     pub const WATER_TRAVEL: u16 = 8192;
     /// Filter this mob's neighbours before living push and cramming checks.
     pub const PUSH_FILTER: u16 = 16384;
+    /// Keep native AI ownership when this logical vehicle carries a mob.
+    pub const NON_CONTROLLING_MOB_RIDERS: u16 = 32768;
 }
 
 pub struct EmbeddedMobProfile {
@@ -2546,6 +2548,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_rider_controller(&self, first: Arc<dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
         (!self.get_mob_entity().is_no_ai()
+            && !embedded_profile(self.get_entity()).is_some_and(|profile| {
+                profile.carrier_overrides & carrier_behavior::NON_CONTROLLING_MOB_RIDERS != 0
+            })
             && first.get_mob().is_some()
             && first.can_control_vehicle())
         .then_some(first)

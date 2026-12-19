@@ -21,6 +21,7 @@ use thiserror::Error;
 
 pub mod format;
 pub mod io;
+pub(crate) mod layered_palette;
 pub mod palette;
 
 // TODO
