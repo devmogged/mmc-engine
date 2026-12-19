@@ -324,9 +324,9 @@ fn resolve_custom_state(
         entry.properties.iter().map(|(key, base_value)| {
             let value = overrides
                 .iter()
-                .find_map(|(name, value)| (name == key).then_some(value))
+                .find_map(|(name, value)| (name == key).then_some(value.as_str()))
                 .unwrap_or(base_value);
-            (key.as_str(), value.as_str())
+            (key, value)
         }),
     )
 }
