@@ -351,7 +351,7 @@ pub struct LocationPredicate {
     pub block: Option<TagOrIdMatcher>,
     pub can_see_sky: Option<bool>,
     pub smokey: Option<bool>,
-    pub structure: Option<String>,
+    pub structure: Option<TagOrIdMatcher>,
     pub stepping_on: Option<TagOrIdMatcher>,
     pub feet_item: Option<TagOrIdMatcher>,
 }
@@ -369,6 +369,32 @@ impl LocationPredicate {
         smokey: Option<bool>,
         stepping_block: Option<&str>,
         feet_item: Option<&str>,
+    ) -> bool {
+        self.matches_here(
+            pos,
+            biome,
+            dimension,
+            step_block,
+            can_see_sky,
+            smokey,
+            stepping_block,
+            feet_item,
+            |_| false,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn matches_here(
+        &self,
+        pos: (f64, f64, f64),
+        biome: Option<&str>,
+        dimension: Option<&str>,
+        step_block: Option<&str>,
+        can_see_sky: Option<bool>,
+        smokey: Option<bool>,
+        stepping_block: Option<&str>,
+        feet_item: Option<&str>,
+        in_structure: impl FnOnce(&TagOrIdMatcher) -> bool,
     ) -> bool {
         if let Some(x) = &self.x
             && !x.matches(pos.0)
@@ -435,7 +461,9 @@ impl LocationPredicate {
         {
             return false;
         }
-        self.structure.is_none()
+        self.structure
+            .as_ref()
+            .is_none_or(|wanted| !wanted.patterns.is_empty() && in_structure(wanted))
     }
 
     #[must_use]
@@ -488,9 +516,12 @@ impl LocationPredicate {
         let structure = loc_map
             .get("structures")
             .or_else(|| loc_map.get("structure"))
-            .map(|v| {
-                v.as_str()
-                    .map_or_else(|| v.to_string(), ToString::to_string)
+            .map(|v| match v {
+                Value::String(_) => TagOrIdMatcher::from_value(v).unwrap_or_default(),
+                Value::Array(ids) if ids.iter().all(Value::is_string) => {
+                    TagOrIdMatcher::from_value(v).unwrap_or_default()
+                }
+                _ => TagOrIdMatcher::default(),
             });
 
         let player_pred = map.get("player").and_then(|p| p.get("predicate"));
@@ -1851,7 +1882,9 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 }),
                 can_see_sky: l.can_see_sky,
                 smokey: l.smokey,
-                structure: l.structure.map(ToString::to_string),
+                structure: l.structure.map(|id| TagOrIdMatcher {
+                    patterns: vec![id.to_string()],
+                }),
                 stepping_on: l.stepping_on.map(|b| TagOrIdMatcher {
                     patterns: vec![b.to_string()],
                 }),
@@ -2541,13 +2574,13 @@ pub fn matches_location_condition(
     pos: (f64, f64, f64),
     biome: Option<&str>,
     dimension: Option<&str>,
-    _features: &[&str],
+    structures: &[&str],
     can_see_sky: Option<bool>,
     step_block: Option<&str>,
     feet_item: Option<&str>,
     _is_sneaking: bool,
 ) -> bool {
-    LocationPredicate::from_value(cond).matches(
+    LocationPredicate::from_value(cond).matches_here(
         pos,
         biome,
         dimension,
@@ -2556,6 +2589,11 @@ pub fn matches_location_condition(
         None,
         step_block,
         feet_item,
+        |wanted| {
+            structures
+                .iter()
+                .any(|id| wanted.matches(RegistryKey::WorldgenStructure, id))
+        },
     )
 }
 

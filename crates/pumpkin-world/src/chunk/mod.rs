@@ -71,6 +71,7 @@ pub enum CompressionError {
 }
 
 pub mod post_processing;
+mod structure_locations;
 
 /// Persisted snapshot of generated structure starts referenced by a chunk.
 pub const STRUCTURE_BOUNDS_TAG: &str = "PumpkinStructureBounds";
@@ -112,6 +113,23 @@ pub(crate) fn encode_structure_bounds<'a>(
         }
         let mut entry = NbtCompound::new();
         entry.put_string("id", key.to_name().to_owned());
+        if matches!(key, StructureKeys::Custom(_)) {
+            // Old custom rows contain scheduling geometry only. Unchanged static pieces
+            // can reuse the existing array; shifted or declined native pieces cannot.
+            entry.put_bool("location_resolved", true);
+            let locations = || {
+                guard.pieces.iter().map(|piece| {
+                    crate::generation::structure::native::location_bounds(piece.as_ref())
+                })
+            };
+            if !locations()
+                .zip(&guard.pieces)
+                .all(|(actual, piece)| actual == Some(piece.bounding_box()))
+            {
+                let actual = locations().flatten().flat_map(coordinates).collect();
+                entry.put("location_pieces", NbtTag::IntArray(actual));
+            }
+        }
         entry.put("boxes", NbtTag::IntArray(boxes));
         entries.push(NbtTag::Compound(entry));
     }

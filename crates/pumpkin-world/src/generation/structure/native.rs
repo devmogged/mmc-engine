@@ -241,6 +241,7 @@ impl Pieces {
             metadata: StructurePiece::new(StructurePieceType::Native, bounds, 0),
             floor: None,
             payload: payload.to_vec(),
+            placed: PlacedBounds::Unknown,
             prepared,
             handler: self.handler,
         }));
@@ -282,7 +283,38 @@ pub(super) fn find_start(
     })
 }
 
+/// A native handler can decline placement, or align vertically after its scheduling
+/// box has been registered. Keep lookup evidence separate from scheduling geometry.
+#[derive(Default)]
+enum PlacedBounds {
+    #[default]
+    Unknown,
+    Known(BlockBox),
+    Inconsistent,
+}
+
+impl PlacedBounds {
+    fn record(&mut self, bounds: BlockBox) {
+        match self {
+            Self::Unknown => *self = Self::Known(bounds),
+            Self::Known(previous) if *previous != bounds => *self = Self::Inconsistent,
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn location_bounds(piece: &dyn StructurePieceBase) -> Option<BlockBox> {
+    piece.as_any().downcast_ref::<Piece>().map_or_else(
+        || Some(piece.bounding_box()),
+        |native| match native.placed {
+            PlacedBounds::Known(bounds) => Some(bounds),
+            _ => None,
+        },
+    )
+}
+
 struct Piece {
+    placed: PlacedBounds,
     metadata: StructurePiece,
     floor: Option<i32>,
     payload: Vec<u8>,
@@ -427,6 +459,8 @@ impl StructurePieceBase for Piece {
             cache,
             prepared: self.prepared.is_some(),
             bounds: self.metadata.bounding_box,
+            wrote_blocks: false,
+            before_alignment: None,
             floor: None,
             chunk_box: *chunk_box,
             random,
@@ -436,6 +470,12 @@ impl StructurePieceBase for Piece {
             region.align_floor(y);
         }
         self.handler.place(&mut region, &self.payload);
+        if let Some(earlier) = region.before_alignment {
+            self.placed.record(earlier);
+        }
+        if region.wrote_blocks {
+            self.placed.record(region.bounds);
+        }
         if self.prepared.is_none() {
             self.floor = region.floor;
         }
@@ -444,6 +484,8 @@ impl StructurePieceBase for Piece {
 
 pub struct Region<'a> {
     cache: &'a mut dyn GenerationCache,
+    wrote_blocks: bool,
+    before_alignment: Option<BlockBox>,
     prepared: bool,
     floor: Option<i32>,
     pub bounds: BlockBox,
@@ -493,6 +535,10 @@ impl Region<'_> {
         if y < bottom || top >= bottom + i32::from(chunk.height()) {
             return false;
         }
+        if self.wrote_blocks && y != self.bounds.min.y {
+            self.before_alignment = Some(self.bounds);
+            self.wrote_blocks = false;
+        }
         self.bounds.min.y = y;
         self.bounds.max.y = top;
         self.floor = Some(y);
@@ -525,7 +571,9 @@ impl Region<'_> {
         let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
-        replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new)
+        let changed = replace_native_state(self.cache.get_center_chunk_mut(), &pos, old, new);
+        self.wrote_blocks |= changed;
+        changed
     }
 
     /// Initialize a fresh block entity inside both the piece and the current chunk.
@@ -539,7 +587,10 @@ impl Region<'_> {
         let Some((old, new)) = self.checked_replacement(pos, expected, next) else {
             return false;
         };
-        initialize_native_entity(self.cache.get_center_chunk_mut(), pos, old, new, payload)
+        let placed =
+            initialize_native_entity(self.cache.get_center_chunk_mut(), pos, old, new, payload);
+        self.wrote_blocks |= placed;
+        placed
     }
 
     pub fn next_i64(&mut self) -> i64 {
@@ -579,6 +630,8 @@ fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
     let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
     let mut region = Region {
         cache: &mut chunk,
+        wrote_blocks: false,
+        before_alignment: None,
         prepared: false,
         floor: None,
         bounds: BlockBox::new(1, 0, 1, 17, 4, 4),
