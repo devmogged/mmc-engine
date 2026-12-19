@@ -700,6 +700,79 @@ fn can_waterlog(block: &Block, state: &BlockState) -> bool {
         })
 }
 
+/// Pure result of offering water to this exact block state. Applying the state,
+/// scheduling water and paying the source remain the caller's single operation.
+#[derive(Clone, Copy)]
+pub struct BucketWaterlogging {
+    pub state: BlockStateId,
+    before: BlockStateId,
+    extinguish: Option<WaterlogExtinguish>,
+}
+
+#[derive(Clone, Copy)]
+enum WaterlogExtinguish {
+    Campfire,
+    Candle,
+}
+
+impl BucketWaterlogging {
+    /// Emit the ordinary candle/campfire cue only for a successful live fill.
+    pub fn publish(self, world: &World, pos: &BlockPos) {
+        match self.extinguish {
+            Some(WaterlogExtinguish::Campfire) => {
+                world.play_sound(
+                    Sound::EntityGenericExtinguishFire,
+                    SoundCategory::Blocks,
+                    &pos.to_centered_f64(),
+                );
+                world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
+            }
+            Some(WaterlogExtinguish::Candle) => {
+                crate::block::blocks::candles::CandleBlock::extinguish_effects(
+                    world,
+                    pos,
+                    self.before.to_block(),
+                    self.before,
+                );
+            }
+            None => {}
+        }
+    }
+}
+
+/// Use the same native water-container eligibility and state transitions as a
+/// real water bucket. Does not vaporize, mutate, emit events or schedule ticks.
+#[must_use]
+pub fn bucket_waterlogging(before: BlockStateId) -> Option<BucketWaterlogging> {
+    let block = before.to_block();
+    if !can_waterlog(block, before.to_state()) {
+        return None;
+    }
+    let (state, extinguish) = if block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
+        let mut props =
+            pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(before);
+        let effect = props.lit.then_some(WaterlogExtinguish::Campfire);
+        props.lit = false;
+        props.waterlogged = true;
+        (props.to_state_id(block), effect)
+    } else if block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
+        let unlit = block
+            .with_property(before, Property::Lit(false))
+            .unwrap_or(before);
+        (
+            block.set_waterlogged(unlit, true).unwrap_or(before),
+            (unlit != before).then_some(WaterlogExtinguish::Candle),
+        )
+    } else {
+        (block.set_waterlogged(before, true).unwrap_or(before), None)
+    };
+    Some(BucketWaterlogging {
+        state,
+        before,
+        extinguish,
+    })
+}
+
 enum BucketPlacement {
     Placed(PlacedLiquid),
     Vaporized,
@@ -741,12 +814,14 @@ fn try_place_liquid(
     };
 
     let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let can_waterlog_target = is_water && can_waterlog(target_block, target_state);
+    let waterlogging = is_water
+        .then(|| bucket_waterlogging(target_state.id))
+        .flatten();
     let can_replace_target = target_state.is_air()
         || target_state.is_liquid()
         || can_be_replaced_by_fluid(target_block, target_state);
 
-    if !can_waterlog_target && !can_replace_target {
+    if waterlogging.is_none() && !can_replace_target {
         return None;
     }
     if (fluid.id >= Fluid::VANILLA_COUNT || fluid_at_state(target_state.id).is_some())
@@ -801,42 +876,9 @@ fn try_place_liquid(
         }));
     }
 
-    if can_waterlog_target {
-        let state_id = if target_block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
-            let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
-                target_state.id,
-            );
-            if props.lit {
-                world.play_sound(
-                    Sound::EntityGenericExtinguishFire,
-                    SoundCategory::Blocks,
-                    &place_pos.to_centered_f64(),
-                );
-                world.emit_game_event(GameEvent::BlockChange.name(), place_pos.to_centered_f64());
-                props.lit = false;
-            }
-            props.waterlogged = true;
-            props.to_state_id(target_block)
-        } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
-            let state = target_state.id;
-            let unlit = target_block
-                .with_property(state, pumpkin_data::Property::Lit(false))
-                .unwrap_or(state);
-            if unlit != state {
-                crate::block::blocks::candles::CandleBlock::extinguish_effects(
-                    world,
-                    &place_pos,
-                    target_block,
-                    state,
-                );
-            }
-            target_block.set_waterlogged(unlit, true).unwrap_or(state)
-        } else {
-            target_block
-                .set_waterlogged(target_state.id, true)
-                .unwrap_or(target_state.id)
-        };
-        world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
+    if let Some(fill) = waterlogging {
+        fill.publish(world, &place_pos);
+        world.set_block_state(&place_pos, fill.state, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
         return Some(BucketPlacement::Placed(PlacedLiquid {
             pos: place_pos,
@@ -1211,5 +1253,58 @@ impl ItemBehaviour for MilkBucketItem {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod waterlogging_tests {
+    use super::{Block, Property, SlabType, WaterlogExtinguish, bucket_waterlogging};
+    use pumpkin_data::block_properties::StairsShape;
+
+    #[test]
+    fn waterlogging_keeps_stair_shape_and_refuses_wet_or_double_cells() {
+        let stairs = &Block::OAK_STAIRS;
+        let dry = stairs
+            .with_property(
+                stairs.default_state.id,
+                Property::StairsShape(StairsShape::InnerLeft),
+            )
+            .expect("inner stair");
+        let wet = bucket_waterlogging(dry).expect("dry stair is a water container");
+        assert_eq!(
+            wet.state,
+            stairs.set_waterlogged(dry, true).expect("wet stair")
+        );
+        assert!(wet.extinguish.is_none());
+        assert!(bucket_waterlogging(wet.state).is_none());
+        let slab = &Block::STONE_SLAB;
+        let double = slab
+            .with_property(slab.default_state.id, Property::SlabType(SlabType::Double))
+            .expect("double slab");
+        assert!(bucket_waterlogging(double).is_none());
+        assert!(bucket_waterlogging(Block::STONE.default_state.id).is_none());
+    }
+
+    #[test]
+    fn only_lit_vanilla_sources_plan_their_own_extinguish_cue() {
+        for block in [&Block::CANDLE, &Block::CAMPFIRE] {
+            let base = block.default_state.id;
+            let lit = block
+                .with_property(base, Property::Lit(true))
+                .expect("lit state");
+            let unlit = block
+                .with_property(base, Property::Lit(false))
+                .expect("unlit state");
+            let wet = block.set_waterlogged(unlit, true).expect("wet unlit state");
+            let fill = bucket_waterlogging(lit).expect("dry lit container");
+            assert_eq!(fill.state, wet);
+            assert!(
+                matches!((block, fill.extinguish), (b, Some(WaterlogExtinguish::Campfire)) if b == &Block::CAMPFIRE)
+                    || matches!((block, fill.extinguish), (b, Some(WaterlogExtinguish::Candle)) if b == &Block::CANDLE)
+            );
+            let quiet = bucket_waterlogging(unlit).expect("dry unlit container");
+            assert_eq!(quiet.state, wet);
+            assert!(quiet.extinguish.is_none());
+        }
     }
 }
