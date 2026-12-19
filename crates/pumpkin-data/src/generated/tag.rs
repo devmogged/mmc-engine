@@ -15544,12 +15544,14 @@ pub trait Taggable {
             None => added.then_some(true),
         }
     }
+    #[inline]
     #[must_use]
     fn has_tag(&self, tag: &'static Tag) -> bool {
         let id = self.registry_id();
-        (tag.1.binary_search(&id).is_ok()
-            && !crate::tag_overlay::is_removed(Self::tag_key(), id, tag.2))
-            || crate::tag_overlay::contains(Self::tag_key(), id, tag.2)
+        let in_vanilla =
+            tag.1.last().is_some_and(|&max| id <= max) && tag.1.binary_search(&id).is_ok();
+        (in_vanilla && !crate::tag_overlay::is_removed_static(Self::tag_key(), id, tag.2))
+            || crate::tag_overlay::contains_static(Self::tag_key(), id, tag.2)
     }
     #[must_use]
     fn get_tag_values(tag: &str) -> Option<PackedStrSlice> {
