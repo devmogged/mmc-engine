@@ -983,7 +983,7 @@ mod brewing_resolution_tests {
         };
         water.set_data_component(contents);
         let wart = ItemStack::new(1, &Item::NETHER_WART);
-        let stone = ItemStack::new(1, &Item::STONE);
+        let cobble = ItemStack::new(1, &Item::COBBLESTONE);
         let stock = resolve_brewing_with(
             &water,
             &wart,
@@ -994,32 +994,32 @@ mod brewing_resolution_tests {
         let contents = stock.get_data_component::<PotionContentsImpl>().unwrap();
         assert_eq!(contents.potion_id, Some(id("awkward")));
         assert_eq!(contents.custom_color, Some(0x123456));
-        assert!(resolve_vanilla_brewing_output(&water, &stone).is_none());
+        assert!(resolve_vanilla_brewing_output(&water, &cobble).is_none());
 
         assert!(registered::install(vec![registered::Recipe {
             input: water.clone(),
-            ingredient: Item::STONE.id,
+            ingredient: Item::COBBLESTONE.id,
             output: ItemStack::new(1, &Item::DIAMOND),
         }]));
         let recipe = DynamicRecipe::Brewing(OwnedBrewingRecipe {
             recipe_id: "test:dynamic".into(),
             input_item: "minecraft:potion".into(),
             input_potion: Some("minecraft:water".into()),
-            reagent: "minecraft:stone".into(),
+            reagent: "minecraft:cobblestone".into(),
             output_item: "minecraft:splash_potion".into(),
             output_potion: Some("minecraft:awkward".into()),
         });
         let recipes = [recipe];
-        let dynamic = || dynamic_brewing_output(&water, &stone, &recipes);
+        let dynamic = || dynamic_brewing_output(&water, &cobble, &recipes);
         let registered = resolve_brewing_with(
             &water,
-            &stone,
+            &cobble,
             |input, reagent| registered::result(input, reagent).cloned(),
             dynamic,
         )
         .unwrap();
         assert_eq!(registered.get_item().id, Item::DIAMOND.id);
-        let result = resolve_brewing_with(&water, &stone, |_, _| None, dynamic).unwrap();
+        let result = resolve_brewing_with(&water, &cobble, |_, _| None, dynamic).unwrap();
         assert_eq!(result.get_item().id, Item::SPLASH_POTION.id);
         assert_eq!(
             result
@@ -1028,7 +1028,7 @@ mod brewing_resolution_tests {
                 .potion_id,
             Some(id("awkward"))
         );
-        assert!(dynamic_brewing_output(&stock, &stone, &recipes).is_none());
+        assert!(dynamic_brewing_output(&stock, &cobble, &recipes).is_none());
         assert!(
             resolve_brewing_with(
                 &water,
