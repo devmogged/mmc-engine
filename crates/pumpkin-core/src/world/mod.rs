@@ -631,12 +631,41 @@ impl Drop for EntityTickSnapshotGuard<'_> {
 /// - Provides a central hub for interacting with the world's entities and environment.
 type ActiveLoadedChunkList = Arc<[(Vector2<i32>, Arc<ChunkData>)]>;
 
-#[repr(C)]
 struct ActiveLoadedChunksCache {
     active_chunks_gen: u64,
     loaded_chunks_gen: u64,
+    pos_to_idx: FxHashMap<Vector2<i32>, usize>,
+    loaded_vec: Vec<(Vector2<i32>, Arc<ChunkData>)>,
+    chunks_set: FxHashSet<Vector2<i32>>,
+    chunks_dirty: bool,
+    loaded_dirty: bool,
     chunks: Arc<FxHashSet<Vector2<i32>>>,
     loaded: ActiveLoadedChunkList,
+}
+
+impl ActiveLoadedChunksCache {
+    fn insert(&mut self, pos: Vector2<i32>, chunk: Arc<ChunkData>) -> bool {
+        if self.pos_to_idx.contains_key(&pos) {
+            return false;
+        }
+        let idx = self.loaded_vec.len();
+        self.loaded_vec.push((pos, chunk));
+        self.pos_to_idx.insert(pos, idx);
+        self.chunks_set.insert(pos);
+        true
+    }
+
+    fn remove(&mut self, pos: Vector2<i32>) -> bool {
+        let Some(idx) = self.pos_to_idx.remove(&pos) else {
+            return false;
+        };
+        self.chunks_set.remove(&pos);
+        self.loaded_vec.swap_remove(idx);
+        if let Some((moved_pos, _)) = self.loaded_vec.get(idx) {
+            self.pos_to_idx.insert(*moved_pos, idx);
+        }
+        true
+    }
 }
 
 pub struct World {
@@ -1290,6 +1319,11 @@ impl World {
             active_loaded_chunks_cache: std::sync::Mutex::new(ActiveLoadedChunksCache {
                 active_chunks_gen: u64::MAX,
                 loaded_chunks_gen: u64::MAX,
+                pos_to_idx: FxHashMap::default(),
+                loaded_vec: Vec::new(),
+                chunks_set: FxHashSet::default(),
+                chunks_dirty: false,
+                loaded_dirty: false,
                 chunks: Arc::default(),
                 loaded: Arc::from([]),
             }),
@@ -3299,7 +3333,7 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let active_loaded_chunks = self.active_loaded_chunks_snapshot().0;
+        let active_loaded_chunks = self.active_loaded_chunks_set();
 
         let t_entities = std::time::Instant::now();
         let current_sleep_tick = self.current_sleep_tick();
@@ -4676,19 +4710,13 @@ impl World {
         sleep::night_skipped(self, time_of_day, morning);
     }
 
-    fn active_loaded_chunks_snapshot(
-        &self,
-    ) -> (Arc<FxHashSet<Vector2<i32>>>, ActiveLoadedChunkList) {
+    fn sync_active_loaded_chunks_cache(&self, cache: &mut ActiveLoadedChunksCache) {
         let active_chunks_gen = self.active_chunks_gen.load(Relaxed);
         let loaded_chunks_gen = self.level.loaded_chunks_gen.load(Ordering::Acquire);
-        let mut cache = self
-            .active_loaded_chunks_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cache.active_chunks_gen == active_chunks_gen
             && cache.loaded_chunks_gen == loaded_chunks_gen
         {
-            return (Arc::clone(&cache.chunks), Arc::clone(&cache.loaded));
+            return;
         }
         let active_chunks: Arc<FxHashSet<Vector2<i32>>> = Arc::clone(
             &self
@@ -4696,28 +4724,89 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let mut loaded_vec = Vec::with_capacity(active_chunks.len());
-        for &pos in active_chunks.iter() {
-            if let Some(chunk) = self.level.loaded_chunks.get(&pos) {
-                loaded_vec.push((pos, Arc::clone(chunk.value())));
+        let changed = if cache.active_chunks_gen == u64::MAX {
+            for _ in self.level.drain_loaded_chunk_deltas() {}
+            cache.pos_to_idx.clear();
+            cache.loaded_vec.clear();
+            cache.chunks_set.clear();
+            cache.loaded_vec.reserve(active_chunks.len());
+            for &pos in active_chunks.iter() {
+                if let Some(chunk) = self.level.loaded_chunks.get(&pos) {
+                    cache.insert(pos, Arc::clone(chunk.value()));
+                }
             }
-        }
-        let loaded_set = if loaded_vec.len() == active_chunks.len() {
-            active_chunks
+            true
         } else {
-            let mut set =
-                FxHashSet::with_capacity_and_hasher(loaded_vec.len(), rustc_hash::FxBuildHasher);
-            for &(pos, _) in &loaded_vec {
-                set.insert(pos);
+            let mut changed = false;
+            for delta in self.level.drain_loaded_chunk_deltas() {
+                match delta {
+                    pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+                        if active_chunks.contains(&pos)
+                            && !cache.pos_to_idx.contains_key(&pos)
+                            && let Some(chunk) = self.level.loaded_chunks.get(&pos)
+                        {
+                            changed |= cache.insert(pos, Arc::clone(chunk.value()));
+                        }
+                    }
+                    pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                        if !self.level.is_chunk_loaded(&pos) {
+                            changed |= cache.remove(pos);
+                        }
+                    }
+                }
             }
-            Arc::new(set)
+            if cache.active_chunks_gen != active_chunks_gen {
+                let mut i = 0;
+                while i < cache.loaded_vec.len() {
+                    let pos = cache.loaded_vec[i].0;
+                    if active_chunks.contains(&pos) {
+                        i += 1;
+                    } else {
+                        changed |= cache.remove(pos);
+                    }
+                }
+                for &pos in active_chunks.iter() {
+                    if !cache.pos_to_idx.contains_key(&pos)
+                        && let Some(chunk) = self.level.loaded_chunks.get(&pos)
+                    {
+                        changed |= cache.insert(pos, Arc::clone(chunk.value()));
+                    }
+                }
+            }
+            changed
         };
-        let loaded_arc: ActiveLoadedChunkList = Arc::from(loaded_vec);
         cache.active_chunks_gen = active_chunks_gen;
         cache.loaded_chunks_gen = loaded_chunks_gen;
-        cache.chunks = Arc::clone(&loaded_set);
-        cache.loaded = Arc::clone(&loaded_arc);
-        (loaded_set, loaded_arc)
+        if changed {
+            cache.chunks_dirty = true;
+            cache.loaded_dirty = true;
+        }
+    }
+
+    fn active_loaded_chunks_set(&self) -> Arc<FxHashSet<Vector2<i32>>> {
+        let mut cache = self
+            .active_loaded_chunks_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_active_loaded_chunks_cache(&mut cache);
+        if cache.chunks_dirty {
+            cache.chunks = Arc::new(cache.chunks_set.clone());
+            cache.chunks_dirty = false;
+        }
+        Arc::clone(&cache.chunks)
+    }
+
+    fn active_loaded_chunks_list(&self) -> ActiveLoadedChunkList {
+        let mut cache = self
+            .active_loaded_chunks_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_active_loaded_chunks_cache(&mut cache);
+        if cache.loaded_dirty {
+            cache.loaded = Arc::from(cache.loaded_vec.as_slice());
+            cache.loaded_dirty = false;
+        }
+        Arc::clone(&cache.loaded)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -4726,7 +4815,7 @@ impl World {
         const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
-        let (_, active_loaded) = self.active_loaded_chunks_snapshot();
+        let active_loaded = self.active_loaded_chunks_list();
         let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
         let t0 = dbg_timing.then(std::time::Instant::now);
         let tick_data = self

@@ -170,6 +170,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) loaded_chunk_deltas: Arc<SegQueue<LoadedChunkChange>>,
     pub loaded_chunks_gen: Arc<AtomicU64>,
     pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
     pub(crate) block_io_lock: IOLock,
@@ -483,6 +484,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunk_deltas: Arc::new(SegQueue::new()),
             loaded_chunks_gen: Arc::new(AtomicU64::new(0)),
             snapshot_epochs: Arc::default(),
             block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
@@ -1206,6 +1208,8 @@ impl Level {
         {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunk_deltas
+                .push(LoadedChunkChange::Loaded(pos));
             self.loaded_chunks_gen.fetch_add(1, Ordering::Release);
         }
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
@@ -1345,6 +1349,10 @@ impl Level {
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+    }
+
+    pub fn drain_loaded_chunk_deltas(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
+        std::iter::from_fn(|| self.loaded_chunk_deltas.pop())
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
