@@ -11233,7 +11233,15 @@ impl World {
         before: BlockStateId,
         after: BlockStateId,
     ) {
-        self.broadcast_destroy_block_particles(position, before, after, None);
+        // No player predicts machine destruction. Stock Java needs event 2001
+        // for the baked block sound as well as its particles.
+        self.broadcast_block_break_feedback(
+            position,
+            before,
+            after,
+            None,
+            WorldEvent::ParticlesAndSoundDestroyBlock,
+        );
         self.emit_game_event(
             pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
             position.to_centered_f64(),
@@ -11247,37 +11255,59 @@ impl World {
         new_state_id: BlockStateId,
         cause: Option<&Arc<Player>>,
     ) {
+        self.broadcast_block_break_feedback(
+            position,
+            broken_state_id,
+            new_state_id,
+            cause,
+            WorldEvent::ParticlesDestroyBlock,
+        );
+    }
+
+    fn broadcast_block_break_feedback(
+        &self,
+        position: &BlockPos,
+        broken_state_id: BlockStateId,
+        new_state_id: BlockStateId,
+        cause: Option<&Arc<Player>>,
+        native_event: WorldEvent,
+    ) {
         let broken_block = Block::from_state_id(broken_state_id);
         if !broken_block.is_air()
             && broken_state_id != new_state_id
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
-                let center = position.to_centered_f64();
-                let volume = profile.volume.midpoint(1.0);
-                let pitch = profile.pitch * 0.8;
-                if let Some(player) = cause {
-                    self.play_sound_raw_expect(
-                        player,
-                        profile.break_sound as u16,
-                        SoundCategory::Blocks,
-                        &center,
-                        volume,
-                        pitch,
-                    );
+            let java_event =
+                if let Some(profile) = broken_state_id.to_state().custom_sound_profile() {
+                    let center = position.to_centered_f64();
+                    let volume = profile.volume.midpoint(1.0);
+                    let pitch = profile.pitch * 0.8;
+                    if let Some(player) = cause {
+                        self.play_sound_raw_expect(
+                            player,
+                            profile.break_sound as u16,
+                            SoundCategory::Blocks,
+                            &center,
+                            volume,
+                            pitch,
+                        );
+                    } else {
+                        self.play_sound_fine(
+                            profile.break_sound,
+                            SoundCategory::Blocks,
+                            &center,
+                            volume,
+                            pitch,
+                        );
+                    }
+                    // The exact custom sound was already sent above.
+                    WorldEvent::ParticlesDestroyBlock
                 } else {
-                    self.play_sound_fine(
-                        profile.break_sound,
-                        SoundCategory::Blocks,
-                        &center,
-                        volume,
-                        pitch,
-                    );
-                }
-            }
+                    native_event
+                };
             let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+                java_event as i32,
                 *position,
                 broken_state_id.vanilla_view().as_u16().into(),
                 false,
