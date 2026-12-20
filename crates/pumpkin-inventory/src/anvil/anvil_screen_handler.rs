@@ -470,7 +470,12 @@ impl AnvilScreenHandler {
             if let Some(item_name) = &self.item_name
                 && !item_name.trim().is_empty()
             {
-                if item_name != &input_hover_name {
+                // The stock client echoes its prefilled registered-item label even when the
+                // player did not type. Never charge or persist that wire-only name as a rename.
+                if item_name != &input_hover_name
+                    && pumpkin_protocol::codec::item_stack_seralizer::implicit_wire_name(&input)
+                        != Some(item_name.as_str())
+                {
                     naming_cost = 1;
                     price += naming_cost;
                     result.set_custom_name(item_name.clone());
