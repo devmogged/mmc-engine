@@ -332,6 +332,7 @@ impl InventoryChangedPredicate {
     pub fn matches(
         &self,
         inventory: &[InventoryItemSnapshot<'_>],
+        changed: &[InventoryItemSnapshot<'_>],
         slots_full: usize,
         slots_empty: usize,
         slots_occupied: usize,
@@ -354,8 +355,15 @@ impl InventoryChangedPredicate {
             }
         }
 
+        // A single predicate is about the actual changed nonempty stack, not an unrelated
+        // matching stack still in the bag. Multiple predicates describe the whole inventory.
+        let candidates = if self.items.len() == 1 {
+            changed
+        } else {
+            inventory
+        };
         for item_pred in &self.items {
-            let matched = inventory
+            let matched = candidates
                 .iter()
                 .any(|(key, count, enchants)| item_pred.matches(key, *count, enchants));
             if !matched {
@@ -2602,12 +2610,14 @@ pub fn matches_item(
 pub fn matches_inventory_condition(
     cond: &Value,
     inventory: &[InventoryItemSnapshot<'_>],
+    changed: &[InventoryItemSnapshot<'_>],
     slots_full: usize,
     slots_empty: usize,
     slots_occupied: usize,
 ) -> bool {
     InventoryChangedPredicate::from_value(cond).matches(
         inventory,
+        changed,
         slots_full,
         slots_empty,
         slots_occupied,
