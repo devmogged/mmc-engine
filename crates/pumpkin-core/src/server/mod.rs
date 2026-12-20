@@ -457,7 +457,7 @@ impl Server {
                         unsafe extern "C" {
                             fn setpriority(which: i32, who: u32, prio: i32) -> i32;
                         }
-                        // PRIO_PROCESS = 0; keep chunk encoding/compression behind simulation ticks.
+                        // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
                         unsafe {
                             let _ = setpriority(0, 0, 10);
                         }
