@@ -37,15 +37,10 @@ fn inventory_slot(
     player: &Player,
     handler: &dyn ScreenHandler,
     menu_slot: usize,
-    revision: i32,
 ) -> Option<(usize, ItemStack)> {
     // Player menu: 0 result; 1..4 crafting; 5..8 armour; 9..44 storage/hotbar.
     // The matching native backing pointer and its own slot index are authoritative.
-    if !(9..=44).contains(&menu_slot)
-        || handler.sync_id() != 0
-        || !handler.can_use(player)
-        || handler.get_behaviour().revision.load(Ordering::Relaxed) as i32 != revision
-    {
+    if !(9..=44).contains(&menu_slot) || handler.sync_id() != 0 || !handler.can_use(player) {
         return None;
     }
     let slot = handler.get_behaviour().slots.get(menu_slot)?;
@@ -75,7 +70,7 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
             return None;
         }
         let screen = active.try_lock().ok()?;
-        let (index, clicked) = inventory_slot(player, &*screen, raw, revision)?;
+        let (index, clicked) = inventory_slot(player, &*screen, raw)?;
         let cursor = screen.get_behaviour().cursor_stack.try_lock().ok()?.clone();
         Some((index, clicked, cursor))
     })() else {
@@ -87,6 +82,8 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
     let Some(server) = player.world().server.upgrade() else {
         return true;
     };
+    // Recognize using actual contents, even if its packet revision is old. Deferring a
+    // recognized stale press to vanilla would let its predicted swap take effect.
     // Revalidate the original concrete screen, revision, slot and both stacks under the
     // transition lock. A registered proposal whose participants changed is never retried.
     let handled = server
@@ -98,7 +95,8 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
                     && !player.is_creative()
                     && !player.is_spectator()
                     && player.living_entity.is_alive()
-                    && inventory_slot(player, handler, raw, revision)
+                    && handler.get_behaviour().revision.load(Ordering::Relaxed) as i32 == revision
+                    && inventory_slot(player, handler, raw)
                         .is_some_and(|(i, live)| i == index && live.are_equal(&clicked))
             },
             |save, live, selection| {
