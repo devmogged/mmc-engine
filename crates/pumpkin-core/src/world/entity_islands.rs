@@ -414,6 +414,31 @@ pub(crate) enum BlockWriteCheck {
     Contact,
 }
 
+const MOD_BEHAVIOR_OVERRIDES: u32 = crate::entity::mob::carrier_behavior::TICK
+    | crate::entity::mob::carrier_behavior::TRAVEL
+    | crate::entity::mob::carrier_behavior::REPLACE_TRAVEL
+    | crate::entity::mob::carrier_behavior::GROUND_MOVEMENT
+    | crate::entity::mob::carrier_behavior::MOVE_CONTROL;
+
+fn mob_conservative_writes_blocks(mob: &dyn crate::entity::mob::Mob) -> bool {
+    let me = mob.get_mob_entity();
+    if me.carrier_behavior_disabled(MOD_BEHAVIOR_OVERRIDES) {
+        !me.carrier_behavior_disabled(crate::entity::mob::carrier_behavior::NO_BLOCK_WRITES)
+    } else {
+        mob.conservative_writes_blocks()
+    }
+}
+
+fn mob_conservative_body_margin(mob: &dyn crate::entity::mob::Mob) -> Option<f64> {
+    let me = mob.get_mob_entity();
+    if me.carrier_behavior_disabled(MOD_BEHAVIOR_OVERRIDES) {
+        me.carrier_behavior_disabled(crate::entity::mob::carrier_behavior::LOCAL_REACH)
+            .then_some(2.5)
+    } else {
+        mob.conservative_body_margin()
+    }
+}
+
 impl EntityReach {
     #[must_use]
     pub(crate) fn block_write_check(&self, entity: &dyn EntityBase) -> BlockWriteCheck {
@@ -422,9 +447,13 @@ impl EntityReach {
             // Chest carts change blocks only through contact callbacks along their move. Knockback
             // before their turn isn't clamped vertically, so the whole body counts.
             Self::Conservative(reach)
-                if entity.get_entity().entity_type == &EntityType::CHEST_MINECART
-                    && entity.cast_any().is::<AbstractMinecart>()
-                    && reach.links.is_empty() =>
+                if reach.links.is_empty()
+                    && ((entity.get_entity().entity_type == &EntityType::CHEST_MINECART
+                        && entity.cast_any().is::<AbstractMinecart>())
+                        || entity.get_mob().is_some_and(|mob| {
+                            !mob_conservative_writes_blocks(mob)
+                                && mob_conservative_body_margin(mob).is_some()
+                        })) =>
             {
                 let world = entity.get_entity().world.load();
                 if world
@@ -463,11 +492,15 @@ impl EntityReach {
                 .get_mob()
                 .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
         // A TNT cart set off by a push or a hit still keeps its blast inside the island.
-        let margin = config.unaudited_reach.max(
-            minecart
-                .and_then(AbstractMinecart::explosion_reach)
-                .unwrap_or(0.0),
-        );
+        let margin = entity
+            .get_mob()
+            .and_then(mob_conservative_body_margin)
+            .unwrap_or(config.unaudited_reach)
+            .max(
+                minecart
+                    .and_then(AbstractMinecart::explosion_reach)
+                    .unwrap_or(0.0),
+            );
         let body_radius = movement + margin;
         let follow_range = entity.get_living_entity().map_or(0.0, |living| {
             living

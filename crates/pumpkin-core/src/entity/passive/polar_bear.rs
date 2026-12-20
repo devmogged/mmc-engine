@@ -212,6 +212,14 @@ impl NeutralMob for PolarBearEntity {
 }
 
 impl Mob for PolarBearEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.0)
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         if AgeableMob::is_baby(self) {
             Some(Sound::EntityPolarBearAmbientBaby)

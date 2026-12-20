@@ -234,6 +234,15 @@ impl crate::entity::custom_sound::CustomSound for ParrotEntity {
 }
 
 impl Mob for ParrotEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        use super::tamable::TamableAnimal;
+        (!self.is_tame()).then_some(2.0)
+    }
+
     fn can_fly_to_owner(&self) -> bool {
         true
     }
