@@ -3690,7 +3690,7 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let (mut reports, mut block_write_checks) = if tickable.len() >= 1_024 {
+                    let (reports, block_write_checks) = if tickable.len() >= 1_024 {
                         let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
                             .par_chunks(256)
                             .map_init(
