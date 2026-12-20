@@ -486,10 +486,10 @@ impl EntityReach {
         // `body` and `block_writes` tight prevents modded/conservative mobs with large
         // follow ranges from chaining into a single giant island.
         let mut reach = TickReach::conservative(&body, body_radius, links_of(entity));
+        let sense_blocks = sense_radius.max(body_radius + BLOCK_UPDATE_REACH);
         if follow_range > 0.0 {
             reach.entities = body.expand(sense_radius, sense_radius, sense_radius);
             reach.players = body.expand(sense_radius, sense_radius, sense_radius);
-            let sense_blocks = sense_radius + BLOCK_UPDATE_REACH;
             reach.block_reads = body.expand(sense_blocks, sense_blocks, sense_blocks);
         }
         if let Some(mob) = entity.get_mob() {
@@ -499,7 +499,7 @@ impl EntityReach {
                     .load()
                     .expand(player_radius, player_radius, player_radius);
             let block_radius = mob.conservative_block_read_radius() + movement;
-            if block_radius > sense_radius + BLOCK_UPDATE_REACH {
+            if block_radius > sense_blocks {
                 reach.block_reads =
                     base.bounding_box
                         .load()
