@@ -923,6 +923,51 @@ pub struct PlayerBreakRequest<'a> {
     pub drop: bool,
 }
 
+impl PlayerBreakRequest<'_> {
+    /// Roll the real clicked shell inside an already authorized mining decision,
+    /// never a synthetic tool or an arbitrary position. XP and interception
+    /// need native post-commit handling and are outside this ground-only path.
+    #[must_use]
+    pub fn collect_ordinary_ground_loot(&self, tool: &ItemStack) -> Option<Vec<ItemStack>> {
+        let world = self.player.world();
+        if !self.allowed
+            || !std::ptr::eq(self.world, world.as_ref())
+            || self.state.is_vanilla()
+            || world.get_block_state_id_if_loaded(&self.position) != Some(self.state)
+            || self.state.to_block().experience.is_some()
+            || crate::block::player_mined_loot_hook(tool).is_some()
+            || crate::entity::player::mining_overflow::captures_mined_drops(tool)
+        {
+            return None;
+        }
+        let held = self.player.inventory().held_item();
+        if held.uid != tool.uid
+            || held.item.id != tool.item.id
+            || held.item_count != tool.item_count
+            || !held.are_items_and_components_equal(tool)
+        {
+            return None;
+        }
+        if !self.drop || !world.level_info.load().game_rules.block_drops {
+            return Some(Vec::new());
+        }
+        let params = loot::LootContextParameters {
+            world: Some(&world),
+            tool: (!tool.is_empty()).then(|| tool.clone()),
+            block_state: Some(self.state.to_state()),
+            position: Some(self.position.to_f64()),
+            killed_by_player: Some(true),
+            ..Default::default()
+        };
+        Some(crate::block::collect_loot(
+            &world,
+            self.state.to_block(),
+            &self.position,
+            &params,
+        ))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlayerBreakOutcome {
     Pass,
