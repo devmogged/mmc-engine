@@ -182,6 +182,14 @@ impl AgeableMob for HoglinEntity {
 
 // TODO: vanilla hoglins are `Animal`s: crimson fungus breeds adults and grows babies.
 impl Mob for HoglinEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn can_be_leashed(&self) -> bool {
         true
     }

@@ -48,6 +48,14 @@ impl SkeletonEntity {
 }
 
 impl Mob for SkeletonEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     /// Vanilla `Skeleton.tick` ticks the freezing tracker before the living entity tick.
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         self.freezing.tick_conversion(

@@ -422,6 +422,12 @@ const MOD_BEHAVIOR_OVERRIDES: u32 = crate::entity::mob::carrier_behavior::TICK
 
 fn mob_conservative_writes_blocks(mob: &dyn crate::entity::mob::Mob) -> bool {
     let me = mob.get_mob_entity();
+    if me
+        .living_entity
+        .has_effect(&pumpkin_data::effect::StatusEffect::WEAVING)
+    {
+        return true;
+    }
     if me.carrier_behavior_disabled(MOD_BEHAVIOR_OVERRIDES) {
         !me.carrier_behavior_disabled(crate::entity::mob::carrier_behavior::NO_BLOCK_WRITES)
     } else {

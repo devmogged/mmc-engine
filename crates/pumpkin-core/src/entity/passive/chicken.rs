@@ -217,6 +217,14 @@ impl Animal for ChickenEntity {
 }
 
 impl Mob for ChickenEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn mob_is_flapping(&self) -> bool {
         self.get_entity().fly_dist.load() > self.next_flap.load()
     }

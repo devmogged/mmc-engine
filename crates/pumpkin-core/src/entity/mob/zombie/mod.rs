@@ -783,6 +783,9 @@ macro_rules! zombie_mob_hooks {
             self.$base.killed_entity(self, killed)
         }
 
+        fn conservative_body_margin(&self) -> Option<f64> {
+            Some(2.5)
+        }
         fn has_global_tick_reach(&self) -> bool {
             self.$base.has_global_tick_reach()
         }

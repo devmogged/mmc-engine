@@ -299,6 +299,14 @@ impl CustomSound for SlimeEntity {
 }
 
 impl Mob for SlimeEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn xp_reward(&self) -> u32 {
         u32::try_from(self.get_size()).unwrap_or(0)
     }

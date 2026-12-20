@@ -188,6 +188,14 @@ impl NeutralMob for WolfEntity {
 }
 
 impl Mob for WolfEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+    fn conservative_body_margin(&self) -> Option<f64> {
+        use super::tamable::TamableAnimal;
+        (!self.is_tame()).then_some(2.5)
+    }
+
     fn can_be_leashed(&self) -> bool {
         !self.is_angry()
     }

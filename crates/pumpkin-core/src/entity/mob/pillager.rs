@@ -145,6 +145,14 @@ impl PillagerEntity {
 }
 
 impl Mob for PillagerEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     // Raid banners going into the inventory are not handled yet.
     fn pick_up_item(&self, item: &crate::entity::item::ItemEntity) {
         let is_banner = item

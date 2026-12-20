@@ -116,6 +116,14 @@ impl crate::entity::ageable::AgeableMob for OcelotEntity {
 }
 
 impl Mob for OcelotEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn as_ageable(&self) -> Option<&dyn crate::entity::ageable::AgeableMob> {
         Some(self)
     }

@@ -170,6 +170,14 @@ impl CustomSound for DolphinEntity {
 }
 
 impl Mob for DolphinEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn has_global_tick_reach(&self) -> bool {
         let entity = self.get_entity();
         entity.has_vehicle() || entity.has_passengers() || entity.is_leashed()
