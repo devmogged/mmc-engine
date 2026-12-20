@@ -612,7 +612,11 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     }
     if let Some(living) = entity.get_living_entity() {
         // Kill credit on death.
-        links.extend(living.player_kill_credit_id());
+        links.extend(
+            living
+                .get_last_hurt_by_player()
+                .map(|player| player.get_entity().entity_id),
+        );
         links.extend(living.get_last_hurt_by_mob_id().filter(|id| *id != 0));
         // Last damaged target is checked for death during the living tick.
         links.extend(living.get_last_hurt_mob().map(|(id, _)| id));

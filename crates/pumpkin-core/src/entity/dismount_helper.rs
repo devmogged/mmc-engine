@@ -38,7 +38,7 @@ fn safe_floor(
     pos: &BlockPos,
     check_dangerous: bool,
 ) -> Option<Vector3<f64>> {
-    if check_dangerous && is_block_dangerous(entity_type, world.get_block_state(pos)) {
+    if check_dangerous && is_block_dangerous(Some(entity_type), world.get_block_state(pos)) {
         return None;
     }
 
@@ -49,7 +49,7 @@ fn safe_floor(
 
     if check_dangerous
         && floor_height <= 0.0
-        && is_block_dangerous(entity_type, world.get_block_state(&pos.down()))
+        && is_block_dangerous(Some(entity_type), world.get_block_state(&pos.down()))
     {
         return None;
     }

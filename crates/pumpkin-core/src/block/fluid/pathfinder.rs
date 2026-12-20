@@ -9,9 +9,11 @@ use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
 /// Checks if a position has a hole (downward flow opportunity) below it.
-fn is_hole(world: &Arc<World>, pos: &BlockPos) -> bool {
+fn is_hole(world: &Arc<World>, fluid: &'static Fluid, pos: &BlockPos) -> bool {
     let below_pos = pos.down();
-    physics::can_be_replaced(world.get_block(&below_pos))
+    let below_state = world.get_block_state(&below_pos);
+    let below_block = Block::from_state_id(below_state.id);
+    physics::can_be_replaced(below_state, below_block, fluid)
 }
 
 /// Determines valid spread directions for fluid flow using hole-first priority.
@@ -45,7 +47,7 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
         let side_fluid_props = fluid_impl.get_effective_props(fluid, side_state_id);
 
         // Check if we can pass through (not a solid source block or waterlogged)
-        if !physics::can_be_replaced(side_block)
+        if !physics::can_be_replaced(side_state, side_block, fluid)
             || side_fluid_props
                 .as_ref()
                 .is_some_and(|p| p.level == Level::L8 && p.falling != Falling::True)
@@ -58,8 +60,9 @@ pub fn get_spread<T: FlowingFluid + Sync + ?Sized>(
             continue;
         };
 
-        // Holes get distance 0
-        let slope_dist = if is_hole(world, &side_pos) {
+        // Holes get distance 0; if a hole was already found (min_dist == 0),
+        // any non-hole direction has distance >= 1 and can never tie or beat it.
+        let slope_dist = if is_hole(world, fluid, &side_pos) {
             0
         } else if min_dist == 0 {
             continue;
@@ -187,7 +190,9 @@ fn search<const MAX_REACH: i32, const CELLS: usize>(
         let (pos, distance) = queue[head];
         head += 1;
 
-        if physics::can_be_replaced(world.get_block(&pos.down())) {
+        let below_state = world.get_block_state(&pos.down());
+        let below_block = Block::from_state_id(below_state.id);
+        if physics::can_be_replaced(below_state, below_block, fluid) {
             return distance;
         }
         if distance == reach {
@@ -207,7 +212,7 @@ fn search<const MAX_REACH: i32, const CELLS: usize>(
 
             let next_state = world.get_block_state(&next_pos);
             let next_block = Block::from_state_id(next_state.id);
-            if !physics::can_be_replaced(next_block) {
+            if !physics::can_be_replaced(next_state, next_block, fluid) {
                 continue;
             }
 

@@ -248,7 +248,7 @@ impl Behavior for LongJump {
             return false;
         };
         if is_block_dangerous(
-            entity.entity_type,
+            Some(entity.entity_type),
             tick.world.get_block_state(&landing.down()),
         ) || !(has_line_of_sight(tick, landing.to_centered_f64())
             || has_line_of_sight(tick, landing.up_height(4).to_centered_f64()))

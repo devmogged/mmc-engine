@@ -255,7 +255,7 @@ impl JavaClient {
             if matches!(pre_result, BlockActionResult::SuccessServer) {
                 player.swing_hand(hand, true);
             }
-            sync_used_hand_item(player, hand, slot_index, &before, item);
+            sync_used_hand_item(player, hand, slot_index, &before, &item);
             return Ok(pre_result);
         };
 
@@ -293,7 +293,7 @@ impl JavaClient {
                         // placing a block) even though the native callback kept the stack.
                         player.resync_predicted_hand(hand);
                     } else {
-                        sync_used_hand_item(player, hand, slot_index, &before, item);
+                        sync_used_hand_item(player, hand, slot_index, &before, &item);
                     }
                 }
 
@@ -419,7 +419,7 @@ impl JavaClient {
                 hand,
                 slot_index,
                 pair_hand_after.as_ref().unwrap_or(&before),
-                item,
+                &item,
             );
         }
         if let Some(placed_position) = placed_position

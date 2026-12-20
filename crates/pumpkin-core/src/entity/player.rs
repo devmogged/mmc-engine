@@ -6744,6 +6744,7 @@ impl Player {
                 .add_raw(0.0, self.bedrock_y_offset(), 0.0)
                 .to_f32_lossy();
         }
+        client.teleport_sent_pos.store(packet.position);
         client.try_enqueue_client_packet(&packet);
     }
 

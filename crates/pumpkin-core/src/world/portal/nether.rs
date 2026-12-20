@@ -37,11 +37,29 @@ impl PortalSearchResult {
         }
     }
 
-    /// The yaw turn when teleporting from a portal on `source_axis` to this one.
-    /// Vanilla `createDimensionTransition` turns by 90 for either change of axis.
+    /// Calculates the yaw adjustment when teleporting between portals with different axes.
+    /// Returns the new yaw value for the entity.
     #[must_use]
-    pub fn teleport_yaw_turn(&self, source_axis: HorizontalAxis) -> f32 {
-        if source_axis == self.axis { 0.0 } else { 90.0 }
+    pub fn calculate_teleport_yaw(
+        &self,
+        current_yaw: f32,
+        source_axis: Option<HorizontalAxis>,
+    ) -> f32 {
+        let Some(src_axis) = source_axis else {
+            return current_yaw;
+        };
+
+        if src_axis == self.axis {
+            return current_yaw;
+        }
+
+        // Axis changed, rotate yaw by 90 degrees
+        // X axis portal faces East/West, Z axis portal faces North/South
+        match (src_axis, self.axis) {
+            (HorizontalAxis::X, HorizontalAxis::Z) => current_yaw + 90.0,
+            (HorizontalAxis::Z, HorizontalAxis::X) => current_yaw - 90.0,
+            _ => current_yaw,
+        }
     }
 
     #[must_use]

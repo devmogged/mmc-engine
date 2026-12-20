@@ -799,20 +799,20 @@ impl PathNavigation {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         };
-        if new_path.same_as(self.path.as_ref())
+        if new_path.same_as(self.path.as_deref())
             && let Some(existing) = &self.path
         {
             new_path.set_next_node_index(existing.get_next_node_index());
         }
         self.install_path(new_path, entity);
-        if self.path.as_ref().is_none_or(Path::is_done) {
+        if self.path.as_deref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         }
         if trim {
             self.trim_path(entity);
         }
-        if self.path.as_ref().is_none_or(Path::is_done) {
+        if self.path.as_deref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         }

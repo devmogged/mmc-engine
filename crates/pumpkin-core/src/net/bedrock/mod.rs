@@ -242,6 +242,8 @@ pub struct BedrockClient {
     last_latency_send: AtomicCell<Instant>,
     /// Inputs since the last teleport without handling it. Resent past a threshold.
     pub teleport_unconfirmed_inputs: AtomicU32,
+    /// The f32 position the last teleport sent; a confirming input must reach it.
+    pub teleport_sent_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f32>>,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
@@ -306,6 +308,7 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
+            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
@@ -372,6 +375,7 @@ impl BedrockClient {
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
+            teleport_sent_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),

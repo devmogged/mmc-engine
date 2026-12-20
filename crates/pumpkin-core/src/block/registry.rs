@@ -1403,9 +1403,11 @@ impl BlockRegistry {
                 return Err(BlockPlacingError::InvalidGamemode);
             }
             pumpkin_util::GameMode::Adventure => {
-                let can_place = held_stack
-                    .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
-                    .is_some_and(|comp| comp.matches_block(clicked_block));
+                let can_place = held_stack.as_ref().is_some_and(|stack| {
+                    stack
+                        .get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
+                        .is_some_and(|comp| comp.matches_block(clicked_block))
+                });
                 if !can_place {
                     return Err(BlockPlacingError::InvalidGamemode);
                 }
@@ -1817,8 +1819,10 @@ impl BlockRegistry {
                     }
                 }
             }
-            if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
-                block_entity.apply_item_components(held_stack);
+            if let Some(block_entity) = world.get_block_entity(&final_block_pos)
+                && let Some(stack) = &held_stack
+            {
+                block_entity.apply_item_components(stack);
             }
         }
 
@@ -1850,24 +1854,26 @@ impl BlockRegistry {
         let position = final_block_pos.to_centered_f64();
         let volume = f32::midpoint(sound.volume, 1.0);
         let pitch = sound.pitch * 0.8;
-        if exact_target || source_stack.is_some() || placed_block.id.as_u16() >= BlockId::COUNT {
-            // The stock client cannot predict detached or alternate-stack placement.
-            world.play_sound_fine(
-                sound.place_sound,
-                SoundCategory::Blocks,
-                &position,
-                volume,
-                pitch,
-            );
-        } else {
-            world.play_sound_raw_expect(
-                player,
-                sound.place_sound as u16,
-                SoundCategory::Blocks,
-                &position,
-                volume,
-                pitch,
-            );
+        if let Some(place_sound) = sound.place_sound {
+            if exact_target || source_stack.is_some() || placed_block.id.as_u16() >= BlockId::COUNT {
+                // The stock client cannot predict detached or alternate-stack placement.
+                world.play_sound_fine(
+                    place_sound,
+                    SoundCategory::Blocks,
+                    &position,
+                    volume,
+                    pitch,
+                );
+            } else {
+                world.play_sound_raw_expect(
+                    player,
+                    place_sound as u16,
+                    SoundCategory::Blocks,
+                    &position,
+                    volume,
+                    pitch,
+                );
+            }
         }
 
         world.emit_game_event_with_context(

@@ -720,7 +720,13 @@ impl HopperBlockEntity {
                 continue;
             }
             if world.cancelled_by_plugin(|| {
-                InventoryMoveItemEvent::new(pos, destination, item.item.registry_key.to_string(), 1)
+                InventoryMoveItemEvent::new(
+                    world.clone(),
+                    pos,
+                    destination,
+                    item.item.registry_key.to_string(),
+                    1,
+                )
             }) {
                 continue;
             }

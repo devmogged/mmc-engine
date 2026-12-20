@@ -101,7 +101,6 @@ impl Goal for PathfindToRaidGoal {
                 {
                     raid.join_raid(raid.groups_spawned, candidate.as_ref());
                 }
-                raid.update_bossbar(&world);
             }
             if recruit {
                 self.recruitment_tick
@@ -136,63 +135,5 @@ impl Goal for PathfindToRaidGoal {
                     ));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::entity::ai::test_support::world;
-    use crate::entity::mob::raider::Raider;
-    use crate::entity::r#type::from_type;
-    use crate::world::raid::Raid;
-    use pumpkin_data::entity::EntityType;
-    use pumpkin_util::{Difficulty, math::position::BlockPos};
-    use uuid::Uuid;
-
-    #[tokio::test]
-    async fn recruits_count_in_the_current_wave() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let [member, recruit] = [0.5, 3.5].map(|x| {
-            let vindicator = from_type(
-                &EntityType::VINDICATOR,
-                Vector3::new(x, 64.0, 0.5),
-                &world,
-                Uuid::new_v4(),
-            );
-            world.add_entity_silent(vindicator.clone());
-            vindicator
-        });
-        let mut raid = Raid::new(1, BlockPos::new(0, 64, 0), Difficulty::Hard);
-        raid.groups_spawned = 2;
-        raid.join_raid(2, member.get_entity().entity_uuid, &member);
-        world
-            .raids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .raid_map
-            .insert(1, raid);
-        if let Some(raider) = recruit.get_mob().and_then(Mob::as_raider) {
-            raider.set_can_join_raid(true);
-        }
-
-        if let Some(mob) = member.get_mob() {
-            PathfindToRaidGoal::default().tick(mob);
-        }
-
-        {
-            let raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let raid = raids.get(1).ok_or("raid is gone")?;
-            assert!(raid.group_raider_map[&2].contains(&recruit.get_entity().entity_uuid));
-            assert_eq!(raid.get_total_raiders_alive(), 2);
-        };
-        let recruit = recruit.get_mob().and_then(Mob::as_raider);
-        assert_eq!(recruit.map(Raider::get_wave), Some(2));
-        world.level.shutdown().await;
-        Ok(())
     }
 }

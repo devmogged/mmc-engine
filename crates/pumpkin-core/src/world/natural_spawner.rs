@@ -368,11 +368,11 @@ impl SpawnEntry {
     ) -> bool {
         match self {
             Self::Vanilla(_, entity_type) => {
-                check_spawn_rules(entity_type, world, pos, is_thundering, reason)
+                check_spawn_rules(entity_type, world.as_ref(), pos, is_thundering, reason)
             }
             Self::Embedder(spawn) => {
                 (!spawn.carrier_rules
-                    || check_spawn_rules(spawn.carrier, world, pos, is_thundering, reason))
+                    || check_spawn_rules(spawn.carrier, world.as_ref(), pos, is_thundering, reason))
                     && EMBEDDER_SPAWNS
                         .get()
                         .is_some_and(|spawns| (spawns.check)(world, &spawn, pos, reason))
@@ -431,19 +431,20 @@ pub fn spawn_pending_generation(world: &Arc<World>) {
     let mut groups = rustc_hash::FxHashMap::<u64, bool>::default();
     for (entry, group, candidates) in ready {
         for (position, check_pos) in candidates {
+            let reason = EntitySpawnReason::ChunkGeneration(world.get_biome(&check_pos));
             if world.is_space_empty(entry.spawn_bounds(position))
-                && entry.check_rules(world, &check_pos, false, EntitySpawnReason::ChunkGeneration)
+                && entry.check_rules(world, &check_pos, false, reason)
                 && let Some(entity) = entry.create(world, position)
             {
                 entity
                     .get_entity()
                     .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-                entry.prepare_spawn(&entity, world, EntitySpawnReason::ChunkGeneration, None);
+                entry.prepare_spawn(&entity, world, reason, None);
                 world.spawn_entity_non_save(entity.clone());
                 entry.spawned(
                     world,
                     entity.as_ref(),
-                    EntitySpawnReason::ChunkGeneration,
+                    reason,
                     group,
                     groups.entry(group).or_default(),
                 );
@@ -1724,7 +1725,7 @@ fn spawn_category_for_position_fast(
                             f64::from(spawn_category(entity.as_ref()).despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
-                            && mob.check_spawn_obstruction(world)
+                            && mob.check_spawn_obstruction(world.as_ref())
                     });
 
                     if is_valid_for_mob {

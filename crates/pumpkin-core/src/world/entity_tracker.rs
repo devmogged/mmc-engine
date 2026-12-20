@@ -322,7 +322,7 @@ impl TrackedEntity {
         use pumpkin_protocol::codec::var_uint::VarUInt;
         use pumpkin_protocol::serial::PacketRead as _;
         if VarUInt::read(&mut payload).ok()?.0 as i32
-            != pumpkin_protocol::bedrock::client::player_list::CPlayerList::PACKET_ID
+            != <pumpkin_protocol::bedrock::client::player_list::CPlayerList as pumpkin_protocol::packet::Packet>::PACKET_ID
         {
             return None;
         }
@@ -345,10 +345,9 @@ impl TrackedEntity {
     ) -> Option<bytes::Bytes> {
         use pumpkin_protocol::codec::var_uint::VarUInt;
         use pumpkin_protocol::serial::PacketWrite as _;
-        let Some(mut entries) = Self::player_list_entries(&data) else {
-            return Some(data);
-        };
-        if !entries.any(|(kind, id, _)| kind == action && id == uuid) {
+        let listed = Self::player_list_entries(&data)
+            .is_some_and(|mut entries| entries.any(|(kind, id, _)| kind == action && id == uuid));
+        if !listed {
             return Some(data);
         }
         let mut kept = Vec::new();
@@ -363,7 +362,7 @@ impl TrackedEntity {
             return None;
         }
         let mut packet = Vec::new();
-        VarUInt(pumpkin_protocol::bedrock::client::player_list::CPlayerList::PACKET_ID as u32)
+        VarUInt(<pumpkin_protocol::bedrock::client::player_list::CPlayerList as pumpkin_protocol::packet::Packet>::PACKET_ID as u32)
             .write(&mut packet)
             .ok()?;
         VarUInt(count).write(&mut packet).ok()?;
@@ -1885,6 +1884,34 @@ impl TrackedEntity {
             None
         });
         World::broadcast_bedrock_grouped(packet, recipients);
+    }
+
+    /// Sends a warden vibration to the Bedrock viewers `nearby` accepts; `true` if any got it.
+    pub(crate) fn send_warden_vibration(
+        &self,
+        signal: &pumpkin_protocol::bedrock::client::level_event::CVibrationSignal,
+        nearby: impl Fn(&Player) -> bool,
+    ) -> bool {
+        if !self.has_bedrock_watchers() {
+            return false;
+        }
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut recipients = seen_by
+            .values()
+            .filter(|player| nearby(player))
+            .filter_map(|player| match player.client.as_ref() {
+                ClientPlatform::Bedrock(client) => Some(client),
+                _ => None,
+            })
+            .peekable();
+        if recipients.peek().is_none() {
+            return false;
+        }
+        World::broadcast_bedrock_grouped(signal, recipients);
+        true
     }
 
     pub fn send_to_tracking_players_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(

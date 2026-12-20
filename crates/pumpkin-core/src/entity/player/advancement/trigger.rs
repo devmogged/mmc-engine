@@ -330,7 +330,6 @@ impl Player {
             }
             awards
         };
-        drop(adv);
 
         drop(adv);
         for (player, advancement, award) in to_finish {

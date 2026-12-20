@@ -852,6 +852,7 @@ impl Generator<'_, '_> {
                                     format!("minecraft:{raw_tag}")
                                 };
                                 tag::get_tag_values(RegistryKey::Instrument, &tag_key)
+                                    .map(|vals| vals.iter().collect::<Vec<_>>())
                                     .filter(|vals| !vals.is_empty())
                                     .map(|vals| {
                                         let idx =
@@ -974,73 +975,6 @@ impl Generator<'_, '_> {
                             candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
                         let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
                         apply_loot_enchantment(&mut stack, enc, level, false);
-                    }
-                    LootFunctionKind::EnchantWithLevels { levels, options } => {
-                        use pumpkin_data::data_component_impl::EnchantableImpl;
-
-                        let mut template = ItemStack::new(1, stack.item);
-                        template.patch = std::mem::take(&mut stack.patch);
-                        let enchantability = template
-                            .get_data_component::<EnchantableImpl>()
-                            .map_or(0, |e| e.value);
-                        stack.patch = template.patch;
-                        if enchantability <= 0 {
-                            continue;
-                        }
-                        let base_cost = self.number_int(levels);
-                        let mut level = base_cost
-                            + 1
-                            + self.rng.next_bounded_i32(enchantability / 4 + 1)
-                            + self.rng.next_bounded_i32(enchantability / 4 + 1);
-                        let bonus = (self.rng.next_f32() + self.rng.next_f32() - 1.0) * 0.15;
-                        level = ((level as f32 + level as f32 * bonus).round() as i32).max(1);
-
-                        let is_book = stack.item == &Item::BOOK;
-                        let mut available: Vec<(&'static pumpkin_data::Enchantment, i32)> =
-                            resolve_enchantment_options(&options)
-                                .into_iter()
-                                .filter(|enc| is_book || enc.can_enchant(stack.item))
-                                .filter_map(|enc| {
-                                    (1..=enc.max_level)
-                                        .rev()
-                                        .find(|&cand_level| {
-                                            (enc.min_cost.calculate(cand_level)
-                                                ..=enc.max_cost.calculate(cand_level))
-                                                .contains(&level)
-                                        })
-                                        .map(|cand_level| (enc, cand_level))
-                                })
-                                .collect();
-                        if available.is_empty() {
-                            continue;
-                        }
-
-                        let mut chosen = Vec::new();
-                        while !available.is_empty() {
-                            let total_weight: i32 =
-                                available.iter().map(|(enc, _)| enc.weight).sum();
-                            if total_weight <= 0 {
-                                break;
-                            }
-                            let mut roll = self.rng.next_bounded_i32(total_weight);
-                            let idx = available
-                                .iter()
-                                .position(|(enc, _)| {
-                                    roll -= enc.weight;
-                                    roll < 0
-                                })
-                                .unwrap_or(0);
-                            let (enc, enc_level) = available[idx];
-                            chosen.push((enc, enc_level));
-                            if self.rng.next_bounded_i32(50) > level {
-                                break;
-                            }
-                            available.retain(|(cand, _)| cand.are_compatible(enc));
-                            level /= 2;
-                        }
-                        for (enc, enc_level) in chosen {
-                            apply_loot_enchantment(&mut stack, enc, enc_level, false);
-                        }
                     }
                     LootFunctionKind::SetEnchantments { enchantments, add } => {
                         for (name, level_provider) in enchantments.iter() {

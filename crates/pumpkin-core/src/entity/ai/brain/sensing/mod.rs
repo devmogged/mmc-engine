@@ -152,11 +152,11 @@ impl SensorType {
             Self::ArmadilloScareDetected => {
                 armadillo_scare_detected::ArmadilloScareDetectedSensor.requires()
             }
-            Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
-            Self::PiglinBruteSpecific => Box::new(piglin_specific::PiglinBruteSpecificSensor),
-            Self::HoglinSpecific => Box::new(hoglin_specific::HoglinSpecificSensor),
-            Self::WardenEntity => Box::new(warden_entity::WardenEntitySensor),
-            Self::BreezeAttackEntity => Box::new(breeze_attackables::BreezeAttackEntitySensor),
+            Self::PiglinSpecific => piglin_specific::PiglinSpecificSensor.requires(),
+            Self::PiglinBruteSpecific => piglin_specific::PiglinBruteSpecificSensor.requires(),
+            Self::HoglinSpecific => hoglin_specific::HoglinSpecificSensor.requires(),
+            Self::WardenEntity => warden_entity::WardenEntitySensor.requires(),
+            Self::BreezeAttackEntity => breeze_attackables::BreezeAttackEntitySensor.requires(),
         }
     }
 
@@ -213,6 +213,11 @@ impl SensorEntry {
                 SensorType::IsInWater => is_in_water::IsInWaterSensor.do_tick(tick),
                 SensorType::NearestAdult => adult::AdultSensor.do_tick(tick),
                 SensorType::NearestAdultAnyType => adult::AdultSensorAnyType.do_tick(tick),
+                SensorType::PiglinSpecific => piglin_specific::PiglinSpecificSensor.do_tick(tick),
+                SensorType::PiglinBruteSpecific => piglin_specific::PiglinBruteSpecificSensor.do_tick(tick),
+                SensorType::HoglinSpecific => hoglin_specific::HoglinSpecificSensor.do_tick(tick),
+                SensorType::WardenEntity => warden_entity::WardenEntitySensor.do_tick(tick),
+                SensorType::BreezeAttackEntity => breeze_attackables::BreezeAttackEntitySensor.do_tick(tick),
                 SensorType::NearestBed => self
                     .nearest_bed
                     .get_or_insert_with(Box::default)

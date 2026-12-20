@@ -163,7 +163,9 @@ pub trait FlowingFluid: Send + Sync {
         props: &FlowingFluidProperties,
     ) {
         let below_pos = block_pos.down();
-        let is_hole = physics::can_be_replaced(world.get_block(&below_pos));
+        let below_state = world.get_block_state(&below_pos);
+        let below_block = Block::from_state_id(below_state.id);
+        let is_hole = physics::can_be_replaced(below_state, below_block, fluid);
 
         // Try to flow down first
         if is_hole {
@@ -366,7 +368,11 @@ pub trait FlowingFluid: Send + Sync {
         } else {
             // Replace non-fluid blocks
             if fluid.id < Fluid::VANILLA_COUNT {
-                if world.get_block(pos).id != Block::AIR.id
+                let occupied = world.get_block(pos).id != Block::AIR.id;
+                if occupied {
+                    self.before_destroying_block(world, pos);
+                }
+                if occupied
                     && world
                         .break_block(pos, None, BlockFlags::NOTIFY_ALL)
                         .is_none()
@@ -375,6 +381,7 @@ pub trait FlowingFluid: Send + Sync {
                     return;
                 }
             } else if !expected.to_state().is_air() {
+                self.before_destroying_block(world, pos);
                 if world
                     .break_block_if_state(pos, expected, BlockFlags::NOTIFY_ALL, None)
                     .is_none()
@@ -385,7 +392,6 @@ pub trait FlowingFluid: Send + Sync {
             }
         }
 
-        // Before the replaced block breaks, so a cancel leaves it in place.
         // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
         let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
@@ -396,13 +402,6 @@ pub trait FlowingFluid: Send + Sync {
         );
         if world.fire_block_event(pos, replaced, event).is_none() {
             return;
-        }
-        // Replace non-fluid blocks
-        if self.get_effective_props(fluid, current_state_id).is_none()
-            && replaced.id != Block::AIR.id
-        {
-            self.before_destroying_block(world, pos);
-            world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
 
         if !write_flow_state(world, fluid, pos, expected, state_id) {

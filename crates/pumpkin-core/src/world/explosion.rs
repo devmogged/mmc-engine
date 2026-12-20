@@ -1376,7 +1376,7 @@ impl<'a> Explosion<'a> {
         Some(count)
     }
 
-    fn allow_block_damage(&self, world: &World) -> bool {
+    fn allow_block_damage(&self, world: &Arc<World>) -> bool {
         if matches!(
             self.block_interaction,
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
@@ -1389,7 +1389,11 @@ impl<'a> Explosion<'a> {
             };
             if world.cancelled_by_plugin(|| {
                 crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
-                    center_pos, yield_rate,
+                    world.clone(),
+                    center_pos,
+                    yield_rate,
+                    // shortcut: the blocks are not collected yet here, so plugins see none.
+                    Vec::new(),
                 )
             }) {
                 return false;

@@ -125,7 +125,7 @@ impl CushionEntity {
             Vector3::new(width / 4.0, height / 4.0, width / 4.0),
             0.05,
             10,
-            wool.default_state.id.as_u16(),
+            wool.default_state.id,
         );
     }
 

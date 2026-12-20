@@ -43,7 +43,7 @@ pub fn water_bottle() -> ItemStack {
 pub struct GlassBottleItem;
 
 /// Vanilla `BottleItem.use`: `level.getFluidState(pos).is(FluidTags.WATER)`.
-const fn is_water_fluid(state_id: BlockStateId) -> bool {
+fn is_water_fluid(state_id: BlockStateId) -> bool {
     Fluid::of_block_state(state_id).matches_type(&Fluid::WATER)
 }
 

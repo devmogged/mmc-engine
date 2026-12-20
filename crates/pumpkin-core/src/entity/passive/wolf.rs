@@ -488,13 +488,13 @@ impl Mob for WolfEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
         damage: f32,
-    ) {
+        region: Option<usize>,
+    ) -> (f32, f32) {
         let living = &self.mob_entity.living_entity;
         let mut armor = self.body_armor();
         if !Self::can_armor_absorb(&armor, damage_type) {
             self.mob_entity.reset_love_ticks();
-            living.actually_hurt(caller, damage_type, source, cause, damage);
-            return;
+            return living.actually_hurt(caller, damage_type, source, cause, damage, region);
         }
         let entity = self.get_entity();
         let world = entity.world.load();
@@ -515,6 +515,8 @@ impl Mob for WolfEntity {
                 &ItemStack::new(1, &Item::ARMADILLO_SCUTE),
             );
         }
+        // The body armor took the whole hit.
+        (0.0, 0.0)
     }
 
     fn can_shear_equipment(&self, player: &Player) -> bool {

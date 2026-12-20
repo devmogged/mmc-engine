@@ -6583,6 +6583,13 @@ impl Entity {
         self.send_bedrock_actor_data(&metadata);
     }
 
+    /// Vanilla `refreshDimensions` without moving the entity (shulker attach-face changes).
+    pub fn refresh_dimensions_without_relocation(&self) {
+        let mut metadata = SyncedActorDataList::new();
+        self.refresh_dimensions_into(&mut metadata, false);
+        self.send_bedrock_actor_data(&metadata);
+    }
+
     fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, adjust_position: bool) {
         let mutation = self.checkpoint_mutation();
         let dimensions = self.get_dimensions(self.pose.load());

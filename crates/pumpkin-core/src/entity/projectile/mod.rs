@@ -753,9 +753,7 @@ pub fn controlled_block_impact_at(
     world.emit_game_event_with_context(
         GameEvent::ProjectileLand.name(),
         pos.to_centered_f64(),
-        &GameEventContext {
-            source_entity: Some(projectile),
-        },
+        &GameEventContext::new(Some(projectile), None),
     );
     true
 }
