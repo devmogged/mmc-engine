@@ -150,13 +150,458 @@ impl ClientPacket for CRecipeBookUnlock<'_> {
         write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        CRecipeBookAdd::new(false, self.dynamic_recipes).write_selected(
+        write_unlock_indexed(
             write,
             *version,
-            Some(self.recipe_ids),
+            self.dynamic_recipes,
+            self.recipe_ids,
             self.blocked_vanilla,
         )
     }
+}
+
+#[derive(Clone, Copy)]
+enum IndexedVanillaKind {
+    Crafting(usize),
+    Cooking(usize),
+}
+
+#[derive(Clone, Copy)]
+struct IndexedVanillaEntry {
+    id: &'static str,
+    display_id: i32,
+    group_id: Option<i32>,
+    kind: IndexedVanillaKind,
+}
+
+struct VanillaRecipeIndex {
+    by_key: HashMap<&'static str, Vec<IndexedVanillaEntry>>,
+    group_ids: HashMap<&'static str, i32>,
+    next_group_id: i32,
+    next_display_id: i32,
+}
+
+fn vanilla_recipe_index() -> &'static VanillaRecipeIndex {
+    static INDEX: std::sync::OnceLock<VanillaRecipeIndex> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut by_key: HashMap<&'static str, Vec<IndexedVanillaEntry>> =
+            HashMap::with_capacity(RECIPES_CRAFTING.len() + RECIPES_COOKING.len());
+        let mut group_ids: HashMap<&'static str, i32> = HashMap::new();
+        let mut next_group_id: i32 = 0;
+        let mut display_id: i32 = 0;
+
+        for (idx, (recipe, &id)) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS).enumerate() {
+            let group = match recipe {
+                CraftingRecipeTypes::CraftingShaped { group, .. }
+                | CraftingRecipeTypes::CraftingShapeless { group, .. }
+                | CraftingRecipeTypes::CraftingTransmute { group, .. } => *group,
+                CraftingRecipeTypes::CraftingDecoratedPot { .. }
+                | CraftingRecipeTypes::CraftingSpecial(_) => None,
+            };
+            let group_id = group.map(|g| {
+                *group_ids.entry(g).or_insert_with(|| {
+                    let gid = next_group_id;
+                    next_group_id += 1;
+                    gid
+                })
+            });
+            if !crafting_displayable(recipe) {
+                continue;
+            }
+            let norm = id.strip_prefix("minecraft:").unwrap_or(id);
+            by_key.entry(norm).or_default().push(IndexedVanillaEntry {
+                id,
+                display_id,
+                group_id,
+                kind: IndexedVanillaKind::Crafting(idx),
+            });
+            display_id += 1;
+        }
+
+        for (idx, recipe) in RECIPES_COOKING.iter().enumerate() {
+            let group = match recipe {
+                CookingRecipeType::Smelting(r)
+                | CookingRecipeType::Blasting(r)
+                | CookingRecipeType::Smoking(r)
+                | CookingRecipeType::CampfireCooking(r) => r.group,
+            };
+            let group_id = group.map(|g| {
+                *group_ids.entry(g).or_insert_with(|| {
+                    let gid = next_group_id;
+                    next_group_id += 1;
+                    gid
+                })
+            });
+            let id = cooking_recipe_id(recipe);
+            let norm = id.strip_prefix("minecraft:").unwrap_or(id);
+            by_key.entry(norm).or_default().push(IndexedVanillaEntry {
+                id,
+                display_id,
+                group_id,
+                kind: IndexedVanillaKind::Cooking(idx),
+            });
+            display_id += 1;
+        }
+
+        VanillaRecipeIndex {
+            by_key,
+            group_ids,
+            next_group_id,
+            next_display_id: display_id,
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+struct IndexedDynamicEntry {
+    index: usize,
+    display_id: i32,
+    group_id: Option<i32>,
+}
+
+struct DynamicRecipeIndex {
+    ptr: usize,
+    len: usize,
+    fingerprint: u64,
+    by_key: HashMap<String, Vec<IndexedDynamicEntry>>,
+}
+
+fn dynamic_recipes_fingerprint(recipes: &[DynamicRecipe]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    recipes.len().hash(&mut hasher);
+    for idx in [
+        0,
+        recipes.len() / 3,
+        (recipes.len() * 2) / 3,
+        recipes.len().saturating_sub(1),
+    ] {
+        if let Some(r) = recipes.get(idx) {
+            r.recipe_id().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn dynamic_recipe_index(recipes: &[DynamicRecipe]) -> std::sync::Arc<DynamicRecipeIndex> {
+    static CACHE: std::sync::Mutex<Option<std::sync::Arc<DynamicRecipeIndex>>> =
+        std::sync::Mutex::new(None);
+    let ptr = recipes.as_ptr() as usize;
+    let len = recipes.len();
+    let fingerprint = dynamic_recipes_fingerprint(recipes);
+    if let Some(cached) = CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        && cached.ptr == ptr
+        && cached.len == len
+        && cached.fingerprint == fingerprint
+    {
+        return std::sync::Arc::clone(cached);
+    }
+
+    let vanilla = vanilla_recipe_index();
+    let mut group_ids: HashMap<Cow<'_, str>, i32> = vanilla
+        .group_ids
+        .iter()
+        .map(|(&k, &v)| (Cow::Borrowed(k), v))
+        .collect();
+    let mut next_group_id = vanilla.next_group_id;
+    let mut display_id = vanilla.next_display_id;
+    let mut by_key: HashMap<String, Vec<IndexedDynamicEntry>> = HashMap::new();
+
+    for (index, recipe) in recipes.iter().enumerate() {
+        let group = match recipe {
+            DynamicRecipe::Crafting(c) => match c {
+                crate::codec::recipe::OwnedCraftingRecipe::Native { .. } => continue,
+                crate::codec::recipe::OwnedCraftingRecipe::Shaped { group, .. }
+                | crate::codec::recipe::OwnedCraftingRecipe::Dye { group, .. }
+                | crate::codec::recipe::OwnedCraftingRecipe::Shapeless { group, .. } => {
+                    group.as_deref().map(Cow::Borrowed)
+                }
+            },
+            DynamicRecipe::Cooking(c) => match c {
+                crate::codec::recipe::OwnedCookingRecipeType::Smelting(r)
+                | crate::codec::recipe::OwnedCookingRecipeType::Blasting(r)
+                | crate::codec::recipe::OwnedCookingRecipeType::Smoking(r)
+                | crate::codec::recipe::OwnedCookingRecipeType::CampfireCooking(r) => {
+                    r.group.as_deref().map(Cow::Borrowed)
+                }
+            },
+            DynamicRecipe::Brewing(_)
+            | DynamicRecipe::Stonecutting(_)
+            | DynamicRecipe::SmithingTransform(_)
+            | DynamicRecipe::SmithingTrim(_)
+            | DynamicRecipe::SpecialCrafting(_) => continue,
+        };
+        let group_id = resolve_group_id_owned(&mut group_ids, &mut next_group_id, group);
+        if let Some(id) = recipe.recipe_id() {
+            let norm = id.strip_prefix("minecraft:").unwrap_or(id);
+            by_key
+                .entry(norm.to_owned())
+                .or_default()
+                .push(IndexedDynamicEntry {
+                    index,
+                    display_id,
+                    group_id,
+                });
+        }
+        display_id += 1;
+    }
+
+    let built = std::sync::Arc::new(DynamicRecipeIndex {
+        ptr,
+        len,
+        fingerprint,
+        by_key,
+    });
+    *CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&built));
+    built
+}
+
+#[derive(Clone, Copy)]
+enum MatchedUnlock {
+    VanillaCrafting {
+        idx: usize,
+        display_id: i32,
+        group_id: Option<i32>,
+    },
+    VanillaCooking {
+        idx: usize,
+        display_id: i32,
+        group_id: Option<i32>,
+    },
+    Dynamic {
+        idx: usize,
+        display_id: i32,
+        group_id: Option<i32>,
+    },
+}
+
+impl MatchedUnlock {
+    const fn display_id(self) -> i32 {
+        match self {
+            Self::VanillaCrafting { display_id, .. }
+            | Self::VanillaCooking { display_id, .. }
+            | Self::Dynamic { display_id, .. } => display_id,
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_unlock_indexed(
+    mut write: impl Write,
+    version: JavaMinecraftVersion,
+    dynamic_recipes: &[DynamicRecipe],
+    recipe_ids: &[&str],
+    blocked: Option<&HashSet<&'static str>>,
+) -> Result<(), WritingError> {
+    if recipe_ids.is_empty() {
+        write.write_var_int(&VarInt(0))?;
+        write.write_bool(false)?;
+        return Ok(());
+    }
+    let vanilla = vanilla_recipe_index();
+    let dyn_index = (!dynamic_recipes.is_empty()).then(|| dynamic_recipe_index(dynamic_recipes));
+    let mut matched: Vec<MatchedUnlock> = Vec::with_capacity(recipe_ids.len());
+    for &requested in recipe_ids {
+        let norm = requested.strip_prefix("minecraft:").unwrap_or(requested);
+        if let Some(entries) = vanilla.by_key.get(norm) {
+            for entry in entries {
+                if blocked.is_some_and(|ids| ids.contains(entry.id)) {
+                    continue;
+                }
+                matched.push(match entry.kind {
+                    IndexedVanillaKind::Crafting(idx) => MatchedUnlock::VanillaCrafting {
+                        idx,
+                        display_id: entry.display_id,
+                        group_id: entry.group_id,
+                    },
+                    IndexedVanillaKind::Cooking(idx) => MatchedUnlock::VanillaCooking {
+                        idx,
+                        display_id: entry.display_id,
+                        group_id: entry.group_id,
+                    },
+                });
+            }
+        }
+        if let Some(dyn_idx) = &dyn_index
+            && let Some(entries) = dyn_idx.by_key.get(norm)
+        {
+            for entry in entries {
+                matched.push(MatchedUnlock::Dynamic {
+                    idx: entry.index,
+                    display_id: entry.display_id,
+                    group_id: entry.group_id,
+                });
+            }
+        }
+    }
+    if matched.is_empty() {
+        write.write_var_int(&VarInt(0))?;
+        write.write_bool(false)?;
+        return Ok(());
+    }
+    if matched.len() > 1 {
+        matched.sort_unstable_by_key(|entry| entry.display_id());
+        matched.dedup_by_key(|entry| entry.display_id());
+    }
+    let crafting_table = Item::from_registry_key("crafting_table")
+        .ok_or_else(|| WritingError::Message("crafting_table item must exist".into()))?;
+    let furnace = Item::from_registry_key("furnace")
+        .ok_or_else(|| WritingError::Message("furnace item must exist".into()))?;
+    let blast_furnace = Item::from_registry_key("blast_furnace")
+        .ok_or_else(|| WritingError::Message("blast_furnace item must exist".into()))?;
+    let smoker = Item::from_registry_key("smoker")
+        .ok_or_else(|| WritingError::Message("smoker item must exist".into()))?;
+    let campfire = Item::from_registry_key("campfire")
+        .ok_or_else(|| WritingError::Message("campfire item must exist".into()))?;
+    let mut entries = Vec::with_capacity(matched.len() * 64);
+    let mut entry_buf = Vec::with_capacity(256);
+    let mut count: i32 = 0;
+    for item in matched {
+        entry_buf.clear();
+        match item {
+            MatchedUnlock::VanillaCrafting {
+                idx,
+                display_id,
+                group_id,
+            } => {
+                let recipe = &RECIPES_CRAFTING[idx];
+                let notification = match recipe {
+                    CraftingRecipeTypes::CraftingShaped {
+                        show_notification, ..
+                    } => *show_notification,
+                    _ => true,
+                };
+                if write_entry(
+                    &mut entry_buf,
+                    display_id,
+                    version,
+                    group_id,
+                    entry_flags(false, notification, true),
+                    crafting_table,
+                    furnace,
+                    blast_furnace,
+                    smoker,
+                    campfire,
+                    Some(recipe),
+                    None,
+                )? {
+                    entries.extend_from_slice(&entry_buf);
+                    count += 1;
+                }
+            }
+            MatchedUnlock::VanillaCooking {
+                idx,
+                display_id,
+                group_id,
+            } => {
+                let recipe = &RECIPES_COOKING[idx];
+                let book_category = match recipe {
+                    CookingRecipeType::Smelting(r) => match r.category {
+                        RecipeCategoryTypes::Food => CATEGORY_FURNACE_FOOD,
+                        RecipeCategoryTypes::Blocks => CATEGORY_FURNACE_BLOCKS,
+                        _ => CATEGORY_FURNACE_MISC,
+                    },
+                    CookingRecipeType::Blasting(r) => match r.category {
+                        RecipeCategoryTypes::Blocks => CATEGORY_BLAST_FURNACE_BLOCKS,
+                        _ => CATEGORY_BLAST_FURNACE_MISC,
+                    },
+                    CookingRecipeType::Smoking(_) => CATEGORY_SMOKER_FOOD,
+                    CookingRecipeType::CampfireCooking(_) => CATEGORY_CAMPFIRE,
+                };
+                write_entry(
+                    &mut entry_buf,
+                    display_id,
+                    version,
+                    group_id,
+                    entry_flags(false, true, true),
+                    crafting_table,
+                    furnace,
+                    blast_furnace,
+                    smoker,
+                    campfire,
+                    None,
+                    Some((recipe, book_category)),
+                )?;
+                entries.extend_from_slice(&entry_buf);
+                count += 1;
+            }
+            MatchedUnlock::Dynamic {
+                idx,
+                display_id,
+                group_id,
+            } => match &dynamic_recipes[idx] {
+                DynamicRecipe::Crafting(crafting) => {
+                    let flags = match crafting {
+                        crate::codec::recipe::OwnedCraftingRecipe::Shaped {
+                            show_notification,
+                            ..
+                        } => entry_flags(false, *show_notification, true),
+                        _ => entry_flags(false, true, true),
+                    };
+                    write_dynamic_crafting_entry(
+                        &mut entry_buf,
+                        display_id,
+                        version,
+                        group_id,
+                        flags,
+                        crafting_table,
+                        crafting,
+                    )?;
+                    entries.extend_from_slice(&entry_buf);
+                    count += 1;
+                }
+                DynamicRecipe::Cooking(cooking) => {
+                    let (book_category, owned_cooking, station) = match cooking {
+                        crate::codec::recipe::OwnedCookingRecipeType::Smelting(r) => (
+                            match r.category {
+                                RecipeCategoryTypes::Food => CATEGORY_FURNACE_FOOD,
+                                RecipeCategoryTypes::Blocks => CATEGORY_FURNACE_BLOCKS,
+                                _ => CATEGORY_FURNACE_MISC,
+                            },
+                            r,
+                            furnace,
+                        ),
+                        crate::codec::recipe::OwnedCookingRecipeType::Blasting(r) => (
+                            match r.category {
+                                RecipeCategoryTypes::Blocks => CATEGORY_BLAST_FURNACE_BLOCKS,
+                                _ => CATEGORY_BLAST_FURNACE_MISC,
+                            },
+                            r,
+                            blast_furnace,
+                        ),
+                        crate::codec::recipe::OwnedCookingRecipeType::Smoking(r) => {
+                            (CATEGORY_SMOKER_FOOD, r, smoker)
+                        }
+                        crate::codec::recipe::OwnedCookingRecipeType::CampfireCooking(r) => {
+                            (CATEGORY_CAMPFIRE, r, campfire)
+                        }
+                    };
+                    write_dynamic_cooking_entry(
+                        &mut entry_buf,
+                        display_id,
+                        version,
+                        group_id,
+                        entry_flags(false, true, true),
+                        station,
+                        owned_cooking,
+                        book_category,
+                    )?;
+                    entries.extend_from_slice(&entry_buf);
+                    count += 1;
+                }
+                _ => {}
+            },
+        }
+    }
+    write.write_var_int(&VarInt(count))?;
+    write.write_slice(&entries)?;
+    write.write_bool(false)?;
+    Ok(())
 }
 
 #[must_use]
@@ -1395,6 +1840,61 @@ mod tests {
             CRecipeBookAdd::new(true, &[]).encode_chunks(version, Some(&blocked), 256)?;
         assert_eq!(empty_chunks.len(), 1);
         assert_eq!(empty_chunks[0].as_bytes(), &[0, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn unlock_indexed_matches_full_scan_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
+        let ingredient = OwnedRecipeIngredient::Simple("minecraft:stone".into());
+        let result = OwnedRecipeResult {
+            item_id: "minecraft:diorite".into(),
+            count: 1,
+        };
+        let recipes = vec![
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: "test:cook".into(),
+                category: RecipeCategoryTypes::Blocks,
+                group: Some("test_group".into()),
+                ingredient: ingredient.clone(),
+                result: result.clone(),
+                experience: 0.1,
+                cooking_time: 200,
+            })),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:craft".into()),
+                exclusions: Vec::new(),
+                category: RecipeCategoryTypes::Blocks,
+                group: Some("test_group".into()),
+                ingredients: vec![ingredient],
+                result,
+            }),
+        ];
+        let blocked = HashSet::from([CRAFTING_RECIPE_IDS[0]]);
+        let requested = [
+            "test:craft",
+            CRAFTING_RECIPE_IDS[0],
+            CRAFTING_RECIPE_IDS[1],
+            "minecraft:oak_planks",
+            "oak_planks",
+            "test:cook",
+            "nonexistent:recipe",
+        ];
+        let mut indexed_bytes = Vec::new();
+        CRecipeBookUnlock {
+            dynamic_recipes: &recipes,
+            recipe_ids: &requested,
+            blocked_vanilla: Some(&blocked),
+        }
+        .write_packet_data(&mut indexed_bytes, &JavaMinecraftVersion::V_26_3)?;
+
+        let mut scan_bytes = Vec::new();
+        CRecipeBookAdd::new(false, &recipes).write_selected(
+            &mut scan_bytes,
+            JavaMinecraftVersion::V_26_3,
+            Some(&requested),
+            Some(&blocked),
+        )?;
+        assert_eq!(indexed_bytes, scan_bytes);
         Ok(())
     }
 }

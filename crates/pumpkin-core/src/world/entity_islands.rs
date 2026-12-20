@@ -1273,7 +1273,6 @@ pub(crate) fn prune_block_writes(
     budget.spend(reaches.len())?;
     let mut candidates = Vec::new();
     let mut contacts = Grid::default();
-    let mut sections = FxHashMap::default();
     let mut active_writers = Vec::new();
     for &slot in &writer_slots {
         let contact = match checks[slot] {
@@ -1288,7 +1287,7 @@ pub(crate) fn prune_block_writes(
             area.min_block_pos().0.to_f64(),
             area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
         );
-        if contact_may_change_blocks(world, &contact, &mut sections) {
+        if contact_may_change_blocks(world, &contact) {
             active_writers.push(slot);
             continue;
         }
@@ -1323,11 +1322,7 @@ pub(crate) fn prune_block_writes(
     Some(any_still_active)
 }
 
-fn contact_may_change_blocks(
-    world: &World,
-    contact: &BoundingBox,
-    sections: &mut FxHashMap<(i32, i32, i32), bool>,
-) -> bool {
+fn contact_may_change_blocks(world: &World, contact: &BoundingBox) -> bool {
     if [
         contact.min.x,
         contact.min.y,
@@ -1367,10 +1362,7 @@ fn contact_may_change_blocks(
     for x in min[0]..=max[0] {
         for z in min[2]..=max[2] {
             for y in min[1]..=max[1] {
-                if *sections
-                    .entry((x, y, z))
-                    .or_insert_with(|| contact_section_may_change_blocks(world, x, y, z))
-                {
+                if contact_section_may_change_blocks(world, x, y, z) {
                     return true;
                 }
             }
@@ -1381,23 +1373,17 @@ fn contact_may_change_blocks(
 
 fn contact_section_may_change_blocks(world: &World, x: i32, y: i32, z: i32) -> bool {
     world
-        .level
-        .read_chunk_sync(&Vector2::new(x, z), |chunk| {
-            let blocks = chunk
-                .section
-                .block_sections
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .with_cached_chunk(&Vector2::new(x, z), |chunk| {
             let index = y - get_section_cord(chunk.section.min_y);
-            usize::try_from(index)
-                .ok()
-                .and_then(|index| blocks.get(index))
-                .is_none_or(|palette| {
-                    palette.contains_matching(|state| {
-                        let block = Block::from_state_id(state);
-                        block.id == Block::END_GATEWAY.id || changes_on_contact(block)
-                    })
+            usize::try_from(index).ok().is_none_or(|index| {
+                if index >= chunk.section.count {
+                    return true;
+                }
+                chunk.section.section_has_contact_hazard(index, |state| {
+                    let block = Block::from_state_id(state);
+                    block.id == Block::END_GATEWAY.id || changes_on_contact(block)
                 })
+            })
         })
         .unwrap_or(true)
 }

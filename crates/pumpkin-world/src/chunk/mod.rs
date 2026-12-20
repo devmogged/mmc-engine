@@ -358,6 +358,8 @@ pub struct ChunkSections {
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     randomly_ticking_mask: RandomTickMask,
+    pub(crate) contact_hazard_known: AtomicU64,
+    pub(crate) contact_hazard_bits: AtomicU64,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -700,6 +702,57 @@ impl ChunkSections {
         self.randomly_ticking_mask.update(section_index, ticking);
     }
 
+    #[inline]
+    fn invalidate_contact_hazard_section(&self, section_index: usize) {
+        if section_index < 64 {
+            let bit = 1u64 << section_index;
+            if (self.contact_hazard_known.load(Ordering::Relaxed) & bit) != 0 {
+                self.contact_hazard_known.fetch_and(!bit, Ordering::Release);
+            }
+        }
+    }
+
+    /// Returns whether `section_index` contains any block matching `predicate`,
+    /// caching the result per section until a block write invalidates that section.
+    /// Callers must pass a consistent predicate over the chunk's lifetime.
+    pub fn section_has_contact_hazard(
+        &self,
+        section_index: usize,
+        predicate: impl Fn(BlockStateId) -> bool,
+    ) -> bool {
+        if section_index < 64 {
+            let bit = 1u64 << section_index;
+            if (self.contact_hazard_known.load(Ordering::Acquire) & bit) != 0 {
+                return (self.contact_hazard_bits.load(Ordering::Acquire) & bit) != 0;
+            }
+            let blocks = self
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let has = blocks
+                .get(section_index)
+                .is_none_or(|palette| palette.contains_matching(predicate));
+            // Keep `blocks` read guard held while publishing so writers holding
+            // `block_sections.write()` cannot race with invalidation.
+            if has {
+                self.contact_hazard_bits.fetch_or(bit, Ordering::Release);
+            } else {
+                self.contact_hazard_bits.fetch_and(!bit, Ordering::Release);
+            }
+            self.contact_hazard_known.fetch_or(bit, Ordering::Release);
+            drop(blocks);
+            has
+        } else {
+            let blocks = self
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            blocks
+                .get(section_index)
+                .is_none_or(|palette| palette.contains_matching(predicate))
+        }
+    }
+
     #[must_use]
     pub fn new(num_sections: usize, min_y: i32) -> Self {
         let block_sections = vec![BlockPalette::default(); num_sections].into_boxed_slice();
@@ -712,6 +765,8 @@ impl ChunkSections {
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: AtomicU64::new(0),
+            contact_hazard_bits: AtomicU64::new(0),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -737,6 +792,8 @@ impl ChunkSections {
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: AtomicU64::new(0),
+            contact_hazard_bits: AtomicU64::new(0),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -1123,6 +1180,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.invalidate_contact_hazard_section(section_index);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1416,6 +1474,8 @@ impl ChunkData {
             if let Some(section) = sections.get_mut(section_index) {
                 let replaced_id = section.set(rel_x, sub_y, rel_z, new_state_id);
                 if replaced_id != new_state_id {
+                    self.section
+                        .invalidate_contact_hazard_section(section_index);
                     modified = true;
                     changed_columns.insert((rel_x, rel_z));
                     if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))

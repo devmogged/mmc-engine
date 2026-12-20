@@ -762,6 +762,185 @@ fn encode_non_uniform_voxel(
     *prev_lit = 1;
 }
 #[inline]
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+fn encode_non_uniform_voxel_interior(
+    row_slot: &mut u16,
+    x_bit: u16,
+    l: i16,
+    b: i16,
+    d: i16,
+    dr: i16,
+    df: i16,
+    hl: i16,
+    vw: i16,
+    vf: i16,
+    ab_loc: i16,
+    sub: usize,
+    target_u16: u16,
+    prev_lit: &mut usize,
+    models: &mut V5BlockModels,
+    enc: &mut BinRangeEncoder,
+    escapes: &mut Vec<u8>,
+    mtf: &mut [u16],
+) {
+    let target = target_u16 as i16;
+    let g1_b = hl == l && b != l;
+    let g1_l = !g1_b && hl == b && l != b;
+    let g2_d = vw == l && d != l;
+    let g2_l = !g2_d && vw == d && l != d;
+    let g3_d = vf == b && d != b;
+    let g3_b = !g3_d && vf == d && b != d;
+
+    let mut cands = [-1i16; 5];
+    let mut wf = [0u16; 5];
+    let wl = 6 + ((u16::from(g1_l) + u16::from(g2_l)) << 2);
+    let fl = 0x20 | (u16::from(g1_l | g2_l) << 2);
+    cands[0] = l;
+    wf[0] = (wl << 6) | fl;
+
+    let wb = 6 + ((u16::from(g1_b) + u16::from(g3_b)) << 2);
+    let fb = 0x10 | (u16::from(g1_b | g3_b) << 2);
+    let wfb = (wb << 6) | fb;
+    let mut nc = if b == l {
+        wf[0] = ((wf[0] & !0x3Fu16) + (wfb & !0x3Fu16)) | ((wf[0] | wfb) & 0x3Fu16);
+        1usize
+    } else {
+        cands[1] = b;
+        wf[1] = wfb;
+        2usize
+    };
+
+    let wd = 5 + ((u16::from(g2_d) + u16::from(g3_d)) << 2);
+    let fd = 0x08 | (u16::from(g2_d | g3_d) << 2);
+    let wfd = (wd << 6) | fd;
+    if d == cands[0] {
+        wf[0] = ((wf[0] & !0x3Fu16) + (wfd & !0x3Fu16)) | ((wf[0] | wfd) & 0x3Fu16);
+    } else if nc == 2 && d == cands[1] {
+        wf[1] = ((wf[1] & !0x3Fu16) + (wfd & !0x3Fu16)) | ((wf[1] | wfd) & 0x3Fu16);
+    } else {
+        cands[nc] = d;
+        wf[nc] = wfd;
+        nc += 1;
+    }
+
+    add_candidate(&mut cands, &mut wf, &mut nc, dr, (2 << 6) | 0x02);
+    add_candidate(&mut cands, &mut wf, &mut nc, df, (2 << 6) | 0x02);
+    if ab_loc >= 0 {
+        add_candidate(&mut cands, &mut wf, &mut nc, ab_loc, (3 << 6) | 0x01);
+    }
+
+    let s6 = sub << 6;
+    if nc == 2 {
+        if (wf[0] >> 6) < (wf[1] >> 6) {
+            cands.swap(0, 1);
+            wf.swap(0, 1);
+        }
+        if target == cands[0] {
+            enc.encode_bit0(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+        if target == cands[1] {
+            enc.encode_bit0(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+        *row_slot |= x_bit;
+        models.encode_lit(
+            enc,
+            escapes,
+            mtf,
+            cands[0] as u16,
+            cands[1] as u16,
+            u16::MAX,
+            u16::MAX,
+            u16::MAX,
+            2,
+            target_u16,
+            *prev_lit,
+        );
+        *prev_lit = 1;
+        return;
+    }
+
+    for k in 1..nc {
+        let cv = cands[k];
+        let wfv = wf[k];
+        let wv = wfv >> 6;
+        let mut j = k;
+        while j > 0 && (wf[j - 1] >> 6) < wv {
+            cands[j] = cands[j - 1];
+            wf[j] = wf[j - 1];
+            j -= 1;
+        }
+        cands[j] = cv;
+        wf[j] = wfv;
+    }
+
+    if target == cands[0] {
+        enc.encode_bit0(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+        *prev_lit = 0;
+        return;
+    }
+    enc.encode_bit1(&mut models.c0[s6 | usize::from(wf[0] & 0x3F)]);
+
+    if target == cands[1] {
+        enc.encode_bit0(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+        *prev_lit = 0;
+        return;
+    }
+    enc.encode_bit1(&mut models.c1[s6 | usize::from(wf[1] & 0x3F)]);
+
+    let f2 = usize::from(wf[2] & 0x3F);
+    let idx2 = (sub << 5) | ((f2 & 0x38) >> 1) | (usize::from((f2 & 0x06) != 0) << 1) | (f2 & 1);
+    if target == cands[2] {
+        enc.encode_bit0(&mut models.c2[idx2]);
+        *prev_lit = 0;
+        return;
+    }
+    enc.encode_bit1(&mut models.c2[idx2]);
+
+    if nc > 3 {
+        let f3 = usize::from(wf[3] & 0x3F);
+        let idx3 =
+            (sub << 5) | ((f3 & 0x38) >> 1) | (usize::from((f3 & 0x06) != 0) << 1) | (f3 & 1);
+        if target == cands[3] {
+            enc.encode_bit0(&mut models.c3[idx3]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c3[idx3]);
+    }
+    if nc > 4 {
+        let f4 = usize::from(wf[4] & 0x3F);
+        let idx4 = (sub << 4) | (usize::from((f4 & 0x38) != 0) << 3) | (f4 & 0x07);
+        if target == cands[4] {
+            enc.encode_bit0(&mut models.c4[idx4]);
+            *prev_lit = 0;
+            return;
+        }
+        enc.encode_bit1(&mut models.c4[idx4]);
+    }
+    *row_slot |= x_bit;
+    models.encode_lit(
+        enc,
+        escapes,
+        mtf,
+        cands[0] as u16,
+        cands[1] as u16,
+        cands[2] as u16,
+        if nc > 3 { cands[3] as u16 } else { u16::MAX },
+        if nc > 4 { cands[4] as u16 } else { u16::MAX },
+        nc,
+        target_u16,
+        *prev_lit,
+    );
+    *prev_lit = 1;
+}
+
+#[inline]
 #[expect(clippy::too_many_arguments)]
 fn encode_block_voxel_general(
     i: usize,
@@ -1022,7 +1201,7 @@ fn encode_block_section_v5(
                     } else {
                         run = 0;
                         let ab_loc = local_above[d as usize];
-                        encode_non_uniform_voxel(
+                        encode_non_uniform_voxel_interior(
                             &mut cur_r,
                             1u16 << x,
                             l,
@@ -2028,4 +2207,102 @@ pub fn serialize_compact_chunk_packet_v5(
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
     serialize_compact_chunk_batch_packet_v5(&[chunk], version, shapes)
+}
+
+#[cfg(test)]
+mod interior_parity_tests {
+    use super::*;
+
+    #[test]
+    fn encode_non_uniform_voxel_interior_matches_general() {
+        let mut rng: u64 = 0x5EED_CAFE_BABE_1234;
+        let mut next = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let mut models_a = V5BlockModels::new();
+        let mut models_b = V5BlockModels::new();
+        let mut enc_a = BinRangeEncoder::new();
+        let mut enc_b = BinRangeEncoder::new();
+        let mut esc_a = Vec::new();
+        let mut esc_b = Vec::new();
+        let mut mtf_a: Vec<u16> = (0..16).collect();
+        let mut mtf_b: Vec<u16> = (0..16).collect();
+        let mut prev_a = 0usize;
+        let mut prev_b = 0usize;
+
+        for _ in 0..50_000 {
+            let l = (next() % 8) as i16;
+            let b = (next() % 8) as i16;
+            let mut d = (next() % 8) as i16;
+            if l == b && l == d {
+                d = (d + 1) % 8;
+            }
+            let dr = (next() % 8) as i16;
+            let df = (next() % 8) as i16;
+            let hl = (next() % 8) as i16;
+            let vw = (next() % 8) as i16;
+            let vf = (next() % 8) as i16;
+            let ab_loc = if next() % 4 == 0 {
+                -1
+            } else {
+                (next() % 8) as i16
+            };
+            let sub = (next() % 8) as usize;
+            let target = (next() % 16) as u16;
+            let x_bit = 1u16 << ((next() % 14) + 1);
+            let mut row_a = 0u16;
+            let mut row_b = 0u16;
+
+            encode_non_uniform_voxel(
+                &mut row_a,
+                x_bit,
+                l,
+                b,
+                d,
+                dr,
+                df,
+                hl,
+                vw,
+                vf,
+                ab_loc,
+                sub,
+                target,
+                &mut prev_a,
+                &mut models_a,
+                &mut enc_a,
+                &mut esc_a,
+                &mut mtf_a,
+            );
+            encode_non_uniform_voxel_interior(
+                &mut row_b,
+                x_bit,
+                l,
+                b,
+                d,
+                dr,
+                df,
+                hl,
+                vw,
+                vf,
+                ab_loc,
+                sub,
+                target,
+                &mut prev_b,
+                &mut models_b,
+                &mut enc_b,
+                &mut esc_b,
+                &mut mtf_b,
+            );
+            assert_eq!(row_a, row_b);
+            assert_eq!(prev_a, prev_b);
+        }
+
+        assert_eq!(enc_a.finish_slice(), enc_b.finish_slice());
+        assert_eq!(esc_a, esc_b);
+        assert_eq!(mtf_a, mtf_b);
+    }
 }
