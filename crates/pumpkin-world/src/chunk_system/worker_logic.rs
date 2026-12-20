@@ -122,6 +122,10 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stage; splitting it would scatter shared state"
+)]
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,

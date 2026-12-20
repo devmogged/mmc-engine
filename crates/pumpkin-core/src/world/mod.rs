@@ -10206,8 +10206,8 @@ impl World {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value)]
     pub fn spawn_entity_non_save(&self, entity: Arc<dyn EntityBase>) {
-        let _base_entity = entity.get_entity();
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state.load().add_entity(self, entity.as_ref());
 
@@ -14531,17 +14531,6 @@ impl World {
     fn remove_block_entity_unchecked(&self, block_pos: &BlockPos) {
         let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
-        let _remove_live = || {
-            let removed = self
-                .block_entities
-                .get_mut(&chunk_pos)
-                .is_some_and(|mut live| live.remove(block_pos).is_some());
-            if removed {
-                self.block_entities
-                    .remove_if(&chunk_pos, |_, entities| entities.is_empty());
-            }
-            removed
-        };
         // The NBT copy also serves lazy loading; leaving it revives removed entities.
         let remove_live = || {
             let (removed, became_empty) =

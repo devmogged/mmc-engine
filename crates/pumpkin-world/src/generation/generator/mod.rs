@@ -1063,6 +1063,10 @@ impl VanillaGenerator {
         )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the stage; splitting it would scatter shared state"
+    )]
     pub(crate) fn new_with_runtime_settings(
         seed: Seed,
         dimension: Dimension,

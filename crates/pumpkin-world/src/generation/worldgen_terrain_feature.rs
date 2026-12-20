@@ -42,6 +42,10 @@ use super::{
     worldgen_tree::decorator,
 };
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stage; splitting it would scatter shared state"
+)]
 pub(super) fn compile(
     kind: &str,
     config: &Value,

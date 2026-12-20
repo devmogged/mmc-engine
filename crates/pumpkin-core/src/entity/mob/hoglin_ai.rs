@@ -483,7 +483,7 @@ fn visible_adult_hoglins(hoglin: &HoglinEntity) -> Vec<Arc<dyn EntityBase>> {
     })
 }
 
-fn brain_is_pacified(brain: &BrainState) -> bool {
+const fn brain_is_pacified(brain: &BrainState) -> bool {
     brain.has_memory_value(types::PACIFIED.id())
 }
 

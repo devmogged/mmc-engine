@@ -8599,7 +8599,7 @@ impl Entity {
     /// Returns `true` when no vehicle remains mounted (`false` if cancelled by a plugin).
     pub fn stop_riding(&self) -> bool {
         if let Some(vehicle) = self.get_vehicle() {
-            let _ = vehicle.get_entity().remove_passenger(self.entity_id);
+            let () = vehicle.get_entity().remove_passenger(self.entity_id);
         }
         !self.has_vehicle()
     }

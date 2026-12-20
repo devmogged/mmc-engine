@@ -294,7 +294,7 @@ impl JukeboxBlockEntity {
 
     #[must_use]
     pub fn get_comparator_output(&self) -> u8 {
-        song_from_stack(&self.get_the_item()).map_or(0, |song| song.comparator_output())
+        song_from_stack(&self.get_the_item()).map_or(0, JukeboxSong::comparator_output)
     }
 
     pub fn set_the_item(&self, world: &Arc<World>, stack: ItemStack) {

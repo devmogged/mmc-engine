@@ -1281,7 +1281,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_only_hears_successful_placement() -> Result<(), Box<dyn std::error::Error>>
     {
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
         use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -1336,7 +1335,6 @@ mod tests {
                     &packet,
                     support,
                     BlockDirection::Up,
-                    &ItemStack::new(1, &Item::STONE),
                 )
                 .map_err(|_| "placement rejected before write")?;
             let saved = world

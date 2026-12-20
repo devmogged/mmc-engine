@@ -1052,6 +1052,10 @@ impl GenerationSchedule {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the stage; splitting it would scatter shared state"
+    )]
     fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
             return;

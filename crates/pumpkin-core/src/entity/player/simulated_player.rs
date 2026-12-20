@@ -286,7 +286,6 @@ impl SimulatedPlayer {
                         &use_item_on,
                         *position,
                         face,
-                        &held,
                     )
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();

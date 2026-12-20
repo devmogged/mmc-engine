@@ -190,7 +190,7 @@ impl ProjectileOwner {
     pub fn outside_owner_collision_box(area: &BoundingBox, owner: &dyn EntityBase) -> bool {
         let root = owner.get_entity().get_root_vehicle();
         !Self::any_self_or_passenger(root.as_deref().unwrap_or(owner), &|entity| {
-            entity.get_entity().bounding_box.load().intersects(&area)
+            entity.get_entity().bounding_box.load().intersects(area)
         })
     }
 

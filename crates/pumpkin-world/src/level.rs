@@ -348,6 +348,7 @@ impl Drop for FetchTicket<'_> {
 }
 
 impl Level {
+    #[must_use]
     pub fn dimension_folder(root_folder: &std::path::Path, dimension: &Dimension) -> PathBuf {
         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
             Some((ns, n)) => (ns, n),
@@ -377,6 +378,7 @@ impl Level {
         }
     }
 
+    #[must_use]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,

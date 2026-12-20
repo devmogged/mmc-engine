@@ -2571,9 +2571,7 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
         },
         server::Server,
     };
-    use pumpkin_data::{
-        Block, BlockDirection, dimension::Dimension, item::Item, item_stack::ItemStack,
-    };
+    use pumpkin_data::{Block, BlockDirection, dimension::Dimension};
     use pumpkin_protocol::java::server::play::SUseItemOn;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use std::sync::atomic::AtomicBool;
@@ -2642,7 +2640,6 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
                 &packet,
                 support,
                 BlockDirection::Up,
-                &ItemStack::new(1, &Item::STONE),
             )
             .map_err(|_| "placement failed")?;
         assert_eq!(result.is_some(), placed);
