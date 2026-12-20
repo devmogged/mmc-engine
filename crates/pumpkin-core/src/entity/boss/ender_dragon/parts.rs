@@ -95,6 +95,7 @@ mod tests {
     use pumpkin_util::math::boundingbox::BoundingBox;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "moddedmc keeps multipart parts out of the physical entity index (World::track_multipart_entity)"]
     async fn dragon_tail_outside_parent_box_tracks_parent_lifetime()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;

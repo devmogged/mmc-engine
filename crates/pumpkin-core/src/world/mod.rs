@@ -757,6 +757,8 @@ pub struct World {
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
     game_event_listener_ids: dashmap::DashSet<i32, FxBuildHasher>,
     pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
+    /// Sticky: set once a listening block entity (sculk sensor or shrieker) is added.
+    pub(super) has_block_game_event_listeners: std::sync::atomic::AtomicBool,
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
     pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
@@ -1351,6 +1353,7 @@ impl World {
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
             game_event_listener_ids: dashmap::DashSet::with_hasher(FxBuildHasher),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
+            has_block_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
             entity_type_counts: (0..256)
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
@@ -11052,9 +11055,11 @@ impl World {
         {
             return false;
         }
+        // The claim is visible to swap_leash now. Removal callbacks (cube splits) read the
+        // leash and would deadlock on this non-reentrant lock.
+        drop(leash);
         entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
-        drop(leash);
         on_claim();
         self.detach_removed_entity(entity, reason);
         true
@@ -11484,12 +11489,19 @@ impl World {
             && (old_block.block_entity_type != new_block.block_entity_type
                 || old_block.block_entity_type == pumpkin_data::content::CUSTOM_ENTITY_TYPE)
         {
+            let departing = self.get_block_entity(position);
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK)
-                && let Some(entity) = self.get_block_entity(position)
+                && let Some(entity) = departing.clone()
             {
+                entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }
-            if !is_protected_cell(block_state_id) {
+            // A callback may already have installed a replacement block entity.
+            let replaced_by_callback = departing.is_some_and(|old| {
+                self.get_block_entity(position)
+                    .is_some_and(|current| !Arc::ptr_eq(&current, &old))
+            });
+            if !is_protected_cell(block_state_id) && !replaced_by_callback {
                 self.remove_block_entity_unchecked(position);
             }
         }
@@ -11701,7 +11713,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None)
+        self.break_block_inner(position, cause, flags, None, None, false)
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -11711,14 +11723,12 @@ impl World {
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
-        // shortcut: the breaker is not yet passed to loot; wire it through when block loot
-        // starts reading `this_entity` for non-player breaks.
-        _breaker: Option<&dyn EntityBase>,
+        breaker: Option<&dyn EntityBase>,
     ) -> Option<BlockStateId> {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected))
+        self.break_block_inner(position, None, flags, Some(expected), breaker, false)
     }
 
     /// Direct player mining, excluding secondary breaks such as the other half of a door.
@@ -11729,7 +11739,7 @@ impl World {
         flags: BlockFlags,
         _tool: &ItemStack,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, Some(player), flags, None)
+        self.break_block_inner(position, Some(player), flags, None, None, true)
     }
 
     pub(crate) fn remove_infested_block(
@@ -11754,6 +11764,10 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
         expected: Option<BlockStateId>,
+        // A non-player entity breaking the block, seen by loot as `this`.
+        breaker: Option<&dyn EntityBase>,
+        // Direct player mining, which vanilla `Block.playerWillDestroy` reports to listeners.
+        mining: bool,
     ) -> Option<BlockStateId> {
         let mut mutation = self.block_mutation();
         if let Some(player) = cause
@@ -11961,6 +11975,19 @@ impl World {
                 player,
             );
         }
+        if let Some(player) = cause.filter(|_| mining) {
+            self.emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
+                position.to_centered_f64(),
+                &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
+            );
+            // A listener may have replaced the block or moved the player.
+            if self.get_block_state_id(position) != broken_block_state.id
+                || !Arc::ptr_eq(&player.world(), self)
+            {
+                return None;
+            }
+        }
 
         let tool = cause.map(|player| player.inventory().held_item());
         let mining_hook = tool
@@ -11980,7 +12007,8 @@ impl World {
             killed_by_player: Some(cause.is_some()),
             this_entity: cause
                 .filter(|_| mining_hook.is_some())
-                .map(|player| player.as_ref() as &dyn EntityBase),
+                .map(|player| player.as_ref() as &dyn EntityBase)
+                .or(breaker),
             ..Default::default()
         };
         let block_entity = cause
@@ -12004,6 +12032,23 @@ impl World {
         } else {
             (None, loot_preimage)
         };
+        // Vanilla `Level.destroyBlock` rolls an entity's drops while the block still stands.
+        let (breaker_loot, other_preimage) =
+            if breaker.is_some() && mined_loot.is_none() && !flags.contains(BlockFlags::SKIP_DROPS)
+            {
+                (
+                    Some(crate::block::collect_loot_with_preimage(
+                        self,
+                        broken_block,
+                        position,
+                        &params,
+                        other_preimage,
+                    )),
+                    None,
+                )
+            } else {
+                (None, other_preimage)
+            };
 
         let committed = if let Some(expected) =
             expected.or_else(|| mining_hook.map(|_| broken_block_state.id))
@@ -12015,7 +12060,12 @@ impl World {
             None
         };
 
-        if mined_loot.is_none() && !flags.contains(BlockFlags::SKIP_DROPS) {
+        if let Some(drops) = breaker_loot {
+            for stack in drops {
+                self.drop_stack(position, stack);
+            }
+            crate::block::drop_block_experience(self, broken_block, position, None);
+        } else if mined_loot.is_none() && !flags.contains(BlockFlags::SKIP_DROPS) {
             crate::block::drop_loot_with_preimage(
                 self,
                 broken_block,
@@ -14496,6 +14546,10 @@ impl World {
         pos: BlockPos,
         entity: &Arc<dyn BlockEntity>,
     ) {
+        if entity.game_event_listener().is_some() {
+            self.has_block_game_event_listeners
+                .store(true, Ordering::Release);
+        }
         if entity.may_tick() {
             self.tickable_block_entities
                 .entry(chunk_pos)

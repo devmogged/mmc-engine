@@ -3573,6 +3573,18 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
+    // Behaviours such as shulkers replace the dimension-derived box.
+    fn current_bounding_box(
+        &self,
+        position: Vector3<f64>,
+        dimensions: &EntityDimensions,
+    ) -> BoundingBox {
+        self.behavior
+            .as_ref()
+            .and_then(|behavior| behavior.bounding_box(self, position))
+            .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
+    }
+
     fn dismount_candidate(
         &self,
         position: Vector3<f64>,
@@ -3610,11 +3622,9 @@ impl Entity {
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.set_bounding_box(Self::make_bounding_box(
-                self.entity_type,
-                new_position,
-                &self.entity_dimension.load(),
-            ));
+            self.set_bounding_box(
+                self.current_bounding_box(new_position, &self.entity_dimension.load()),
+            );
 
             let floor_x = new_position.x.floor() as i32;
             let floor_y = new_position.y.floor() as i32;
@@ -5878,7 +5888,7 @@ impl Entity {
 
     pub fn create_spawn_packet(&self) -> CSpawnEntity {
         let spawn = self.spawn_state();
-        let data = self.data.load(Relaxed);
+        let data = self.spawn_data().0;
         let data = if self.entity_type == &EntityType::FALLING_BLOCK {
             i32::from(
                 pumpkin_data::BlockStateId::runtime_or_air(data as u32)
@@ -6500,7 +6510,8 @@ impl Entity {
             return;
         }
 
-        if self.allows_pose_change(pose) {
+        // A pose observer may have removed or replaced the entity.
+        if self.allows_pose_change(pose) && current() {
             let _mutation = self.checkpoint_mutation();
             self.apply_pose(pose, true);
         }
@@ -6595,11 +6606,7 @@ impl Entity {
             );
         }
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
-        self.set_bounding_box(Self::make_bounding_box(
-            self.entity_type,
-            self.pos.load(),
-            &dimensions,
-        ));
+        self.set_bounding_box(self.current_bounding_box(self.pos.load(), &dimensions));
         metadata.set(
             entity_data_key::WIDTH,
             MetadataValue::Float(dimensions.width),
@@ -8118,7 +8125,26 @@ impl Entity {
                     fall_distance,
                     entity: caller,
                 });
+            self.emit_hit_ground(caller, &world, state);
         }
+    }
+
+    /// Vanilla `Entity.checkFallDamage` landing event; sculk hears the supporting block.
+    pub(crate) fn emit_hit_ground(
+        &self,
+        caller: &dyn EntityBase,
+        world: &World,
+        state: &BlockState,
+    ) {
+        let support = self
+            .supporting_block_pos
+            .load()
+            .map_or(state, |pos| world.get_block_state(&pos));
+        world.emit_game_event_with_context(
+            GameEvent::HitGround.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+        );
     }
 
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
@@ -8706,7 +8732,14 @@ impl Entity {
         passenger: Arc<dyn EntityBase>,
         force: bool,
     ) -> bool {
-        self.add_passenger_in_seat(vehicle, passenger, force, None)
+        // Baby piglins climb to the top of a riding stack, as in vanilla `startRiding`.
+        let vehicle = match passenger.get_mob() {
+            Some(mob) => mob.resolve_ride_target(vehicle),
+            None => vehicle,
+        };
+        vehicle
+            .get_entity()
+            .add_passenger_in_seat(vehicle.clone(), passenger, force, None)
     }
 
     /// Mount into a requested fixed seat, or the first vacant seat when unspecified.

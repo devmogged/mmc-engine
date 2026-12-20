@@ -192,6 +192,14 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
         );
         Some(nbt)
     }
+    fn needs_tick(&self) -> bool {
+        self.is_comparator_dirty()
+            || !self
+                .vibration
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+    }
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,

@@ -1778,8 +1778,17 @@ impl BlockRegistry {
             {
                 return Ok(None);
             }
-        } else {
-            world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
+        } else if world
+            .set_block_state_if(
+                &final_block_pos,
+                new_state,
+                BlockFlags::NOTIFY_ALL,
+                |state| state == before,
+            )
+            .is_none()
+        {
+            // A place event handler unloaded or changed the target.
+            return Ok(None);
         }
 
         world.play_bedrock_level_sound(

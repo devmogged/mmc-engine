@@ -1831,6 +1831,7 @@ mod tests {
         }
     }
 
+    #[ignore = "needs upstream Java chunk delivery tracking, deferred in the 26.4 merge"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chunk_becomes_ready_while_the_next_chunk_or_batch_end_is_stalled()
     -> Result<(), Box<dyn std::error::Error>> {

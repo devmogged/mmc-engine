@@ -642,9 +642,13 @@ impl Brain {
                 idx
             };
             let entry_mask = behavior.entry_condition_mask();
-            self.behaviors[group_idx].behaviors.push(BehaviorSlot {
+            // A behavior may arrive already running (restored or started by its owner).
+            let running = behavior.status() == Status::Running;
+            let group = &mut self.behaviors[group_idx];
+            group.running_count += u32::from(running);
+            group.behaviors.push(BehaviorSlot {
                 entry_mask,
-                running: false,
+                running,
                 behavior,
             });
             let slice = &mut self.behaviors[range_start..range_end];

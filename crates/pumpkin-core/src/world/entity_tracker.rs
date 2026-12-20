@@ -1192,57 +1192,7 @@ impl TrackedEntity {
                 {
                     return;
                 }
-                let inserted = self
-                    .seen_by
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(player.gameprofile.id, player.clone())
-                    .is_none();
-                if inserted {
-                    self.viewer_count.fetch_add(1, Relaxed);
-                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_))
-                        && self.bedrock_watchers.fetch_add(1, Relaxed) == 0
-                    {
-                        let entity = self.entity.get_entity();
-                        let bedrock = self.bedrock_sync_or_init(entity);
-                        bedrock.pos.store(self.entity.bedrock_pos());
-                        bedrock.rot.store(
-                            pack_bedrock_rot([
-                                pack_degrees(entity.pitch.load()),
-                                pack_degrees(entity.yaw.load()),
-                                pack_degrees(entity.head_yaw.load()),
-                            ]),
-                            Relaxed,
-                        );
-                    }
-                    // Reset linear motion prediction so existing viewers stop predicting
-                    // and the newly paired viewer receives a clean initial delta on the next tick.
-                    if self.last_pos_delta.swap(0, Relaxed) != 0 {
-                        self.predicted_pos_ticks.store(0, Relaxed);
-                        let on_ground = self.entity.get_entity().on_ground.load(Relaxed);
-                        let stop = CUpdateEntityPos::new(
-                            VarInt(self.entity_id),
-                            Vector3::new(0, 0, 0),
-                            on_ground,
-                        );
-                        let seen_by = self
-                            .seen_by
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        World::broadcast_java_players(
-                            &stop,
-                            seen_by.values().filter(|other| {
-                                other.gameprofile.id != player.gameprofile.id
-                                    && matches!(
-                                        other.client.as_ref(),
-                                        ClientPlatform::Java(c)
-                                            if c.extension_flags & COMPACT_ENTITY_ANIMATION_FLAG != 0
-                                    )
-                            }),
-                        );
-                    }
-                    self.add_pairing(player);
-                }
+                self.add_pairing(player);
                 return;
             }
         }
@@ -1327,8 +1277,60 @@ impl TrackedEntity {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Starts tracking for `player` and sends the entity's pairing packets once.
     pub fn add_pairing(&self, player: &Arc<Player>) {
+        let inserted = self
+            .seen_by
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(player.gameprofile.id, player.clone())
+            .is_none();
+        if inserted {
+            self.viewer_count.fetch_add(1, Relaxed);
+            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_))
+                && self.bedrock_watchers.fetch_add(1, Relaxed) == 0
+            {
+                let entity = self.entity.get_entity();
+                let bedrock = self.bedrock_sync_or_init(entity);
+                bedrock.pos.store(self.entity.bedrock_pos());
+                bedrock.rot.store(
+                    pack_bedrock_rot([
+                        pack_degrees(entity.pitch.load()),
+                        pack_degrees(entity.yaw.load()),
+                        pack_degrees(entity.head_yaw.load()),
+                    ]),
+                    Relaxed,
+                );
+            }
+            // Reset linear motion prediction so existing viewers stop predicting
+            // and the newly paired viewer receives a clean initial delta on the next tick.
+            if self.last_pos_delta.swap(0, Relaxed) != 0 {
+                self.predicted_pos_ticks.store(0, Relaxed);
+                let on_ground = self.entity.get_entity().on_ground.load(Relaxed);
+                let stop =
+                    CUpdateEntityPos::new(VarInt(self.entity_id), Vector3::new(0, 0, 0), on_ground);
+                let seen_by = self
+                    .seen_by
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                World::broadcast_java_players(
+                    &stop,
+                    seen_by.values().filter(|other| {
+                        other.gameprofile.id != player.gameprofile.id
+                            && matches!(
+                                other.client.as_ref(),
+                                ClientPlatform::Java(c)
+                                    if c.extension_flags & COMPACT_ENTITY_ANIMATION_FLAG != 0
+                            )
+                    }),
+                );
+            }
+            self.send_pairing(player);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn send_pairing(&self, player: &Arc<Player>) {
         // Reset constant-velocity prediction so the newly paired viewer receives the next delta.
         self.last_pos_delta.store(0, Relaxed);
         self.predicted_pos_ticks.store(0, Relaxed);

@@ -370,6 +370,8 @@ async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> 
         return Err("an overworld".into());
     };
     let mut client = Client::admit(&server, world, 1)?;
+    // moddedmc admission queues the Java login; only scoreboard traffic is under test.
+    client.received().await?;
     if let Some(CustomScoreboard::Java(board)) =
         client.player.lock_or_create_java_scoreboard().as_mut()
     {
@@ -380,7 +382,13 @@ async fn scoreboard_displays_a_staged_java_slot_after_the_objective_exists() -> 
         );
     }
     server.initialize_scoreboard(&client.player);
-    assert!(client.received().await?.is_empty());
+    let early: Vec<_> = client
+        .received()
+        .await?
+        .iter()
+        .map(|packet| packet.id)
+        .collect();
+    assert!(early.is_empty(), "unexpected packets {early:?}");
 
     if let Some(CustomScoreboard::Java(board)) =
         client.player.lock_or_create_java_scoreboard().as_mut()

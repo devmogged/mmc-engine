@@ -3301,33 +3301,44 @@ impl LivingEntity {
         {
             return;
         }
-        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
-        // check, so it counts towards the fall.
-        if ground {
-            let fall_distance = self.entity.fall_distance.swap(0.0);
-            if fall_distance > 0.0 {
-                self.on_changed_block(caller, self.entity.block_pos.load());
-                if let Some(player) = caller.get_player() {
-                    let current_y = self.entity.pos.load().y;
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::FallFromHeight {
-                            distance_y: fall_distance,
-                            from_y: current_y + fall_distance,
-                            to_y: current_y,
-                        },
-                    );
-                }
+        if !ground && height_difference >= 0.0 {
+            return;
+        }
+        let reset = self.should_prevent_fall_damage();
+        let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
+        // Vanilla `Entity.checkFallDamage` counts the landing move too.
+        if height_difference < 0.0 {
+            if !prevent_fall_damage {
+                let distance = self.entity.fall_distance.load();
+                self.entity
+                    .fall_distance
+                    .store(distance - f64::from(height_difference as f32));
+            } else if !ground {
+                self.entity.fall_distance.store(0.0);
             }
-            // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
-            // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0
-                || self.should_prevent_fall_damage()
-                || self.should_prevent_fall_damage_in_area()
-            {
-                return;
+        }
+        if !ground {
+            return;
+        }
+        let fall_distance = self.entity.fall_distance.swap(0.0);
+        if fall_distance > 0.0 {
+            self.on_changed_block(caller, self.entity.block_pos.load());
+            if let Some(player) = caller.get_player() {
+                let current_y = self.entity.pos.load().y;
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::FallFromHeight {
+                        distance_y: fall_distance,
+                        from_y: current_y + fall_distance,
+                        to_y: current_y,
+                    },
+                );
             }
-            let world = self.entity.world.load();
-            let position = self.entity.get_pos_with_y_offset(0.2).0;
+        }
+        let world = self.entity.world.load();
+        let position = self.entity.get_pos_with_y_offset(0.2).0;
+        // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
+        // turtle eggs); `cause_fall_damage` filters the damage itself
+        if !prevent_fall_damage && fall_distance > 0.0 {
             let (block, state) = world.get_block_and_state(&position);
             world
                 .block_registry
@@ -3339,16 +3350,12 @@ impl LivingEntity {
                     fall_distance,
                     entity: caller,
                 });
-        } else if height_difference < 0.0 {
-            let new_fall_distance = if !self.should_prevent_fall_damage()
-                && !self.should_prevent_fall_damage_in_area()
-            {
-                let distance = self.entity.fall_distance.load();
-                distance - f64::from(height_difference as f32)
-            } else {
-                0.0
-            };
-            self.entity.fall_distance.store(new_fall_distance);
+            self.entity.emit_hit_ground(caller, &world, state);
+        } else if !reset && prevent_fall_damage && (fall_distance > 0.0 || height_difference < 0.0)
+        {
+            // Nearby climbable blocks suppress damage even on a solid landing.
+            self.entity
+                .emit_hit_ground(caller, &world, world.get_block_state(&position));
         }
     }
 
@@ -5543,6 +5550,9 @@ impl LivingEntity {
                 return false;
             }
             amount = by_block_event.damage;
+        }
+        if let Some(mob) = caller.get_mob() {
+            mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
 
         let world = self.entity.world.load();

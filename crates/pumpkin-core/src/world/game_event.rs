@@ -156,6 +156,9 @@ impl World {
         if !self
             .has_game_event_listeners
             .load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .has_block_game_event_listeners
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
