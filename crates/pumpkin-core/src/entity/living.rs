@@ -76,6 +76,80 @@ use rand::RngExt;
 mod potion_checkpoint;
 pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
 
+pub(super) fn same_equipped_stack(stack: &ItemStack, expected: &[u8]) -> bool {
+    stack
+        .to_nbt()
+        .is_some_and(|value| pumpkin_nbt::Nbt::from(value).write_canonical().as_ref() == expected)
+}
+
+/// One ordinary wear attempt against an exact currently equipped armor stack.
+pub fn damage_equipped_armor_exact(
+    base: &dyn EntityBase,
+    slot: &EquipmentSlot,
+    expected: &[u8],
+    amount: i32,
+) -> bool {
+    let Some(living) = base.get_living_entity() else {
+        return false;
+    };
+    if !matches!(
+        slot,
+        EquipmentSlot::Head(_)
+            | EquipmentSlot::Chest(_)
+            | EquipmentSlot::Legs(_)
+            | EquipmentSlot::Feet(_)
+    ) || !(1..=1024).contains(&amount)
+        || expected.is_empty()
+        || !living.is_alive()
+        || living.entity.is_removed()
+    {
+        return false;
+    }
+    if let Some(player) = base.get_player() {
+        return player.damage_item_in_slot_matching(slot, amount, Some(expected));
+    }
+    living.damage_mob_equipment(&living.entity.world.load(), slot, amount, Some(expected))
+}
+
+fn wear_current_mob_slot(
+    equipment: &mut EntityEquipment,
+    slot: &EquipmentSlot,
+    amount: i32,
+    expected: Option<&[u8]>,
+) -> Option<(ItemStack, DamageResult)> {
+    let mut stack = equipment.get(slot);
+    if expected.is_some_and(|saved| !same_equipped_stack(&stack, saved)) {
+        return None;
+    }
+    let result = stack.damage_item(amount);
+    if result == DamageResult::Untouched {
+        return None;
+    }
+    equipment.put(slot, stack.clone());
+    Some((stack, result))
+}
+
+#[test]
+fn actual_armor_slot_refuses_replaced_damage_component_and_breaks_only_its_current_item() {
+    use pumpkin_data::item::Item;
+    let slot = EquipmentSlot::CHEST;
+    let mut gear = EntityEquipment::default();
+    let mut chest = ItemStack::new(1, &Item::IRON_CHESTPLATE);
+    let old = pumpkin_nbt::Nbt::from(chest.to_nbt().unwrap()).write_canonical();
+    chest.set_damage(chest.get_max_damage().unwrap() - 1);
+    let current = pumpkin_nbt::Nbt::from(chest.to_nbt().unwrap()).write_canonical();
+    gear.put(&slot, chest);
+    gear.put(&EquipmentSlot::FEET, ItemStack::new(1, &Item::IRON_BOOTS));
+    assert!(wear_current_mob_slot(&mut gear, &slot, 1, Some(&old)).is_none());
+    assert!(same_equipped_stack(&gear.get(&slot), &current));
+    assert!(matches!(
+        wear_current_mob_slot(&mut gear, &slot, 1, Some(&current)),
+        Some((_, DamageResult::Broken))
+    ));
+    assert!(gear.get(&slot).is_empty());
+    assert_eq!(gear.get(&EquipmentSlot::FEET).item.id, Item::IRON_BOOTS.id);
+}
+
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
     pub defender: &'a dyn EntityBase,
@@ -4445,19 +4519,30 @@ impl LivingEntity {
         if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
             return player.damage_item_in_slot(slot, amount);
         }
-        let mut stack = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(slot);
-        let result = stack.damage_item(amount);
-        if result == DamageResult::Untouched {
+        self.damage_mob_equipment(world, slot, amount, None)
+    }
+
+    fn damage_mob_equipment(
+        &self,
+        world: &crate::world::World,
+        slot: &EquipmentSlot,
+        amount: i32,
+        expected: Option<&[u8]>,
+    ) -> bool {
+        // For mobs the native wear roll is pure item logic. Keep it and the slot
+        // comparison in one short equipment lock, then release it before notifying.
+        let updated = wear_current_mob_slot(
+            &mut self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            slot,
+            amount,
+            expected,
+        );
+        let Some((stack, result)) = updated else {
             return false;
-        }
-        self.entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(slot, stack.clone());
+        };
         self.send_equipment_changes(&[(slot.clone(), stack)]);
         if result == DamageResult::Broken {
             world.send_entity_status(
