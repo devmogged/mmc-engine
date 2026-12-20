@@ -533,6 +533,8 @@ fn decode_sections(
         block_sections: RwLock::new(block_palettes.into_boxed_slice()),
         random_tick_sections: RwLock::new(random_tick_sections),
         randomly_ticking_mask,
+        contact_hazard_known: std::sync::atomic::AtomicU64::new(0),
+        contact_hazard_bits: std::sync::atomic::AtomicU64::new(0),
         biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
         min_y,
     };
@@ -1315,6 +1317,8 @@ impl ChunkData {
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: std::sync::atomic::AtomicU64::new(0),
+            contact_hazard_bits: std::sync::atomic::AtomicU64::new(0),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
         };
