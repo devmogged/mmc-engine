@@ -145,7 +145,7 @@ impl ClientPacket for CUpdateTags<'_> {
 }
 
 /// One complete effect registry mapping, including valid empty holder sets.
-pub(crate) fn write_mob_effect_tags(
+pub(in crate::java::client) fn write_mob_effect_tags(
     mut out: impl Write,
     sets: &BTreeMap<String, Vec<u16>>,
 ) -> Result<(), WritingError> {
