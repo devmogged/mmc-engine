@@ -608,20 +608,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
-        let world = self.get_entity().world.load();
-        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
-            return None;
-        }
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        default_get_team_for_entity(self.get_entity(), &self.get_scoreboard_name())
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -631,50 +618,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
-        let world = self.get_entity().world.load();
-        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
-            return None;
-        }
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+        default_get_team_name_for_entity(self.get_entity(), &self.get_scoreboard_name())
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
-        if let Some((owner, _)) = self
-            .get_mob()
-            .and_then(|mob| mob.get_mob_entity().logical_pet())
-        {
-            if other.get_entity().entity_uuid == owner
-                || other.get_mob().and_then(mob::Mob::get_owner_uuid) == Some(owner)
-            {
-                return true;
-            }
-            if let Some(player) = self.get_entity().world.load().get_player_by_uuid(owner)
-                && player.considers_entity_as_ally(other)
-            {
-                return true;
-            }
-        }
-        if let Some(considered) = self
-            .get_mob()
-            .and_then(|mob| mob.mob_considers_entity_as_ally(other, None))
-        {
-            return considered;
-        }
-        if let Some(tamable) = self.get_mob().and_then(mob::Mob::as_tamable)
-            && let Some(considered) = tamable.tamable_considers_entity_as_ally(other)
-        {
-            return considered;
-        }
-        self.is_on_same_team(other)
+        default_considers_entity_as_ally(self.get_entity(), self.get_mob(), other)
+            .unwrap_or_else(|| self.is_on_same_team(other))
     }
 
     fn is_on_same_team(&self, other: &dyn EntityBase) -> bool {
@@ -1076,44 +1025,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn send_bedrock_spawn_packet(&self, client: &BedrockClient) {
-        let entity = self.get_entity();
-        let runtime_id = entity.entity_id as u64;
-        let identifier = self
-            .get_mob()
-            .and_then(mob::Mob::mob_bedrock_identifier)
-            .unwrap_or_else(|| entity_type_to_bedrock_identifier(entity.entity_type));
-        let mut metadata = entity.bedrock_metadata();
-        if let Some(extra_meta) = self.entity_bedrock_spawn_metadata() {
-            metadata.merge(extra_meta);
-        }
-        if let Some(mob) = self.get_mob()
-            && let Some(mob_metadata) = mob.mob_bedrock_spawn_metadata()
-        {
-            metadata.merge(mob_metadata);
-        }
-        let packet = CAddActor {
-            target_actor_id: VarLong(runtime_id as i64),
-            target_runtime_id: VarULong(runtime_id),
-            actor_type: identifier.to_string(),
-            position: self.bedrock_pos().to_f32_lossy(),
-            velocity: entity.velocity.load().to_f32_lossy(),
-            rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
-            y_head_rotation: entity.head_yaw.load(),
-            y_body_rotation: entity.body_yaw.load(),
-            attributes_list: Vec::new(),
-            actor_data: metadata,
-            // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
-            // empty -> client picks its own variant.
-            synced_properties: PropertySyncData {
-                int_entries_list: std::collections::HashMap::new(),
-                float_entries_list: std::collections::HashMap::new(),
-            },
-            actor_links: entity.bedrock_actor_links(),
-            passenger_of_block: None,
-        };
-        if let Ok(data) = client.serialize_packet(&packet) {
-            client.try_enqueue_packet(data);
-        }
+        default_send_bedrock_spawn_packet(
+            self.get_entity(),
+            self.get_mob(),
+            self.entity_bedrock_spawn_metadata(),
+            self.bedrock_pos(),
+            client,
+        );
     }
 
     fn send_java_spawn_packet(&self, client: &JavaClient) {
@@ -9190,5 +9108,109 @@ fn interact_with_shears(
         mob.attempt_to_shear_equipment(player, stack, hand)
     } else {
         None
+    }
+}
+
+fn default_get_team_for_entity(
+    entity: &Entity,
+    scoreboard_name: &str,
+) -> Option<crate::world::scoreboard::Team> {
+    let world = entity.world.load();
+    if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+        return None;
+    }
+    let scoreboard = world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scoreboard.get_teams().is_empty() {
+        return None;
+    }
+    scoreboard.get_entity_team(scoreboard_name).cloned()
+}
+
+fn default_get_team_name_for_entity(entity: &Entity, scoreboard_name: &str) -> Option<String> {
+    let world = entity.world.load();
+    if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+        return None;
+    }
+    let scoreboard = world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scoreboard.get_teams().is_empty() {
+        return None;
+    }
+    scoreboard
+        .get_entity_team(scoreboard_name)
+        .map(|team| team.name.clone())
+}
+
+fn default_considers_entity_as_ally(
+    entity: &Entity,
+    mob: Option<&dyn mob::Mob>,
+    other: &dyn EntityBase,
+) -> Option<bool> {
+    if let Some((owner, _)) = mob.and_then(|m| m.get_mob_entity().logical_pet()) {
+        if other.get_entity().entity_uuid == owner
+            || other.get_mob().and_then(mob::Mob::get_owner_uuid) == Some(owner)
+        {
+            return Some(true);
+        }
+        if let Some(player) = entity.world.load().get_player_by_uuid(owner)
+            && player.considers_entity_as_ally(other)
+        {
+            return Some(true);
+        }
+    }
+    if let Some(considered) = mob.and_then(|m| m.mob_considers_entity_as_ally(other, None)) {
+        return Some(considered);
+    }
+    if let Some(tamable) = mob.and_then(mob::Mob::as_tamable)
+        && let Some(considered) = tamable.tamable_considers_entity_as_ally(other)
+    {
+        return Some(considered);
+    }
+    None
+}
+
+fn default_send_bedrock_spawn_packet(
+    entity: &Entity,
+    mob: Option<&dyn mob::Mob>,
+    extra_meta: Option<SyncedActorDataList>,
+    bedrock_pos: Vector3<f64>,
+    client: &BedrockClient,
+) {
+    let runtime_id = entity.entity_id as u64;
+    let identifier = mob
+        .and_then(mob::Mob::mob_bedrock_identifier)
+        .unwrap_or_else(|| entity_type_to_bedrock_identifier(entity.entity_type));
+    let mut metadata = entity.bedrock_metadata();
+    if let Some(extra_meta) = extra_meta {
+        metadata.merge(extra_meta);
+    }
+    if let Some(mob_metadata) = mob.and_then(mob::Mob::mob_bedrock_spawn_metadata) {
+        metadata.merge(mob_metadata);
+    }
+    let packet = CAddActor {
+        target_actor_id: VarLong(runtime_id as i64),
+        target_runtime_id: VarULong(runtime_id),
+        actor_type: identifier.to_string(),
+        position: bedrock_pos.to_f32_lossy(),
+        velocity: entity.velocity.load().to_f32_lossy(),
+        rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
+        y_head_rotation: entity.head_yaw.load(),
+        y_body_rotation: entity.body_yaw.load(),
+        attributes_list: Vec::new(),
+        actor_data: metadata,
+        synced_properties: PropertySyncData {
+            int_entries_list: std::collections::HashMap::new(),
+            float_entries_list: std::collections::HashMap::new(),
+        },
+        actor_links: entity.bedrock_actor_links(),
+        passenger_of_block: None,
+    };
+    if let Ok(data) = client.serialize_packet(&packet) {
+        client.try_enqueue_packet(data);
     }
 }
