@@ -166,24 +166,21 @@ impl PumpFile {
     }
 
     fn load_v2_map(&self) -> Result<&FxHashMap<usize, (u64, Bytes)>, ChunkReadingError> {
+        static EMPTY: OnceLock<FxHashMap<usize, (u64, Bytes)>> = OnceLock::new();
         if let Some(map) = self.v2_chunks.get() {
             return Ok(map);
         }
-        let map = if self.v3_index.is_none()
-            && self.file.is_some()
-            && self.file_len >= HEADER_BYTES_V2 as u64
+        if self.v3_index.is_some() || self.file.is_none() || self.file_len < HEADER_BYTES_V2 as u64
         {
-            let raw = std::fs::read(&self.path).map_err(ChunkReadingError::IoError)?;
-            let decoded = pump_v2::decode_region(&raw)?;
-            let mut m = FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
-            for c in decoded.chunks {
-                m.insert(usize::from(c.index), (c.timestamp, c.payload));
-            }
-            m
-        } else {
-            FxHashMap::default()
-        };
-        Ok(self.v2_chunks.get_or_init(|| map))
+            return Ok(EMPTY.get_or_init(FxHashMap::default));
+        }
+        let raw = std::fs::read(&self.path).map_err(ChunkReadingError::IoError)?;
+        let decoded = pump_v2::decode_region(&raw)?;
+        let mut m = FxHashMap::with_capacity_and_hasher(decoded.chunks.len(), FxBuildHasher);
+        for c in decoded.chunks {
+            m.insert(usize::from(c.index), (c.timestamp, c.payload));
+        }
+        Ok(self.v2_chunks.get_or_init(|| m))
     }
 
     fn read_v3_group(
@@ -367,7 +364,10 @@ impl PumpFile {
                     bodies[gid] = body;
                 }
             }
-        } else if self.v3_index.is_none() && self.file.is_none() && self.v2_chunks.get().is_none() {
+        } else if self.v3_index.is_none()
+            && (self.file.is_none() || self.file_len == 0)
+            && self.v2_chunks.get().is_none_or(FxHashMap::is_empty)
+        {
             let mut group_slots: Vec<Vec<usize>> = vec![Vec::new(); gcount];
             for &s in self.staged.keys() {
                 if s < CHUNK_COUNT && !self.v2_deleted.contains(&s) {
@@ -443,14 +443,9 @@ impl PumpFile {
             for &i in &self.v2_deleted {
                 m.remove(&i);
             }
-            for (&i, enc) in &self.staged {
-                let p = Self::decode_chunk(enc.clone())
-                    .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-                m.insert(i, (ts, p));
-            }
             let mut buckets: Vec<Vec<V2Chunk>> = vec![Vec::new(); gcount];
             for (s, (t, p)) in m {
-                if s < CHUNK_COUNT {
+                if s < CHUNK_COUNT && !self.staged.contains_key(&s) {
                     presence[s >> 3] |= 1u8 << (s & 7);
                     buckets[v3_group_id(s, gshift)].push(V2Chunk {
                         index: s as u16,
@@ -459,8 +454,26 @@ impl PumpFile {
                     });
                 }
             }
+            let mut staged_slots: Vec<Vec<usize>> = vec![Vec::new(); gcount];
+            for &s in self.staged.keys() {
+                if s < CHUNK_COUNT {
+                    staged_slots[v3_group_id(s, gshift)].push(s);
+                }
+            }
             for gid in 0..gcount {
                 let mut ch = std::mem::take(&mut buckets[gid]);
+                for s in std::mem::take(&mut staged_slots[gid]) {
+                    if let Some(enc) = self.staged.get(&s) {
+                        let p = Self::decode_chunk(enc.clone())
+                            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+                        presence[s >> 3] |= 1u8 << (s & 7);
+                        ch.push(V2Chunk {
+                            index: s as u16,
+                            timestamp: ts,
+                            payload: p,
+                        });
+                    }
+                }
                 if !ch.is_empty() {
                     ch.sort_unstable_by_key(|c| c.index);
                     let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
