@@ -1875,7 +1875,8 @@ impl GenerationSchedule {
                             ChunkPos::new(i32::MAX, i32::MAX),
                             StagedChunkEnum::None,
                         ));
-                        let mut occupy_targets: rustc_hash::FxHashSet<NodeKey> = rustc_hash::FxHashSet::default();
+                        let mut occupy_targets: rustc_hash::FxHashSet<NodeKey> =
+                            rustc_hash::FxHashSet::default();
 
                         for dx in -write_radius..=write_radius {
                             for dy in -write_radius..=write_radius {

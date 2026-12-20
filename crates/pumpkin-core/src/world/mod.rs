@@ -4886,8 +4886,9 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) -> Vec<(BlockPos, BlockStateId)> {
-        const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
+        const PARALLEL_TICK_THRESHOLD: usize = 512;
+        const PARALLEL_TICK_BATCH_SIZE: usize = 128;
+        const INHABITED_TIME_BATCH_SIZE: usize = 32_768;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_loaded = self.active_loaded_chunks_list();
@@ -4981,16 +4982,19 @@ impl World {
                 }
             }
         };
-        if tick_data.fluid_ticks.len() > BATCH_SIZE {
-            tick_data.fluid_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_fluid_batch(batch),
-            );
+        if tick_data.fluid_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .fluid_ticks
+                .par_chunks(PARALLEL_TICK_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_fluid_batch(batch),
+                );
         } else if !tick_data.fluid_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
@@ -5029,16 +5033,19 @@ impl World {
                 }
             }
         };
-        if tick_data.random_ticks.len() > BATCH_SIZE {
-            tick_data.random_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_random_batch(batch),
-            );
+        if tick_data.random_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .random_ticks
+                .par_chunks(PARALLEL_TICK_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_random_batch(batch),
+                );
         } else if !tick_data.random_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
@@ -5066,14 +5073,14 @@ impl World {
         let is_raining = self.is_raining();
         let is_thundering = is_raining && self.is_thundering();
         if random_tick_speed > 0 || is_thundering {
-            if active_loaded.len() >= 128 {
-                use rand::SeedableRng;
+            use rand::SeedableRng;
+            let samples = random_tick_speed.max(0);
+            let water_state_id = Block::WATER.default_state.id;
+            if active_loaded.len() >= 16_384 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
-                let samples = random_tick_speed.max(0);
-                let water_state_id = Block::WATER.default_state.id;
                 let seed_base = tick_rng.random::<u64>();
                 let batches: Vec<(Vec<Vector2<i32>>, Vec<BlockPos>)> = active_loaded
-                    .par_chunks(128)
+                    .par_chunks(512)
                     .enumerate()
                     .map(|(batch_idx, slice)| {
                         let mut local_rng =
@@ -5128,15 +5135,45 @@ impl World {
                     }
                 }
             } else {
-                let _chunk_cache = self.enter_chunk_lookup_cache();
+                let mut local_rng = rand::rngs::SmallRng::seed_from_u64(tick_rng.random::<u64>());
+                let mut thunder = Vec::new();
+                let mut precip = Vec::new();
                 for (chunk_pos, chunk) in active_loaded.iter() {
-                    self.tick_chunk_weather_loaded(
-                        *chunk_pos,
-                        chunk,
-                        random_tick_speed,
-                        is_thundering,
-                        &mut tick_rng,
-                    );
+                    if is_thundering && local_rng.random_range(0..100_000) == 0 {
+                        thunder.push(*chunk_pos);
+                    }
+                    let min_x = chunk_pos.x << 4;
+                    let min_z = chunk_pos.y << 4;
+                    for _ in 0..samples {
+                        if local_rng.random_range(0..48) == 0 {
+                            let rand_val = local_rng.random::<i32>() >> 2;
+                            let lx = (rand_val & 15) as usize;
+                            let lz = ((rand_val >> 8) & 15) as usize;
+                            let x = min_x + lx as i32;
+                            let z = min_z + lz as i32;
+                            let top_y = chunk
+                                .heightmap
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(MotionBlocking, x, z, chunk.section.min_y)
+                                + 1;
+                            if is_raining
+                                || chunk.section.get_block_absolute_y(lx, top_y - 1, lz)
+                                    == Some(water_state_id)
+                            {
+                                precip.push(BlockPos::new(x, top_y, z));
+                            }
+                        }
+                    }
+                }
+                if !thunder.is_empty() || !precip.is_empty() {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    for chunk_pos in thunder {
+                        self.tick_thunder(chunk_pos);
+                    }
+                    for top_pos in precip {
+                        self.tick_precipitation_at(top_pos);
+                    }
                 }
             }
         }
@@ -6107,36 +6144,6 @@ impl World {
             spawn_list,
             self.is_thundering(),
         );
-    }
-
-    fn tick_chunk_weather_loaded(
-        self: &Arc<Self>,
-        chunk_pos: Vector2<i32>,
-        chunk: &ChunkData,
-        random_tick_speed: i64,
-        is_thundering: bool,
-        rand_gen: &mut impl rand::Rng,
-    ) {
-        if is_thundering && rand_gen.random_range(0..100_000) == 0 {
-            self.tick_thunder(chunk_pos);
-        }
-        let samples = random_tick_speed.max(0);
-        let min_x = chunk_pos.x << 4;
-        let min_z = chunk_pos.y << 4;
-        for _ in 0..samples {
-            if rand_gen.random_range(0..48) == 0 {
-                let rand_val = rand_gen.random::<i32>() >> 2;
-                let x = min_x + (rand_val & 15);
-                let z = min_z + ((rand_val >> 8) & 15);
-                let top_y = chunk
-                    .heightmap
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(MotionBlocking, x, z, chunk.section.min_y)
-                    + 1;
-                self.tick_precipitation_at(BlockPos::new(x, top_y, z));
-            }
-        }
     }
 
     pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos) {

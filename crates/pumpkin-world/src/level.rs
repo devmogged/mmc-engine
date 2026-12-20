@@ -1048,7 +1048,7 @@ impl Level {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             random_ticks: if samples_per_section > 0 {
-                Vec::with_capacity(active_chunks.len() * 3)
+                Vec::with_capacity((active_chunks.len() / 16).max(64))
             } else {
                 Vec::new()
             },
@@ -1056,12 +1056,12 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            if active_chunks.len() >= 1024 {
+            if active_chunks.len() >= 8_192 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
                 let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
                 let batches: Vec<RandomTickBatch> = active_chunks
-                    .par_chunks(128)
+                    .par_chunks(512)
                     .enumerate()
                     .map(|(chunk_idx, slice)| {
                         let mut local = TickData {
@@ -1112,10 +1112,10 @@ impl Level {
                 .iter()
                 .map(|p| *p)
                 .collect();
-            if scheduled_chunk_pos.len() >= 128 {
+            if scheduled_chunk_pos.len() >= 2_048 {
                 use rayon::prelude::{ParallelIterator, ParallelSlice};
                 let batches: Vec<_> = scheduled_chunk_pos
-                    .par_chunks(64)
+                    .par_chunks(256)
                     .map(|slice| {
                         let mut local_block = Vec::new();
                         let mut local_fluid = Vec::new();
