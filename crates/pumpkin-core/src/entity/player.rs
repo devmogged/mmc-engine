@@ -1144,7 +1144,7 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines)]
     fn new_inner(
         client: Arc<ClientPlatform>,
         gameprofile: GameProfile,

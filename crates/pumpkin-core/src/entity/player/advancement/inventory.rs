@@ -55,8 +55,15 @@ struct Change {
 impl Change {
     fn matches(&self, conditions: &CriterionConditions) -> bool {
         match conditions {
-            CriterionConditions::InventoryChanged(pred) => {
-                if let Some(contents) = &self.contents {
+            CriterionConditions::InventoryChanged(pred) => self.contents.as_ref().map_or_else(
+                || {
+                    // An exact single-stack event never depends on other slots unless the
+                    // criterion has slot bounds. Don't fill missing inventory facts with zeroes.
+                    pred.slots.is_none()
+                        && pred.items.len() <= 1
+                        && pred.matches(&[], &self.changed, 0, 0, 0)
+                },
+                |contents| {
                     pred.matches(
                         &contents.items,
                         &self.changed,
@@ -64,14 +71,8 @@ impl Change {
                         contents.empty,
                         contents.items.len(),
                     )
-                } else {
-                    // An exact single-stack event never depends on other slots unless the
-                    // criterion has slot bounds. Don't fill missing inventory facts with zeroes.
-                    pred.slots.is_none()
-                        && pred.items.len() <= 1
-                        && pred.matches(&[], &self.changed, 0, 0, 0)
-                }
-            }
+                },
+            ),
             CriterionConditions::Custom { .. } => true,
             _ => false,
         }
