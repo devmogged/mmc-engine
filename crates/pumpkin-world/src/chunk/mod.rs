@@ -384,7 +384,6 @@ impl RandomTickSectionCache {
     }
 }
 
-
 impl ChunkSections {
     #[cfg(test)]
     #[must_use]

@@ -105,8 +105,8 @@ unsafe fn flat_node_squared_distance_avx2(
 ) -> i64 {
     use std::arch::x86_64::{
         __m128i, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128, _mm_unpackhi_epi64,
-        _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi32,
-        _mm256_add_epi32, _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32,
+        _mm256_add_epi32, _mm256_add_epi64, _mm256_and_si256, _mm256_castsi256_si128,
+        _mm256_cvtepi16_epi32, _mm256_extracti128_si256, _mm256_max_epi32, _mm256_mul_epi32,
         _mm256_set1_epi32, _mm256_srli_epi64, _mm256_sub_epi32,
     };
     // SAFETY: FlatBiomeNode is #[repr(C, align(32))] with 32 bytes total:

@@ -377,7 +377,6 @@ impl Level {
         }
     }
 
-
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,

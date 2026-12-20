@@ -838,6 +838,8 @@ fn leaf_litter_matches_serial_java_decoration() {
         expected.lines().collect::<Vec<_>>(),
         "leaf litter positions and properties differ from Java 26.3"
     );
+}
+
 fn sculk_floor() -> TestGridCache {
     let generator = get_world_gen(
         Seed(42),

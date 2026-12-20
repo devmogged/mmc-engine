@@ -18,11 +18,11 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
         name: "CUSTOM",
         volume: 1.0,
         pitch: 1.0,
-        break_sound: Sound::BlockMetalBreak,
-        step_sound: Sound::BlockLadderStep,
-        place_sound: Sound::BlockMetalPlace,
-        hit_sound: Sound::BlockMetalHit,
-        fall_sound: Sound::BlockLadderFall,
+        break_sound: Some(Sound::BlockMetalBreak),
+        step_sound: Some(Sound::BlockLadderStep),
+        place_sound: Some(Sound::BlockMetalPlace),
+        hit_sound: Some(Sound::BlockMetalHit),
+        fall_sound: Some(Sound::BlockLadderFall),
     };
     assert!(
         registry
@@ -63,7 +63,7 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
     );
     assert_eq!(
         Block::LADDER.default_state.get_sound_type().break_sound,
-        Sound::BlockLadderBreak
+        Some(Sound::BlockLadderBreak)
     );
     assert!(
         registry
@@ -94,7 +94,7 @@ fn custom_physics_overrides_template_without_mutating_vanilla()
     let block = registry.block("test:alloy").ok_or("missing alloy")?;
     assert_eq!(block.hardness, 50.0);
     assert_eq!(block.blast_resistance, 50.0);
-    assert_eq!(block.default_state.hardness, 50.0);
+    assert_eq!(block.hardness, 50.0);
     assert!(block.default_state.tool_required());
     assert_eq!(block.default_state.sound_type, properties.sound_type);
     assert_eq!(Block::NETHERITE_BLOCK.blast_resistance, 1200.0);
@@ -199,7 +199,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert!(opaque.can_occlude());
     assert_eq!(opaque.opacity, 15);
     assert_eq!(
-        opaque.piston_behavior,
+        opaque.id.to_block().piston_behavior,
         crate::block_state::PistonBehavior::Destroy
     );
     let transparent = &block.states[1];
@@ -208,7 +208,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert_eq!(transparent.opacity, 0);
     assert!(transparent.is_solid_block());
     assert_eq!(
-        transparent.piston_behavior,
+        transparent.id.to_block().piston_behavior,
         crate::block_state::PistonBehavior::Normal
     );
     for (index, solid_face, allowed) in [
@@ -397,8 +397,8 @@ fn registered_sign_keeps_its_vanilla_block_entity_type() -> Result<(), Box<dyn s
         let block = registry.block(name).ok_or("missing sign")?;
         let state = block.default_state;
         assert_eq!(
-            state.block_entity_type,
-            template.default_state.block_entity_type
+            state.id.to_block().block_entity_type,
+            template.block_entity_type
         );
         assert_eq!(
             registry
@@ -626,7 +626,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     assert_eq!(
         crate::fluid::FlowingFluidProperties::from_state_id(
             first_id,
-            &crate::fluid::Fluid::FLOWING_WATER
+            &crate::fluid::Fluid::WATER
         ),
         None
     );
@@ -785,7 +785,7 @@ fn a_slab_can_copy_a_different_blocks_material() -> Result<(), Box<dyn std::erro
         Block::STONE_SLAB.default_state.collision_shapes
     );
     assert_eq!(state.get_sound_type().name, "CALCITE");
-    assert_eq!(state.hardness, 1.25);
+    assert_eq!(state.id.to_block().hardness, 1.25);
     assert_eq!(block.blast_resistance, 0.75);
     assert_eq!(block.map_color, MapColor::TERRACOTTA_YELLOW.id);
     Ok(())
@@ -822,7 +822,7 @@ fn explicit_physics_preserve_material_and_collision() -> Result<(), Box<dyn std:
         Block::STONE_SLAB.default_state.collision_shapes
     );
     assert_eq!(block.default_state.sound_type, properties.sound_type);
-    assert_eq!(block.default_state.hardness, 50.0);
+    assert_eq!(block.hardness, 50.0);
     assert!(block.default_state.tool_required());
     assert_eq!(block.hardness, 50.0);
     assert_eq!(block.blast_resistance, 50.0);

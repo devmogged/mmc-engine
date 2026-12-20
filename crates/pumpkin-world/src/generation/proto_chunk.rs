@@ -1440,23 +1440,15 @@ impl ProtoChunk {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
 
-                hm.motion_blocking[index] = heightmap_data.get(
-                    ChunkHeightmapType::MotionBlocking,
-                    x,
-                    z,
-                    min_y,
-                ) as i16;
+                hm.motion_blocking[index] =
+                    heightmap_data.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) as i16;
 
-                hm.motion_blocking_no_leaves[index] = heightmap_data.get(
-                    ChunkHeightmapType::MotionBlockingNoLeaves,
-                    x,
-                    z,
-                    min_y,
-                ) as i16;
+                hm.motion_blocking_no_leaves[index] =
+                    heightmap_data.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y)
+                        as i16;
 
                 let surface_height =
-                    heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, min_y)
-                        as i16;
+                    heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, min_y) as i16;
                 hm.surface[index] = surface_height;
                 hm.surface_wg[index] = surface_height;
 
@@ -2057,7 +2049,6 @@ impl ProtoChunk {
         if local_y < 0 || local_y >= self.height() as i32 {
             return;
         }
-
 
         let index = Self::local_pos_to_block_index(local_x, local_y, local_z);
         if let Some(writes) = self.feature_writes.as_mut() {

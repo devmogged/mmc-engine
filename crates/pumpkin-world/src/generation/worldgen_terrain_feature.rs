@@ -16,11 +16,6 @@ use super::{
         configured_features::ConfiguredFeature,
         features::{
             chorus_plant::ChorusPlantFeature,
-            speleothem::{
-                BaseBlockTransformer,
-                cluster::{PlacementMode, PlacementOptions, SpeleothemClusterFeature},
-                large::LargeSpeleothemFeature,
-            },
             fallen_tree::FallenTreeFeature,
             forest_rock::ForestRockFeature,
             geode::GeodeFeature,
@@ -29,6 +24,11 @@ use super::{
             huge_red_mushroom::HugeRedMushroomFeature,
             multiface_growth::MultifaceGrowthFeature,
             sculk_patch::SculkPatchFeature,
+            speleothem::{
+                BaseBlockTransformer,
+                cluster::{PlacementMode, PlacementOptions, SpeleothemClusterFeature},
+                large::LargeSpeleothemFeature,
+            },
             spring_feature::{BlockWrapper, SpringFeatureFeature},
             template::{TemplateEntry, TemplateFeature},
             underwater_magma::UnderwaterMagmaFeature,
@@ -124,31 +124,31 @@ pub(super) fn compile(
         }
         "large_speleothem" | "large_dripstone" => {
             ConfiguredFeature::LargeSpeleothem(Box::new(LargeSpeleothemFeature {
-            base_block: config
-                .get("base_block")
-                .map_or(Ok(&Block::DRIPSTONE_BLOCK), |value| {
-                    state(value).map(|state| Block::from_state_id(state.id))
-                })?,
-            replaceable_blocks: holder_id_slice(&config["replaceable_blocks"], tags)?,
-            floor_to_ceiling_search_range: int(
-                config,
-                "floor_to_ceiling_search_range",
-                Some(30),
-                1..=512,
-            )?,
-            column_radius: bounded_int(config, "column_radius", 1..=16)?,
-            height_scale: float(config, "height_scale", 0.0..=20.0)?,
-            max_column_radius_to_cave_height_ratio: real(
-                config,
-                "max_column_radius_to_cave_height_ratio",
-                0.1..=1.0,
-            )?,
-            stalactite_bluntness: float(config, "stalactite_bluntness", 0.1..=10.0)?,
-            stalagmite_bluntness: float(config, "stalagmite_bluntness", 0.1..=10.0)?,
-            wind_speed: float(config, "wind_speed", 0.0..=2.0)?,
-            min_radius_for_wind: int(config, "min_radius_for_wind", None, 0..=100)?,
-            min_bluntness_for_wind: real(config, "min_bluntness_for_wind", 0.0..=5.0)?,
-        }))
+                base_block: config
+                    .get("base_block")
+                    .map_or(Ok(&Block::DRIPSTONE_BLOCK), |value| {
+                        state(value).map(|state| Block::from_state_id(state.id))
+                    })?,
+                replaceable_blocks: holder_id_slice(&config["replaceable_blocks"], tags)?,
+                floor_to_ceiling_search_range: int(
+                    config,
+                    "floor_to_ceiling_search_range",
+                    Some(30),
+                    1..=512,
+                )?,
+                column_radius: bounded_int(config, "column_radius", 1..=16)?,
+                height_scale: float(config, "height_scale", 0.0..=20.0)?,
+                max_column_radius_to_cave_height_ratio: real(
+                    config,
+                    "max_column_radius_to_cave_height_ratio",
+                    0.1..=1.0,
+                )?,
+                stalactite_bluntness: float(config, "stalactite_bluntness", 0.1..=10.0)?,
+                stalagmite_bluntness: float(config, "stalagmite_bluntness", 0.1..=10.0)?,
+                wind_speed: float(config, "wind_speed", 0.0..=2.0)?,
+                min_radius_for_wind: int(config, "min_radius_for_wind", None, 0..=100)?,
+                min_bluntness_for_wind: real(config, "min_bluntness_for_wind", 0.0..=5.0)?,
+            }))
         }
         _ => return Err(format!("unsupported configured feature type {kind}")),
     })
@@ -463,7 +463,10 @@ fn holder_ids(value: &Value, tags: &BlockTags) -> Result<Vec<BlockId>, String> {
 // shortcut: leaks the ID list; terrain features are parsed once per datapack load. Intern them if
 // datapacks get reloaded at runtime.
 fn holder_id_slice(value: &Value, tags: &BlockTags) -> Result<&'static [u16], String> {
-    let ids: Vec<u16> = holder_ids(value, tags)?.into_iter().map(BlockId::as_u16).collect();
+    let ids: Vec<u16> = holder_ids(value, tags)?
+        .into_iter()
+        .map(BlockId::as_u16)
+        .collect();
     Ok(Box::leak(ids.into_boxed_slice()))
 }
 

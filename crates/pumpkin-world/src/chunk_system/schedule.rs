@@ -1262,11 +1262,9 @@ impl GenerationSchedule {
             };
             let blocked = match reason {
                 BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
-                BlockedStage::FailedNoise(generator) => {
-                    level
-                        .world_gen_if_initialized()
-                        .is_some_and(|current| std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&current)))
-                }
+                BlockedStage::FailedNoise(generator) => level
+                    .world_gen_if_initialized()
+                    .is_some_and(|current| std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&current))),
             };
             if blocked {
                 return true;

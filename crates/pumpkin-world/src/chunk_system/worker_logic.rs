@@ -427,10 +427,11 @@ async fn handle_chunk_read_error(
     let region = (pos.x >> 5, pos.y >> 5);
     if quarantined_regions.insert(region) {
         let region_folder = level.level_folder.region_folder.clone();
-        let copied =
-            crate::chunk::io::run_blocking(move || quarantine_corrupt_region(&region_folder, region.0, region.1))
-                .await
-                .unwrap_or_default();
+        let copied = crate::chunk::io::run_blocking(move || {
+            quarantine_corrupt_region(&region_folder, region.0, region.1)
+        })
+        .await
+        .unwrap_or_default();
         if copied.is_empty() {
             error!(
                 "Failed to load chunk ({}, {}) from disk ({err}); regenerating chunk",

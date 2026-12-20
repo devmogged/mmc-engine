@@ -1,5 +1,5 @@
-use pumpkin_data::block_properties::{FacingHopper, HopperLikeProperties};
 use pumpkin_data::block_properties::ScaffoldingLikeProperties;
+use pumpkin_data::block_properties::{FacingHopper, HopperLikeProperties};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState};

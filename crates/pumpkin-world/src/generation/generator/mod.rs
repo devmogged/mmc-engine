@@ -658,11 +658,7 @@ impl HybridChunkGenerator {
         let vanilla = self.vanilla.as_deref();
         let run_vanilla_features = |cache: &mut crate::chunk_system::generation_cache::Cache,
                                     vanilla: &VanillaGenerator| {
-            ProtoChunk::generate_features_and_structure(
-                cache,
-                block_registry,
-                vanilla,
-            );
+            ProtoChunk::generate_features_and_structure(cache, block_registry, vanilla);
         };
         match (self.phases.features, vanilla, &self.base) {
             (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_features(cache, vanilla),

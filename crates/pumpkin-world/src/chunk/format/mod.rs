@@ -21,8 +21,8 @@ use crate::{
     },
     generation::section_coords,
     level::LevelFolder,
-    world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
     tick::{ScheduledTick, TickPriority, scheduler::ChunkTickScheduler},
+    world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;

@@ -704,6 +704,4 @@ mod tests {
         }
     }
 
-    /// Validates the configuration after loading or merging.
-    fn validate(&self);
 }
