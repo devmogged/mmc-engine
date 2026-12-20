@@ -272,14 +272,32 @@ impl RangeModel {
         self.freqs[ctx][sym] += inc;
         self.totals[ctx] += inc;
         if self.totals[ctx] > limit {
-            let a = self.arity(ctx);
-            let mut sum = 0u16;
-            for slot in self.freqs[ctx].iter_mut().take(a) {
-                *slot = (*slot + 1) >> 1;
-                sum += *slot;
-            }
-            self.totals[ctx] = sum;
+            self.rescale(ctx);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rescale(&mut self, ctx: usize) {
+        let a = self.arity(ctx);
+        let mut sum = 0u16;
+        for slot in self.freqs[ctx].iter_mut().take(a) {
+            *slot = (*slot + 1) >> 1;
+            sum += *slot;
+        }
+        self.totals[ctx] = sum;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rescale_v2(&mut self, ctx: usize) {
+        let a = ctx_arity_v2(ctx);
+        let mut sum = 0u16;
+        for slot in self.freqs[ctx].iter_mut().take(a) {
+            *slot = (*slot + 1) >> 1;
+            sum += *slot;
+        }
+        self.totals[ctx] = sum;
     }
 }
 
@@ -374,6 +392,62 @@ impl RangeEncoder {
             self.shift_low();
         }
         self.model.update(ctx, sym);
+    }
+
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
+    fn encode_v2_sym0(&mut self, ctx: usize) {
+        let tot = usize::from(self.model.totals[ctx]);
+        debug_assert!(tot < RECIP_45_LEN);
+        let recip = RECIP_45[tot.min(RECIP_45_LEN - 1)];
+        let step = ((u128::from(self.range) * u128::from(recip)) >> 45) as u32;
+        let freq0 = u32::from(self.model.freqs[ctx][0]);
+        self.range = freq0 * step;
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+        self.model.freqs[ctx][0] += 24;
+        let new_tot = self.model.totals[ctx] + 24;
+        self.model.totals[ctx] = new_tot;
+        if new_tot > 4096 {
+            self.model.rescale_v2(ctx);
+        }
+    }
+
+    #[expect(clippy::inline_always)]
+    #[inline(always)]
+    fn encode_v2(&mut self, ctx: usize, sym: usize) {
+        let tot = usize::from(self.model.totals[ctx]);
+        debug_assert!(tot < RECIP_45_LEN);
+        let recip = RECIP_45[tot.min(RECIP_45_LEN - 1)];
+        let step = ((u128::from(self.range) * u128::from(recip)) >> 45) as u32;
+        let freqs = &self.model.freqs[ctx];
+        if sym != 0 {
+            let cum = match sym {
+                1 => u32::from(freqs[0]),
+                2 => u32::from(freqs[0]) + u32::from(freqs[1]),
+                _ => {
+                    let mut c = 0u32;
+                    for &freq in &freqs[..sym] {
+                        c += u32::from(freq);
+                    }
+                    c
+                }
+            };
+            self.low += u64::from(cum) * u64::from(step);
+        }
+        self.range = u32::from(freqs[sym]) * step;
+        while self.range < 0x0100_0000 {
+            self.range <<= 8;
+            self.shift_low();
+        }
+        self.model.freqs[ctx][sym] += 24;
+        let new_tot = self.model.totals[ctx] + 24;
+        self.model.totals[ctx] = new_tot;
+        if new_tot > 4096 {
+            self.model.rescale_v2(ctx);
+        }
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -1119,25 +1193,47 @@ impl ColumnEncoder {
         };
 
         for i in 0..4096 {
-            let v = i32::from(vals[i]);
+            let vi = vals[i];
             let x = i & 15;
             let z = (i >> 4) & 15;
             let y = i >> 8;
-            let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
-            let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
-            let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
-            let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
-            let pz = if z > 0 {
-                usize::from(is_lit[i - 16])
+            let (l, b, d, sub) = if x != 0 && z != 0 && y != 0 {
+                let lu = vals[i - 1];
+                let bu = vals[i - 16];
+                let du = vals[i - 256];
+                let sub = usize::from(is_lit[i - 1])
+                    | (usize::from(is_lit[i - 16]) << 1)
+                    | (usize::from(is_lit[i - 256]) << 2);
+                if lu == bu && lu == du && vi == lu {
+                    let rb = match run {
+                        0 => 0,
+                        1 => 1,
+                        2..=7 => 2,
+                        _ => 3,
+                    };
+                    run += 1;
+                    rc.encode_v2_sym0(sub | (rb << 3));
+                    continue;
+                }
+                (i32::from(lu), i32::from(bu), i32::from(du), sub)
             } else {
-                0
+                let l = if x > 0 { i32::from(vals[i - 1]) } else { -1 };
+                let b = if z > 0 { i32::from(vals[i - 16]) } else { -1 };
+                let d = if y > 0 { i32::from(vals[i - 256]) } else { -1 };
+                let pl = if x > 0 { usize::from(is_lit[i - 1]) } else { 0 };
+                let pz = if z > 0 {
+                    usize::from(is_lit[i - 16])
+                } else {
+                    0
+                };
+                let py = if y > 0 {
+                    usize::from(is_lit[i - 256])
+                } else {
+                    0
+                };
+                (l, b, d, pl | (pz << 1) | (py << 2))
             };
-            let py = if y > 0 {
-                usize::from(is_lit[i - 256])
-            } else {
-                0
-            };
-            let sub = pl | (pz << 1) | (py << 2);
+            let v = i32::from(vi);
 
             let (ctx, sym) = if l == b && l == d {
                 let rb = match run {
@@ -1198,7 +1294,7 @@ impl ColumnEncoder {
                     (56 + sub, 3)
                 }
             };
-            rc.encode(ctx, sym);
+            rc.encode_v2(ctx, sym);
             if is_lit[i] != 0 {
                 let mut cands = [0u16; 8];
                 let mut nc = 0usize;
@@ -1249,18 +1345,18 @@ impl ColumnEncoder {
                 if nc > 0 {
                     let sec_ctx = V2_CTX_SEC_HIT + (sub & 7) + usize::from(nc >= 3) * 8;
                     if let Some(hi) = hit_idx {
-                        rc.encode(sec_ctx, 0);
+                        rc.encode_v2(sec_ctx, 0);
                         if nc == 2 {
-                            rc.encode(V2_CTX_SEC_2 + prev_rank_nz, hi);
+                            rc.encode_v2(V2_CTX_SEC_2 + prev_rank_nz, hi);
                         } else if nc == 3 {
-                            rc.encode(V2_CTX_SEC_3 + prev_rank_nz, hi);
+                            rc.encode_v2(V2_CTX_SEC_3 + prev_rank_nz, hi);
                         } else if nc == 4 {
-                            rc.encode(V2_CTX_SEC_4 + prev_rank_nz, hi);
+                            rc.encode_v2(V2_CTX_SEC_4 + prev_rank_nz, hi);
                         } else if nc >= 5 {
-                            rc.encode(V2_CTX_SEC_8 + (nc - 5), hi);
+                            rc.encode_v2(V2_CTX_SEC_8 + (nc - 5), hi);
                         }
                     } else {
-                        rc.encode(sec_ctx, 1);
+                        rc.encode_v2(sec_ctx, 1);
                     }
                 }
                 if hit_idx.is_none() {
@@ -1288,17 +1384,17 @@ impl ColumnEncoder {
                     if avail > 1 {
                         if palette_len <= 256 {
                             if avail == 2 {
-                                rc.encode(V2_CTX_LIT2 + prev_rank_nz, adj_rank);
+                                rc.encode_v2(V2_CTX_LIT2 + prev_rank_nz, adj_rank);
                             } else if avail == 3 {
-                                rc.encode(V2_CTX_LIT3 + prev_rank_nz, adj_rank);
+                                rc.encode_v2(V2_CTX_LIT3 + prev_rank_nz, adj_rank);
                             } else if avail == 4 {
-                                rc.encode(V2_CTX_LIT4 + prev_rank_nz, adj_rank);
+                                rc.encode_v2(V2_CTX_LIT4 + prev_rank_nz, adj_rank);
                             } else if avail <= 8 {
-                                rc.encode(V2_CTX_LIT8 + prev_rank_nz, adj_rank);
+                                rc.encode_v2(V2_CTX_LIT8 + prev_rank_nz, adj_rank);
                             } else if adj_rank < 15 {
-                                rc.encode(V2_CTX_LIT16 + prev_rank_nz, adj_rank);
+                                rc.encode_v2(V2_CTX_LIT16 + prev_rank_nz, adj_rank);
                             } else {
-                                rc.encode(V2_CTX_LIT16 + prev_rank_nz, 15);
+                                rc.encode_v2(V2_CTX_LIT16 + prev_rank_nz, 15);
                                 self.literals_u8.push(adj_rank as u8);
                             }
                             prev_rank_nz = usize::from(adj_rank != 0);
