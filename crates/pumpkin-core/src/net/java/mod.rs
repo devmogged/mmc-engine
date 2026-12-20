@@ -30,7 +30,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
+        client::{config::CConfigDisconnect, login::CLoginDisconnect},
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
     },
@@ -72,8 +72,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
-    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, Transform, Transformed,
+    reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -107,27 +107,6 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     framed.write_var_int(&VarInt(packet_id)).ok()?;
     framed.extend_from_slice(payload);
     Some(framed.into())
-}
-
-fn can_bundle_motion_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> bool {
-    use pumpkin_data::packet::clientbound::play::{
-        BUNDLE_DELIMITER, DISCONNECT, START_CONFIGURATION, TRANSFER,
-    };
-    // Vanilla BundlerInfo limits the contents to 4096 packets including both primaries.
-    extras.is_empty()
-        || (version == CURRENT_MC_VERSION
-            && extras.len() <= 4096 - 2
-            && extras.iter().all(|extra| {
-                extra.as_ref().get_var_int().is_ok_and(|id| {
-                    ![
-                        BUNDLE_DELIMITER.0,
-                        START_CONFIGURATION.0,
-                        DISCONNECT.0,
-                        TRANSFER.0,
-                    ]
-                    .contains(&id.0)
-                })
-            }))
 }
 
 struct OutgoingEvent {
@@ -642,8 +621,8 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-        let has_skylight = world.dimension.has_skylight;
-        let level = world.level.clone();
+        let _has_skylight = world.dimension.has_skylight;
+        let _level = world.level.clone();
         let (tx, rx) = oneshot::channel();
         let logical_shapes = self.logical_shapes;
         let compact_v5 = self.extension_flags & compact_chunk_v5::CAPABILITY_V5 != 0;
@@ -860,111 +839,6 @@ impl JavaClient {
         }))
     }
 
-    /// Keep a projectile's motion and power in one writer turn. A plugin can
-    /// replace the viewer during either event, invalidating both packets.
-    pub(crate) fn enqueue_entity_packets(
-        &self,
-        data: Bytes,
-        power: Option<Bytes>,
-        current: impl Fn() -> bool + Send + 'static,
-        filter_stale: impl Fn(Bytes) -> Option<Bytes> + Send + 'static,
-    ) {
-        if self.close_token.is_cancelled() {
-            return;
-        }
-        let first = self.outgoing_transform(true);
-        if first.is_none() && power.is_none() {
-            if let Some(len) = self.reserve_bytes(data.len()) {
-                self.queue_outgoing(OutgoingPacket::normal(data), len);
-            }
-            return;
-        }
-        let version = self.version.load();
-        let second = power.as_ref().and_then(|_| self.outgoing_transform(true));
-        let group = if power.is_some() {
-            PacketGroup::Bundle {
-                observed: first.is_some() || second.is_some(),
-            }
-        } else {
-            PacketGroup::Single
-        };
-        let Some(reserved) = self.reserve_bytes(data.len() + power.as_ref().map_or(0, Bytes::len))
-        else {
-            return;
-        };
-        let transform: Transform = Box::new(move |data| {
-            Box::pin(async move {
-                let mut bundle = power.is_some() && version >= JavaMinecraftVersion::V_1_19_4;
-                let mut bundle_end = 0;
-                let mut packets = Vec::new();
-                let mut extras = Vec::new();
-                for (data, transform) in
-                    std::iter::once((data, first)).chain(power.map(|p| (p, second)))
-                {
-                    if !current() {
-                        break;
-                    }
-                    let result = match transform {
-                        Some(transform) => transform(data).await,
-                        None => Transformed {
-                            packet: Some(data),
-                            extras: Vec::new(),
-                        },
-                    };
-                    // Motion extras must follow motion, before power. Power extras
-                    // can stay outside the closing delimiter.
-                    bundle &= result.packet.is_some()
-                        && (!packets.is_empty()
-                            || can_bundle_motion_extras(version, &result.extras));
-                    packets.extend(result.packet);
-                    bundle_end = packets.len();
-                    packets.extend(result.extras.iter().cloned());
-                    extras.extend(result.extras);
-                }
-                if !current() {
-                    return Transformed {
-                        packet: None,
-                        extras: super::stale_tracking_extras(
-                            version == CURRENT_MC_VERSION,
-                            extras,
-                            filter_stale,
-                        )
-                        .collect(),
-                    };
-                }
-                if bundle
-                    && let Ok(delimiter) =
-                        Self::serialize_packet_for_version(&CBundleDelimiter, version)
-                {
-                    packets.insert(0, delimiter.clone());
-                    packets.insert(bundle_end + 1, delimiter);
-                }
-                let mut packets = packets.into_iter();
-                Transformed {
-                    packet: packets.next(),
-                    extras: packets.collect(),
-                }
-            })
-        });
-        self.queue_outgoing(
-            OutgoingPacket::Data {
-                data,
-                reserved,
-                group,
-                transform: Some(transform),
-                completion: None,
-                chunk_batch: None,
-            },
-            reserved,
-        );
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
-        self.send_and_wait(packet, OutgoingPacket::high_priority, false)
-            .await
-    }
-
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
         self.try_enqueue_packet_data(packet_data);
     }
@@ -982,32 +856,6 @@ impl JavaClient {
             OutgoingPacket::normal(packet_data).with_transform(transform),
             packet_len,
         )
-    }
-
-    /// Queues the start and returns a prerequisite for the rest of the batch.
-    pub(super) fn try_enqueue_chunk_batch_start(&self) -> Option<Arc<ChunkBatch>> {
-        let data = self.serialize_packet(&CChunkBatchStart).ok()?;
-        let (data, len, transform) = self.reserve_pending_bytes(data, true)?;
-        let batch = Arc::new(ChunkBatch::new(transform.is_none()));
-        let mut packet = OutgoingPacket::normal(data);
-        if transform.is_some() {
-            packet = packet
-                .with_transform(transform)
-                .with_chunk_batch(ChunkBatchPacket::Start(batch.clone()));
-        }
-        self.queue_outgoing(packet, len).then_some(batch)
-    }
-
-    pub(super) fn try_enqueue_chunk_batch_end(
-        &self,
-        batch: &Arc<ChunkBatch>,
-        queued: u16,
-    ) -> Enqueued {
-        // The queued count bounds the VarInt size of the writer's corrected count.
-        let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
-            return Enqueued::Dropped;
-        };
-        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to

@@ -2489,12 +2489,19 @@ pub struct Entity {
 /// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
 /// Implementations own shared state, without a reference back to the entity.
 pub(crate) trait EntityBehavior: Send + Sync {
+    /// Vanilla `canBeAffected` for whole entity kinds, such as bosses.
     fn accepts_effects(&self) -> bool {
         true
     }
 
+    /// Vanilla `canRide`: whether this entity may mount anything.
     fn can_ride(&self) -> bool {
         true
+    }
+
+    /// Clamps the attribute scale before it is applied.
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale
     }
 
     fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
@@ -2514,10 +2521,6 @@ pub(crate) trait EntityBehavior: Send + Sync {
     }
 
     fn on_position_changed(&self, _entity: &Entity, _old: BlockPos) {}
-
-    fn sanitize_scale(&self, scale: f32) -> f32 {
-        scale
-    }
 
     fn renders_fire(&self) -> bool {
         true
@@ -3570,17 +3573,6 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
-    fn current_bounding_box(
-        &self,
-        position: Vector3<f64>,
-        dimensions: &EntityDimensions,
-    ) -> BoundingBox {
-        self.behavior
-            .as_ref()
-            .and_then(|behavior| behavior.bounding_box(self, position))
-            .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
-    }
-
     fn dismount_candidate(
         &self,
         position: Vector3<f64>,
@@ -4401,7 +4393,8 @@ impl Entity {
             let block = Block::from_state_id(state_id);
             let state = BlockState::from_id(state_id);
 
-            let check_suffocation = !suffocating
+            let check_suffocation = can_suffocate
+                && !suffocating
                 && state.is_suffocating()
                 && self.pass_through_block.load() != Some(block.id.as_u16());
 
@@ -8128,35 +8121,6 @@ impl Entity {
         }
     }
 
-    fn land_on_block(&self, caller: &dyn EntityBase, fall_distance: f64) {
-        let world = self.world.load_full();
-        let position = self.get_on_pos_legacy();
-        let (block, state) = world.get_block_and_state(&position);
-        world
-            .block_registry
-            .on_landed_upon(crate::block::OnLandedUponArgs {
-                world: &world,
-                block,
-                position,
-                state_id: state.id,
-                fall_distance,
-                entity: caller,
-            });
-        self.emit_hit_ground(caller, &world, state);
-    }
-
-    fn emit_hit_ground(&self, caller: &dyn EntityBase, world: &World, state: &BlockState) {
-        let support = self
-            .supporting_block_pos
-            .load()
-            .map_or(state, |pos| world.get_block_state(&pos));
-        world.emit_game_event_with_context(
-            GameEvent::HitGround.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
-        );
-    }
-
     /// Vanilla `Entity.causeFallDamage`: no damage, only the passengers take the fall.
     pub fn cause_fall_damage(
         &self,
@@ -8760,7 +8724,13 @@ impl Entity {
     ) -> bool {
         let allowed = vehicle.passenger_seats(passenger.as_ref());
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
-            || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
+            || (!force
+                && (passenger
+                    .get_entity()
+                    .behavior
+                    .as_ref()
+                    .is_some_and(|behavior| !behavior.can_ride())
+                    || !vehicle.can_add_passenger(passenger.as_ref())))
             || vehicle.forced_passenger_limit().is_some_and(|limit| {
                 self.passengers()
                     .lock()

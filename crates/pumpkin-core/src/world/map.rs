@@ -21,7 +21,6 @@ use pumpkin_world::{
         },
     },
 };
-use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashSet,
     path::PathBuf,

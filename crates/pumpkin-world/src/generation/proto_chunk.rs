@@ -3309,7 +3309,7 @@ impl ProtoChunk {
         let StructureContext {
             generator,
             starts,
-            enabled_sets,
+            enabled_sets: _,
             height_sampler,
             biome_supplier,
         } = ctx;
@@ -3416,7 +3416,7 @@ impl ProtoChunk {
         let StructureContext {
             generator,
             starts,
-            enabled_sets,
+            enabled_sets: _,
             height_sampler,
             biome_supplier,
         } = ctx;

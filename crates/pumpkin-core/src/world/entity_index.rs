@@ -1052,51 +1052,14 @@ impl PlayerIndex {
     }
 }
 
-/// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
-pub struct PendingUuidGuard<'a> {
-    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
-    uuid: Uuid,
-}
-
-impl Drop for PendingUuidGuard<'_> {
-    fn drop(&mut self) {
-        self.pending_uuids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.uuid);
-    }
-}
-
 /// Live broad phase for the world's non-player entity queries.
 #[derive(Default)]
 pub struct EntityIndex {
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
-    pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
-    /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
-    pub fn try_claim_entity_uuid(
-        &self,
-        uuid: Uuid,
-        is_taken: impl FnOnce() -> bool,
-    ) -> Option<PendingUuidGuard<'_>> {
-        let mut pending = self
-            .pending_uuids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending.contains(&uuid) || is_taken() {
-            return None;
-        }
-        pending.insert(uuid);
-        drop(pending);
-        Some(PendingUuidGuard {
-            pending_uuids: &self.pending_uuids,
-            uuid,
-        })
-    }
-
     fn with_index<T>(&self, store: &EntityStore, query: impl FnOnce(&Index) -> T) -> T {
         let generation = store.generation();
         let index = self
@@ -1355,15 +1318,6 @@ impl EntityIndex {
             }
             out
         })
-    }
-
-    pub fn query_types<F: Fn(&'static EntityType) -> bool>(
-        &self,
-        store: &EntityStore,
-        area: BoundingBox,
-        matches: F,
-    ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<F> {
-        self.query_types_vec(store, area, matches).into_iter()
     }
 
     #[expect(

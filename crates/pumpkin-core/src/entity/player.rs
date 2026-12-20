@@ -1,4 +1,3 @@
-use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
@@ -445,7 +444,6 @@ use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
-use pumpkin_protocol::PositionFlag;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
 use pumpkin_protocol::bedrock::client::update_block::CUpdateBlock;
@@ -493,7 +491,7 @@ use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
-use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
+use crate::net::{DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
@@ -516,11 +514,11 @@ use super::combat::{
 };
 use super::hunger::HungerManager;
 use super::item::ItemEntity;
-use super::living::{LivingEntity, prevents_equipment_drop};
+use super::living::LivingEntity;
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
 
 pub type LazyWardenSpawnTracker = OnceLock<Box<std::sync::Mutex<WardenSpawnTracker>>>;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -1773,24 +1771,6 @@ impl Player {
                 .entity_tracker
                 .update_player_chunks(&player, world, chunks);
         }
-    }
-
-    fn settle_chunk_delivery(
-        world: &World,
-        uuid: Uuid,
-        deliveries: &[(Vector2<i32>, u64)],
-        dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
-    ) -> Option<Arc<Self>> {
-        let player = world.get_player_by_uuid(uuid)?;
-        let mut sender = player
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ready = sender.fail_delivery(dropped);
-        ready.extend(sender.mark_delivered(deliveries));
-        drop(sender);
-        player.pair_entities_in_chunks(world, &ready);
-        Some(player)
     }
 
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
@@ -3554,15 +3534,6 @@ impl Player {
         );
     }
 
-    /// Vanilla `LivingEntity.checkBedExists`.
-    fn check_bed_exists(&self) -> bool {
-        self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
-            let (bed, state) = self.world().get_block_and_state(&bed_pos);
-            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
-                && BedBlock::get_sleep_height(state).is_some()
-        })
-    }
-
     /// Vanilla `Player.isSleepingLongEnough`.
     #[must_use]
     pub fn is_sleeping_long_enough(&self) -> bool {
@@ -4598,6 +4569,7 @@ impl Player {
         self.tick_fall_flying();
         // Vanilla updates pose in PlayerEntity#tick after super.tick().
         self.update_player_pose();
+        self.retry_pending_kills();
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             self.trigger_advancement(
@@ -4809,7 +4781,7 @@ impl Player {
     }
 
     /// Stops mining and clears the break animation in `world`, where the mining started.
-    pub(crate) fn stop_mining_in(&self, world: &World) {
+    pub(crate) fn stop_mining_in(&self, _world: &World) {
         let was_mining = self.mining.swap(false, Ordering::Relaxed);
         let stage = self.current_block_destroy_stage.swap(-1, Ordering::Relaxed);
         self.current_block_breaking_speed

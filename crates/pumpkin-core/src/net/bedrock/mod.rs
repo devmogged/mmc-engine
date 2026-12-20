@@ -179,8 +179,6 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
     Some((packet_id, payload))
 }
 
-pub(crate) type TemporaryListEntries = std::sync::Mutex<HashMap<uuid::Uuid, Arc<()>>>;
-
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -191,8 +189,6 @@ pub struct BedrockClient {
     sub_clients: std::sync::Mutex<HashMap<SubClient, Arc<Self>>>,
     /// Sub-client UUIDs currently mid-teardown until their final save completes (main client only).
     saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
-    pending_actor_removals: std::sync::Mutex<HashSet<i32>>,
-    pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
     session: Arc<NetherNetSession>,
@@ -277,8 +273,6 @@ impl BedrockClient {
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
-            pending_actor_removals: std::sync::Mutex::default(),
-            temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
             player: ArcSwap::new(Arc::new(None)),
@@ -344,8 +338,6 @@ impl BedrockClient {
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
-            pending_actor_removals: std::sync::Mutex::default(),
-            temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
             player: ArcSwap::new(Arc::new(None)),
@@ -826,12 +818,6 @@ impl BedrockClient {
         self.player.store(Arc::new(None));
     }
 
-    pub(crate) fn pending_actor_removals(&self) -> std::sync::MutexGuard<'_, HashSet<i32>> {
-        self.pending_actor_removals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     pub(crate) fn is_current_protocol(&self) -> bool {
         let protocol = self.protocol_version.load(Ordering::Relaxed);
         protocol == 0 || protocol == CURRENT_BEDROCK_MC_PROTOCOL
@@ -1049,39 +1035,6 @@ impl BedrockClient {
             |_| true,
             lock_if_current,
             filter_stale_extra,
-        )
-    }
-
-    pub(crate) fn enqueue_list_cleanup<T>(
-        &self,
-        data: Bytes,
-        validate: impl FnOnce(bool, &mut Vec<Bytes>) -> (bool, T),
-    ) {
-        if self.is_closed() {
-            return;
-        }
-        let (packet, mut extras) = self.translate_outgoing(data, true);
-        let (remove, _guard) = validate(self.is_current_protocol(), &mut extras);
-        if let Some(packet) = packet.filter(|_| remove) {
-            self.queue_translated_packet(packet, extras);
-        } else {
-            self.queue_extra_packets(extras);
-        }
-    }
-
-    pub(crate) fn try_enqueue_with_replacement<T>(
-        &self,
-        data: Bytes,
-        lock_if_current: impl FnOnce() -> Option<T>,
-        replaces_packet: impl Fn(&Bytes) -> bool,
-        filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
-    ) -> bool {
-        self.try_enqueue_packet_data_inner(
-            data,
-            true,
-            |extras| extras.iter().any(replaces_packet),
-            |_| lock_if_current(),
-            filter_stale,
         )
     }
 

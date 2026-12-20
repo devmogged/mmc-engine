@@ -21,7 +21,6 @@ use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::velocity_transfer::PUSH_STRENGTH;
 use crate::entity::{EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity};
-use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
@@ -183,10 +182,6 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
-}
-
-pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
-    plugins.has_handlers::<BlockPhysicsEvent>()
 }
 
 /// Block effects another entity can trigger, and any notifications around the owner.

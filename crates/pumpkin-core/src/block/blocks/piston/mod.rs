@@ -88,15 +88,6 @@ impl<'a> PistonHandler<'a> {
         self.world.get_block_and_state(pos)
     }
 
-    fn get_block(&self, pos: &BlockPos) -> &'static Block {
-        if let Some((override_pos, block, _)) = self.override_block
-            && *pos == override_pos
-        {
-            return block;
-        }
-        self.world.get_block(pos)
-    }
-
     pub fn calculate_push(&mut self) -> bool {
         self.moved_blocks.clear();
         self.moved_states.clear();

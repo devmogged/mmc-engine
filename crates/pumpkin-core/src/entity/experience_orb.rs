@@ -182,11 +182,6 @@ impl ExperienceOrbEntity {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn experience_amount(&self) -> u32 {
-        Self::unpack_value_count(self.value_count.load(Ordering::Acquire)).0
-    }
-
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
 

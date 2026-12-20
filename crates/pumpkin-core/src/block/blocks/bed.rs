@@ -484,14 +484,6 @@ impl BedBlock {
         }
     }
 
-    /// Vanilla `AbstractBedBlock.getSleepHeight`: the top of the bed's shape, if it has one.
-    pub(crate) fn get_sleep_height(state: &BlockState) -> Option<f64> {
-        state
-            .get_block_collision_shapes()
-            .map(|shape| shape.max.y)
-            .reduce(f64::max)
-    }
-
     pub fn set_occupied(
         occupied: bool,
         world: &Arc<World>,

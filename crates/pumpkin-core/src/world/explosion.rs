@@ -33,7 +33,7 @@ use crate::{
             fire::{FireBlockBase, fire::FireBlock},
             infested::InfestedBlock,
         },
-        collect_loot, finish_loot, roll_loot,
+        finish_loot, roll_loot,
     },
     entity::{EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,

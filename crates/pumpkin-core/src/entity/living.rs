@@ -1,5 +1,4 @@
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -763,17 +762,6 @@ impl LivingEntity {
         );
     }
 
-    fn play_secondary_hurt_sound(&self, caller: &dyn EntityBase, damage_type: DamageType) {
-        if damage_type == DamageType::THORNS {
-            let category = if caller.get_player().is_some() {
-                SoundCategory::Players
-            } else {
-                SoundCategory::Hostile
-            };
-            self.make_sound(Sound::EnchantThornsHit, category, 1.0, 1.0);
-        }
-    }
-
     fn make_voice_sound(&self, caller: &dyn EntityBase, sound: Sound) {
         let custom_sound = caller.get_mob().and_then(|mob| mob.as_custom_sound());
         self.make_sound(
@@ -989,24 +977,6 @@ impl LivingEntity {
         self.last_attacking_id.store(target_id, Relaxed);
         self.last_attack_time
             .store(self.entity.tick_count.load(Relaxed), Relaxed);
-    }
-
-    pub(crate) fn resolve_mob_responsible_for_damage(
-        &self,
-        damage_type: DamageType,
-        attacker: Option<&dyn EntityBase>,
-    ) {
-        if let Some(attacker) = attacker
-            && attacker.get_living_entity().is_some()
-            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_ANGER)
-            && (damage_type != DamageType::WIND_CHARGE
-                || !self
-                    .entity
-                    .entity_type
-                    .has_tag(&tag::EntityType::MINECRAFT_NO_ANGER_FROM_WIND_CHARGE))
-        {
-            self.set_last_hurt_by_mob(Some(attacker));
-        }
     }
 
     fn tick_last_hurt_by_mob(&self) {
@@ -1946,19 +1916,6 @@ impl LivingEntity {
         removal_time.fetch_sub(1, Relaxed) - 1 <= 0
     }
 
-    fn update_scale(&self) {
-        let scale = self.get_attribute_value(&Attributes::SCALE) as f32;
-        let scale = self
-            .entity
-            .behavior
-            .as_ref()
-            .map_or(scale, |behavior| behavior.sanitize_scale(scale));
-        if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
-            self.entity.scale.store(scale);
-            self.entity.refresh_dimensions();
-        }
-    }
-
     /// Returns the computed value for `attribute` using the local instance, falling back
     /// to `attribute.default_value` if no local instance exists.
     #[inline]
@@ -2046,6 +2003,11 @@ impl LivingEntity {
     pub(crate) fn sync_attribute_scale(&self, mob: Option<&dyn super::mob::Mob>) {
         let raw_scale = self.get_attribute_value(&Attributes::SCALE) as f32;
         let scale = mob.map_or(raw_scale, |mob| mob.sanitize_scale(raw_scale));
+        let scale = self
+            .entity
+            .behavior
+            .as_ref()
+            .map_or(scale, |behavior| behavior.sanitize_scale(scale));
         if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
             self.entity.scale.store(scale);
             self.entity.refresh_dimensions();
@@ -2185,7 +2147,11 @@ impl LivingEntity {
 
     fn allows_effect(&self, effect: &Effect) -> bool {
         use crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent;
-        self.can_be_affected(effect.effect_type)
+        self.entity
+            .behavior
+            .as_ref()
+            .is_none_or(|behavior| behavior.accepts_effects())
+            && self.can_be_affected(effect.effect_type)
             && self
                 .entity
                 .world
@@ -7134,57 +7100,6 @@ const fn tick_down_duration(effect: &mut Effect) {
 /// Mirrors vanilla's strict `random < probability` consume-effect gate.
 const fn consume_effect_probability_applies(probability: f32, random: f32) -> bool {
     random < probability
-}
-
-/// Returns `true` if `damage_type` is in `#minecraft:bypasses_armor` (1.21.11).
-/// These sources bypass armor entirely (fall, drown, freeze, etc.).
-pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool {
-    // Bitmask lookup: O(1) with two instructions (shift + AND), no array scan.
-    // DamageType IDs can exceed 31; use u64 for sufficient range.
-    // TODO: Make data-driven once the data pack system can handle it without performance regressions.
-    // Compile-time assertions: ensure all bypassing types fit in u64 bitmask.
-    const _: () = assert!(
-        DamageType::FALL.id < 64
-            && DamageType::FLY_INTO_WALL.id < 64
-            && DamageType::ON_FIRE.id < 64
-            && DamageType::IN_WALL.id < 64
-            && DamageType::CRAMMING.id < 64
-            && DamageType::DROWN.id < 64
-            && DamageType::GENERIC.id < 64
-            && DamageType::WITHER.id < 64
-            && DamageType::DRAGON_BREATH.id < 64
-            && DamageType::STARVE.id < 64
-            && DamageType::ENDER_PEARL.id < 64
-            && DamageType::FREEZE.id < 64
-            && DamageType::STALAGMITE.id < 64
-            && DamageType::MAGIC.id < 64
-            && DamageType::INDIRECT_MAGIC.id < 64
-            && DamageType::OUT_OF_WORLD.id < 64
-            && DamageType::GENERIC_KILL.id < 64
-            && DamageType::SONIC_BOOM.id < 64
-            && DamageType::OUTSIDE_BORDER.id < 64,
-        "One or more bypass DamageType IDs exceed u64 bitmask width (>= 64)"
-    );
-    const BYPASS_MASK: u64 = (1u64 << DamageType::FALL.id)
-        | (1u64 << DamageType::FLY_INTO_WALL.id)
-        | (1u64 << DamageType::ON_FIRE.id)
-        | (1u64 << DamageType::IN_WALL.id)
-        | (1u64 << DamageType::CRAMMING.id)
-        | (1u64 << DamageType::DROWN.id)
-        | (1u64 << DamageType::GENERIC.id)
-        | (1u64 << DamageType::WITHER.id)
-        | (1u64 << DamageType::DRAGON_BREATH.id)
-        | (1u64 << DamageType::STARVE.id)
-        | (1u64 << DamageType::ENDER_PEARL.id)
-        | (1u64 << DamageType::FREEZE.id)
-        | (1u64 << DamageType::STALAGMITE.id)
-        | (1u64 << DamageType::MAGIC.id)
-        | (1u64 << DamageType::INDIRECT_MAGIC.id)
-        | (1u64 << DamageType::OUT_OF_WORLD.id)
-        | (1u64 << DamageType::GENERIC_KILL.id)
-        | (1u64 << DamageType::SONIC_BOOM.id)
-        | (1u64 << DamageType::OUTSIDE_BORDER.id);
-    (damage_type.id < 64) && ((BYPASS_MASK >> damage_type.id) & 1 == 1)
 }
 
 pub(crate) fn prevents_armor_change(stack: &ItemStack) -> bool {

@@ -480,7 +480,7 @@ impl DynamicRegistryManager {
         &self,
         client_knows_vanilla_core: bool,
     ) -> Vec<Registry> {
-        let order_guard = self
+        let _order_guard = self
             .synced_order
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

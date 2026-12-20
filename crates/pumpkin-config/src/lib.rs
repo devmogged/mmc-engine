@@ -538,9 +538,7 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
 
 #[cfg(test)]
 mod tests {
-    use toml::from_str;
-
-    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig, fs, parse_configuration};
+    use super::{LoadConfiguration, PumpkinConfig, fs, parse_configuration};
     use pumpkin_util::GameMode;
 
     #[test]

@@ -99,6 +99,10 @@ pub(in crate::net) struct ChunkBatch {
 }
 
 impl ChunkBatch {
+    #[expect(
+        dead_code,
+        reason = "used again once upstream Java chunk delivery tracking is ported"
+    )]
     pub(super) const fn new(started: bool) -> Self {
         Self {
             started: AtomicBool::new(started),
@@ -112,8 +116,16 @@ impl ChunkBatch {
 }
 
 pub(super) enum ChunkBatchPacket {
+    #[expect(
+        dead_code,
+        reason = "used again once upstream Java chunk delivery tracking is ported"
+    )]
     Start(Arc<ChunkBatch>),
     Chunk(Arc<ChunkBatch>),
+    #[expect(
+        dead_code,
+        reason = "used again once upstream Java chunk delivery tracking is ported"
+    )]
     End(Arc<ChunkBatch>, u16),
 }
 
@@ -149,7 +161,13 @@ impl ChunkBatchPacket {
 #[derive(Clone, Copy)]
 pub(super) enum PacketGroup {
     Single,
-    Bundle { observed: bool },
+    #[expect(
+        dead_code,
+        reason = "used again once upstream Java chunk delivery tracking is ported"
+    )]
+    Bundle {
+        observed: bool,
+    },
 }
 
 pub(super) enum OutgoingPacket {

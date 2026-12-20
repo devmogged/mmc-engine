@@ -15,7 +15,6 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use super::owner::ProjectileOwner;
 use super::{HitOutcome, ProjectileHit, compute_margin, hit_target_or_deflect_self};
-use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::{Entity, EntityBase, MoverType};
 use crate::server::Server;
 

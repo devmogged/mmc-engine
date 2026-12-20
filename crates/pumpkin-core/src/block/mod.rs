@@ -47,31 +47,6 @@ pub trait FluidMetadata {
     fn ids() -> Box<[u16]>;
 }
 
-pub(crate) fn stop_vertical_movement_after_fall(entity: &dyn EntityBase) {
-    let entity = entity.get_entity();
-    let mut velocity = entity.velocity.load();
-    velocity.y = 0.0;
-    entity.velocity.store(velocity);
-}
-
-pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplier: f64) {
-    let base_entity = entity.get_entity();
-    let mut velocity = base_entity.velocity.load();
-
-    if base_entity.is_sneaking() {
-        velocity.y = 0.0;
-    } else if velocity.y < 0.0 {
-        let entity_factor = if entity.get_living_entity().is_some() {
-            1.0
-        } else {
-            0.8
-        };
-        velocity.y = -velocity.y * bounce_multiplier * entity_factor;
-    }
-
-    base_entity.velocity.store(velocity);
-}
-
 /// An item offered to a content block by a hopper or dropper.
 pub struct ItemInputArgs<'a> {
     pub world: &'a World,
@@ -764,7 +739,7 @@ pub(crate) fn collect_loot_with_preimage(
 pub(crate) fn roll_loot(
     world: &Arc<World>,
     block: &Block,
-    pos: &BlockPos,
+    _pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {

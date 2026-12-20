@@ -10,7 +10,7 @@ pub mod converter;
 pub mod file_manager;
 mod pool;
 
-pub(crate) use pool::{init_io_pool, run_cpu, run_io};
+pub(crate) use pool::{init_io_pool, run_cpu};
 
 pub(crate) async fn run_blocking<T, F>(task: F) -> Result<T, tokio::task::JoinError>
 where

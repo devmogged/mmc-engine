@@ -179,6 +179,10 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             || self.viewers.current.load(Ordering::Relaxed)
                 != self.viewers.old.load(Ordering::Relaxed)
             || !self.support_animation.is_closed()
+            || matches!(
+                self.animation.load(),
+                AnimationStatus::Opening | AnimationStatus::Closing
+            )
     }
 
     fn tick(&self, world: &Arc<World>) {

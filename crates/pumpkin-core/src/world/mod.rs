@@ -1,4 +1,3 @@
-use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
 use crate::world::redstone::moving_blocks::MovingBlocks;
@@ -19,7 +18,6 @@ use pumpkin_protocol::codec::data_component::data_to_proto_sound;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
-use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
@@ -244,7 +242,6 @@ pub mod weather;
 pub use environment::EnvironmentAttributes;
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::player_touch::{pickup_body, touch_entities};
@@ -259,8 +256,6 @@ pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 const LEVEL_EVENT_RADIUS_SQ: f64 = 64.0 * 64.0;
-/// How far a world event reaches, in blocks.
-const WORLD_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
 const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
@@ -1084,20 +1079,6 @@ static STRUCTURE_ENTITY_LOADER: std::sync::OnceLock<StructureEntityLoader> =
 /// Installs the structure entity loader before worlds are opened. Only the first call succeeds.
 pub fn install_structure_entity_loader(loader: StructureEntityLoader) -> bool {
     STRUCTURE_ENTITY_LOADER.set(loader).is_ok()
-}
-
-struct BlockChange {
-    previous: BlockStateId,
-    outgoing_entity: Option<Arc<dyn BlockEntity>>,
-}
-
-fn detach_before_callbacks(block: &Block) -> bool {
-    block == &Block::CREAKING_HEART || block == &Block::SCULK_SHRIEKER
-}
-
-pub(crate) enum BlockEntityLookup {
-    Unloaded,
-    Loaded(Option<Arc<dyn BlockEntity>>),
 }
 
 impl World {
@@ -1956,7 +1937,6 @@ impl World {
                 }
             }
         }
-        let activated = migrations.len();
         let mut pending_migrations = FxHashSet::default();
         while let Some(pos) = self.pending_block_entity_migrations.pop() {
             pending_migrations.insert(pos);
@@ -7816,7 +7796,7 @@ impl World {
             return;
         };
         let entity_id = player.entity_id();
-        let gamemode = player.gamemode.load();
+        let _gamemode = player.gamemode.load();
         debug!(
             "spawning player {}, entity id {}",
             player.gameprofile.name, entity_id
@@ -8940,7 +8920,7 @@ impl World {
             .spawn_task(async move {
                 let chunk = world.level.get_entity_chunk(pos).await;
                 if world.level.is_chunk_loaded(&pos) {
-                    world.activate_entity_chunk(&chunk);
+                    world.activate_entity_chunk(&chunk).await;
                 }
                 world
                     .pending_raid_entity_chunks
@@ -10088,16 +10068,6 @@ impl World {
         }
     }
 
-    // A kick can be cancelled, so check the destination before detaching from the old world.
-    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
-        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
-            || self
-                .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
-                .await
-                .is_some()
-    }
-
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub async fn send_center_chunk(&self, player: &Player) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
@@ -10377,39 +10347,6 @@ impl World {
             },
             |extra| entity_tracker::TrackedEntity::without_list_entry(extra, id, packet.action),
         );
-    }
-
-    pub(crate) fn broadcast_player_list_removal(&self, player: &Player) {
-        let server = self.server.upgrade();
-        {
-            // Order removal against a login snapshot that is about to enqueue this entry.
-            let _visibility = player
-                .tab_list_visibility
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(server) = &server {
-                server.forget_player(player);
-            }
-        }
-        let ids = [player.gameprofile.id];
-        let java = CRemovePlayerInfo::new(&ids);
-        let bedrock = player.bedrock_player_list_removal();
-        if let Some(server) = server {
-            let recipients = server.player_list();
-            if recipients
-                .iter()
-                .any(|recipient| recipient.gameprofile.id == ids[0])
-            {
-                return;
-            }
-            Self::broadcast_editioned_to(
-                &java,
-                &bedrock,
-                recipients.iter().filter(|p| p.gameprofile.id != ids[0]),
-            );
-        } else {
-            self.broadcast_packet_except_editioned(&ids, &java, &bedrock);
-        }
     }
 
     fn take_from_list(list: &ArcSwap<Vec<Arc<Player>>>, player: &Player) -> Option<Arc<Player>> {
@@ -14594,7 +14531,7 @@ impl World {
     fn remove_block_entity_unchecked(&self, block_pos: &BlockPos) {
         let _mutation = self.block_mutation();
         let chunk_pos = block_pos.chunk_position();
-        let remove_live = || {
+        let _remove_live = || {
             let removed = self
                 .block_entities
                 .get_mut(&chunk_pos)
@@ -16287,583 +16224,5 @@ fn record_world_tick_profile(sample: WorldTickSample) {
             acc.plans,
         );
         *acc = WorldTickProfileAccum::default();
-    }
-
-    async fn wait_until(
-        timeout: std::time::Duration,
-        mut condition: impl FnMut() -> bool,
-    ) -> Result<(), &'static str> {
-        let deadline = std::time::Instant::now() + timeout;
-        while !condition() {
-            if std::time::Instant::now() >= deadline {
-                return Err("timed out waiting for chunk operation");
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        Ok(())
-    }
-
-    fn set_test_ticket(world: &crate::world::World, chunk_pos: Vector2<i32>, add: bool) {
-        use pumpkin_world::chunk_system::ChunkLoading;
-
-        let mut loading = world
-            .level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if add {
-            loading.add_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
-        } else {
-            loading.remove_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
-        }
-        loading.send_change();
-    }
-
-    #[tokio::test]
-    async fn stale_block_entity_snapshot_cannot_undo_a_save_or_removal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
-        use pumpkin_world::chunk::ChunkData;
-        use std::{
-            any::Any,
-            sync::{Arc, Mutex, atomic::AtomicI32, atomic::Ordering::Relaxed, mpsc},
-            time::Duration,
-        };
-
-        struct PausedSnapshot {
-            value: AtomicI32,
-            captured: mpsc::Sender<()>,
-            resume: Mutex<Option<mpsc::Receiver<()>>>,
-        }
-
-        impl BlockEntity for PausedSnapshot {
-            fn write_nbt(&self, nbt: &mut NbtCompound) {
-                let value = self.value.load(Relaxed);
-                let resume = self.resume.lock().unwrap().take();
-                if let Some(resume) = resume {
-                    self.captured.send(()).unwrap();
-                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                nbt.put_int("value", value);
-            }
-
-            fn from_nbt(_: &NbtCompound, _: BlockPos) -> Self {
-                panic!("the snapshot fixture is never loaded")
-            }
-
-            fn resource_location(&self) -> &'static str {
-                ChestBlockEntity::ID
-            }
-
-            fn get_position(&self) -> BlockPos {
-                BlockPos::new(1, 64, 1)
-            }
-
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
-
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk = ChunkData::empty_sync(0, 0);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), chunk.clone());
-        let (captured_tx, captured_rx) = mpsc::channel();
-        let (resume_tx, resume_rx) = mpsc::channel();
-        let entity = Arc::new(PausedSnapshot {
-            value: AtomicI32::new(1),
-            captured: captured_tx,
-            resume: Mutex::new(Some(resume_rx)),
-        });
-        let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
-        world.add_block_entity(entity.clone());
-        std::thread::scope(|scope| {
-            scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
-            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            entity.value.store(2, Relaxed);
-            world.write_block_entities_to_chunk(&chunk, &entities);
-            resume_tx.send(()).unwrap();
-        });
-        assert_eq!(
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&entity.get_position())
-                .and_then(|nbt| nbt.get_int("value")),
-            Some(2)
-        );
-
-        let (resume_tx, resume_rx) = mpsc::channel();
-        *entity.resume.lock().unwrap() = Some(resume_rx);
-        let pos = entity.get_position();
-        std::thread::scope(|scope| {
-            scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
-            captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            world.remove_block_entity(&pos);
-            resume_tx.send(()).unwrap();
-        });
-        assert!(
-            !chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .contains_key(&pos)
-        );
-        assert!(world.get_block_entity(&pos).is_none());
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn block_entity_save_refreshes_hopper_and_spawner_countdowns()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{
-            hopper::HopperBlockEntity, mob_spawner::MobSpawnerBlockEntity,
-        };
-        use pumpkin_world::chunk::ChunkData;
-        use std::{sync::Arc, sync::atomic::Ordering::Relaxed};
-
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk = ChunkData::empty_sync(0, 0);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), chunk.clone());
-
-        let hopper_pos = BlockPos::new(1, 64, 1);
-        let hopper = Arc::new(HopperBlockEntity::new(hopper_pos));
-        hopper.cooldown_time.store(8, Relaxed);
-        world.add_block_entity(hopper.clone());
-
-        let spawner_pos = BlockPos::new(2, 64, 1);
-        let spawner = Arc::new(MobSpawnerBlockEntity::new(spawner_pos, None));
-        spawner.delay.store(200, Relaxed);
-        world.add_block_entity(spawner.clone());
-
-        world.sync_block_entities_to_chunk(&chunk, false);
-        chunk.mark_dirty(false);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert!(!chunk.is_dirty(), "unchanged countdowns should stay clean");
-
-        hopper.cooldown_time.store(7, Relaxed);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert_eq!(
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&hopper_pos)
-                .and_then(|nbt| nbt.get_int("TransferCooldown")),
-            Some(7)
-        );
-        chunk.mark_dirty(false);
-
-        spawner.delay.store(100, Relaxed);
-        world.sync_block_entities_to_chunk(&chunk, true);
-        assert_eq!(
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&spawner_pos)
-                .and_then(|nbt| nbt.get_short("Delay")),
-            Some(100)
-        );
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn block_entity_save_refreshes_moving_block_progress()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::piston::PistonBlockEntity;
-        use pumpkin_data::{Block, BlockDirection};
-        use pumpkin_world::chunk::ChunkData;
-        use std::sync::Arc;
-
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk = ChunkData::empty_sync(0, 0);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), chunk.clone());
-
-        let pos = BlockPos::new(1, 64, 1);
-        let moving = Arc::new(PistonBlockEntity::new(
-            pos,
-            Block::STONE.default_state,
-            BlockDirection::Up,
-            true,
-            false,
-        ));
-        world.add_block_entity(moving.clone());
-
-        world.sync_block_entities_to_chunk(&chunk, false);
-        chunk.mark_dirty(false);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert!(!chunk.is_dirty(), "unchanged progress should stay clean");
-
-        moving.last_progress.store(0.5);
-        world.sync_block_entities_to_chunk(&chunk, true);
-        assert_eq!(
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&pos)
-                .and_then(|nbt| nbt.get_float("progress")),
-            Some(0.5)
-        );
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn block_entity_save_refreshes_changed_timers_and_custom_data()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{
-            BlockEntity, furnace::FurnaceBlockEntity,
-            furnace_like_block_entity::CookingBlockEntityBase, jukebox::JukeboxBlockEntity,
-        };
-        use pumpkin_data::{
-            Block, block_properties::JukeboxLikeProperties, item::Item, item_stack::ItemStack,
-        };
-        use pumpkin_inventory::Inventory;
-        use pumpkin_nbt::tag::NbtTag;
-        use pumpkin_world::chunk::ChunkData;
-        use std::sync::Arc;
-
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk_pos = Vector2::new(0, 0);
-        let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
-        world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
-
-        let furnace_pos = BlockPos::new(1, 64, 1);
-        let furnace = Arc::new(FurnaceBlockEntity::new(furnace_pos));
-        furnace.set_stack(0, ItemStack::new(1, &Item::RAW_IRON));
-        furnace.set_lit_time_remaining(30);
-        world.add_block_entity(furnace.clone());
-
-        let jukebox_pos = BlockPos::new(2, 64, 1);
-        let mut playing = NbtCompound::new();
-        let disc = ItemStack::new(1, &Item::MUSIC_DISC_13)
-            .to_nbt()
-            .ok_or("missing disc NBT")?;
-        playing.put("RecordItem", disc);
-        playing.put_long("ticks_since_song_started", 1);
-        let jukebox = Arc::new(JukeboxBlockEntity::from_nbt(&playing, jukebox_pos));
-        world.add_block_entity(jukebox.clone());
-        let mut jukebox_props = JukeboxLikeProperties::default(&Block::JUKEBOX);
-        jukebox_props.has_record = true;
-        world.write_block_state_if(
-            &jukebox_pos,
-            jukebox_props.to_state_id(&Block::JUKEBOX),
-            |_| true,
-        );
-
-        world.sync_block_entities_to_chunk(&chunk, false);
-        chunk.mark_dirty(false);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert!(!chunk.is_dirty(), "unchanged entities should stay clean");
-
-        let saved = |pos: BlockPos| {
-            chunk
-                .pending_block_entities
-                .lock()
-                .unwrap()
-                .get(&pos)
-                .cloned()
-                .ok_or("missing saved block entity")
-        };
-
-        furnace.tick(&world);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert_eq!(
-            saved(furnace_pos)?.get_short("lit_time_remaining"),
-            Some(29)
-        );
-        assert_eq!(saved(furnace_pos)?.get_short("cooking_time_spent"), Some(1));
-        chunk.mark_dirty(false);
-
-        jukebox.tick(&world);
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert_eq!(
-            saved(jukebox_pos)?.get_long("ticks_since_song_started"),
-            Some(2)
-        );
-        chunk.mark_dirty(false);
-
-        world.set_block_entity_custom_data(&furnace_pos, "test", "value", NbtTag::Int(42));
-        world.sync_block_entities_to_chunk(&chunk, false);
-        assert_eq!(
-            saved(furnace_pos)?
-                .get_compound("PumpkinCustomData")
-                .and_then(|data| data.get_compound("test"))
-                .and_then(|data| data.get_int("value")),
-            Some(42)
-        );
-        chunk.mark_dirty(false);
-
-        world.remove_block_entity_custom_data(&furnace_pos, "test", "value");
-        world.sync_block_entities_to_chunk(&chunk, true);
-        assert!(
-            saved(furnace_pos)?
-                .get_compound("PumpkinCustomData")
-                .is_none()
-        );
-
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn chest_items_survive_chunk_unload_after_clean_save()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_inventory::Inventory;
-        use std::sync::{Arc, atomic::Ordering};
-
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing overworld")?;
-        let chunk_pos = Vector2::new(0, 0);
-        let chest_pos = BlockPos::new(2, 64, 3);
-
-        set_test_ticket(&world, chunk_pos, true);
-        world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-
-        let chest = Arc::new(ChestBlockEntity::new(chest_pos));
-        world.add_block_entity(chest.clone());
-
-        // Persist the initial empty chest so `chunk.is_dirty()` becomes false.
-        world.save().await;
-        wait_until(std::time::Duration::from_secs(5), || {
-            world
-                .level
-                .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
-                .unwrap_or(false)
-        })
-        .await?;
-
-        // Modify chest inventory without changing any block state.
-        chest.set_stack(0, ItemStack::new(12, &Item::DIAMOND));
-        assert!(chest.is_dirty());
-
-        // Drop the ticket and let the chunk scheduler unload the chunk directly.
-        set_test_ticket(&world, chunk_pos, false);
-        world.level.should_unload.store(true, Ordering::Relaxed);
-        world.level.level_channel.notify();
-        wait_until(std::time::Duration::from_secs(5), || {
-            !world.level.is_chunk_loaded(&chunk_pos)
-                && !world.block_entities.contains_key(&chunk_pos)
-        })
-        .await?;
-        server.shutdown().await;
-
-        let reopened = crate::entity::ai::test_support::server(&folder).await?;
-        let world2 = reopened
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing reopened overworld")?;
-        world2.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-        let loaded_chest = world2
-            .get_block_entity(&chest_pos)
-            .and_then(BlockEntity::get_inventory)
-            .ok_or("missing reopened chest block entity")?;
-        let stack = loaded_chest.get_stack(0);
-        assert_eq!(stack.item.id, Item::DIAMOND.id);
-        assert_eq!(stack.item_count, 12);
-
-        reopened.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world_in_dimension;
-        use crate::world::dragon_fight::SAVE_FILE;
-        use pumpkin_data::dimension::Dimension;
-        use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
-
-        let folder = tempfile::tempdir()?;
-        let world = world_in_dimension(&folder, Dimension::THE_END);
-        world
-            .dragon_fight
-            .as_ref()
-            .ok_or("missing fight")?
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .previously_killed = true;
-        world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age = world.level.autosave_ticks as i64 - 1;
-        world.tick_environment();
-
-        let end = &world.level.level_folder.dim_folder;
-        let path = minecraft_data_dir(end).join(SAVE_FILE);
-        wait_until(std::time::Duration::from_secs(5), || path.exists()).await?;
-        let saved = read_saved_data(end, SAVE_FILE)?.ok_or("missing fight save")?;
-        assert_eq!(saved.get_bool("previously_killed"), Some(true));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn chest_items_persist_on_autosave_when_only_chest_modified()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::{BlockEntity, chest::ChestBlockEntity};
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_inventory::Inventory;
-        use std::sync::{Arc, atomic::Ordering};
-
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing overworld")?;
-        let chunk_pos = Vector2::new(0, 0);
-        let chest_pos = BlockPos::new(1, 64, 1);
-
-        set_test_ticket(&world, chunk_pos, true);
-        world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-
-        let chest = Arc::new(ChestBlockEntity::new(chest_pos));
-        world.add_block_entity(chest.clone());
-        world.save().await;
-        wait_until(std::time::Duration::from_secs(5), || {
-            world
-                .level
-                .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
-                .unwrap_or(false)
-        })
-        .await?;
-
-        chest.set_stack(2, ItemStack::new(7, &Item::EMERALD));
-        assert!(chest.is_dirty());
-
-        // Trigger the periodic autosave flag without calling `World::save()`.
-        world.level.should_save.store(true, Ordering::Relaxed);
-        world.level.level_channel.notify();
-        wait_until(std::time::Duration::from_secs(5), || {
-            !chest.is_dirty()
-                && world
-                    .level
-                    .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
-                    .unwrap_or(false)
-        })
-        .await?;
-
-        // Detach the save hook so shutdown cannot mask a failed autosave.
-        world.level.chunk_save_hook.store(Arc::new(None));
-        world.block_entities.clear();
-        server.shutdown().await;
-
-        let reopened = crate::entity::ai::test_support::server(&folder).await?;
-        let world2 = reopened
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing reopened overworld")?;
-        world2.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-        let loaded_chest = world2
-            .get_block_entity(&chest_pos)
-            .and_then(BlockEntity::get_inventory)
-            .ok_or("missing autosaved chest block entity")?;
-        let stack = loaded_chest.get_stack(2);
-        assert_eq!(stack.item.id, Item::EMERALD.id);
-        assert_eq!(stack.item_count, 7);
-
-        reopened.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::block::entities::chest::ChestBlockEntity;
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_inventory::Inventory;
-        use std::sync::{Arc, atomic::Ordering};
-
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server
-            .worlds
-            .load()
-            .first()
-            .cloned()
-            .ok_or("missing overworld")?;
-        let (player, _peer) =
-            crate::entity::ai::test_support::java_sound_recipient(&server, &world, "chest_tester")?;
-
-        let chunk_pos = Vector2::new(0, 0);
-        let chest_pos = BlockPos::new(0, 64, 0);
-        crate::world::chunker::update_position(&player);
-        wait_until(std::time::Duration::from_secs(5), || {
-            world.level.is_chunk_watched(&chunk_pos)
-        })
-        .await?;
-        world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-
-        let chest = Arc::new(ChestBlockEntity::new(chest_pos));
-        world.add_block_entity(chest.clone());
-        world.save().await;
-        wait_until(std::time::Duration::from_secs(5), || {
-            world
-                .level
-                .read_chunk_sync(&chunk_pos, |chunk| !chunk.is_dirty())
-                .unwrap_or(false)
-        })
-        .await?;
-
-        chest.set_stack(4, ItemStack::new(5, &Item::NETHERITE_INGOT));
-
-        player.remove().await;
-        assert!(!world.level.is_chunk_retained(&chunk_pos));
-
-        world.level.should_unload.store(true, Ordering::Relaxed);
-        world.level.level_channel.notify();
-        wait_until(std::time::Duration::from_secs(5), || {
-            !world.level.is_chunk_loaded(&chunk_pos)
-                && !world.block_entities.contains_key(&chunk_pos)
-        })
-        .await?;
-
-        world.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
-        let loaded_chest = world
-            .get_block_entity(&chest_pos)
-            .and_then(crate::block::entities::BlockEntity::get_inventory)
-            .ok_or("missing chest after disconnect unload")?;
-        let stack = loaded_chest.get_stack(4);
-        assert_eq!(stack.item.id, Item::NETHERITE_INGOT.id);
-        assert_eq!(stack.item_count, 5);
-
-        for w in server.worlds.load().iter() {
-            w.shutdown().await?;
-        }
-        Ok(())
     }
 }

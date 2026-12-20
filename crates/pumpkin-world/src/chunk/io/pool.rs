@@ -59,6 +59,7 @@ fn build_io_pool(threads: usize) -> Option<ThreadPool> {
 }
 
 /// Runs `task`, which waits on the disk, on the `ChunkIO` pool.
+#[cfg(test)]
 pub async fn run_io<T, F>(task: F) -> Result<T, TaskFailed>
 where
     T: Send + 'static,

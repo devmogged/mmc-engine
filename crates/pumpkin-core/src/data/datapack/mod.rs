@@ -2171,7 +2171,7 @@ fn build_damage_type_registry(
         let Some(def) = all_damage_type_defs.remove(&id) else {
             continue;
         };
-        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let _path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
         let numeric_id = id
             .strip_prefix("minecraft:")
             .and_then(DamageType::from_name)
@@ -2200,23 +2200,6 @@ fn build_damage_type_registry(
     }
 
     damage_type_registry
-}
-
-fn register_command_damage_types(registry: &DamageTypeRegistry) {
-    let mut names: Vec<_> = registry.keys().cloned().collect();
-    names.sort();
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    for id in &names {
-        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
-        let damage_type = Box::leak(Box::new(registry[id].damage_type));
-        static_map.insert(id.clone(), damage_type);
-        static_map.insert(path.to_string(), damage_type);
-    }
-
-    pumpkin_command::argument_types::resource::register_dynamic_damage_types(
-        Box::new(move |req_id: &str| static_map.get(req_id).copied()),
-        names,
-    );
 }
 
 struct PackContentAccumulators<'a> {
