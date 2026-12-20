@@ -238,8 +238,9 @@ impl ConsumeEffect {
     }
     pub fn read_data(nbt: &NbtTag) -> Option<Self> {
         let compound = nbt.extract_compound()?;
-        let r#type = compound.get_string("type")?;
-        match r#type {
+        let kind = compound.get_string("type")?;
+        // Vanilla registry IDs default to minecraft; a foreign namespace is not an alias.
+        match kind.strip_prefix("minecraft:").unwrap_or(kind) {
             "remove_effects" => {
                 let idset = IDSet::read(compound.get("effects")?)?;
                 Some(Self::RemoveEffects(idset))
@@ -804,4 +805,44 @@ impl DataComponentImpl for SuspiciousStewEffectsImpl {
         digest.finalize() as i32
     }
     default_impl!(SuspiciousStewEffects);
+}
+
+#[cfg(test)]
+mod consume_effect_tests {
+    use super::*;
+
+    #[test]
+    fn qualified_native_cure_keeps_the_holder_tag_and_does_not_alias_other_namespaces() {
+        let mut raw = NbtCompound::new();
+        raw.put_float("consume_seconds", 0.25);
+        raw.put_string("animation", "drink".into());
+        raw.put_list(
+            "on_consume_effects",
+            [
+                ("remove_effects", "#camp:bare"),
+                ("other:remove_effects", "#camp:foreign"),
+                ("minecraft:remove_effects", "#camp:qualified"),
+            ]
+            .map(|(name, selector)| {
+                let mut action = NbtCompound::new();
+                action.put_string("type", name.into());
+                action.put_string("effects", selector.into());
+                NbtTag::Compound(action)
+            })
+            .into(),
+        );
+        let component = ConsumableImpl::read_data(&NbtTag::Compound(raw)).expect("valid bottle");
+        assert_eq!(component.effects.len(), 2);
+        for (effect, expected) in component
+            .effects
+            .iter()
+            .zip(["camp:bare", "camp:qualified"])
+        {
+            assert!(
+                matches!(effect, ConsumeEffect::RemoveEffects(IDSet::Tag(tag)) if tag == expected)
+            );
+        }
+        let roundtrip = ConsumableImpl::read_data(&component.write_data()).expect("saved bottle");
+        assert_eq!(component, roundtrip);
+    }
 }
