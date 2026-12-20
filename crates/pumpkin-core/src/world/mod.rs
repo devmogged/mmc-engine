@@ -235,6 +235,8 @@ pub mod environment;
 mod late_peaceful_tests;
 pub mod natural_spawner;
 mod player_touch;
+#[cfg(test)]
+mod tnt_bench;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
 pub mod weather;
@@ -3717,7 +3719,14 @@ impl World {
         volume: f32,
         pitch: f32,
     ) {
-        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, rand::rng().random::<i64>());
+        self.play_sound_raw_with_seed(
+            sound_id,
+            category,
+            position,
+            volume,
+            pitch,
+            rand::rng().random::<i64>(),
+        );
     }
 
     pub fn play_sound_raw_with_seed(
@@ -16643,7 +16652,7 @@ fn record_world_tick_profile(sample: WorldTickSample) {
         world.add_block_entity(chest.clone());
 
         // Persist the initial empty chest so `chunk.is_dirty()` becomes false.
-        world.save().await?;
+        world.save().await;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -16689,8 +16698,8 @@ fn record_world_tick_profile(sample: WorldTickSample) {
 
     #[tokio::test]
     async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
-        use super::dragon_fight::SAVE_FILE;
         use crate::entity::ai::test_support::world_in_dimension;
+        use crate::world::dragon_fight::SAVE_FILE;
         use pumpkin_data::dimension::Dimension;
         use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
 
@@ -16742,7 +16751,7 @@ fn record_world_tick_profile(sample: WorldTickSample) {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await?;
+        world.save().await;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level
@@ -16812,7 +16821,7 @@ fn record_world_tick_profile(sample: WorldTickSample) {
 
         let chunk_pos = Vector2::new(0, 0);
         let chest_pos = BlockPos::new(0, 64, 0);
-        super::chunker::update_position(&player);
+        crate::world::chunker::update_position(&player);
         wait_until(std::time::Duration::from_secs(5), || {
             world.level.is_chunk_watched(&chunk_pos)
         })
@@ -16821,7 +16830,7 @@ fn record_world_tick_profile(sample: WorldTickSample) {
 
         let chest = Arc::new(ChestBlockEntity::new(chest_pos));
         world.add_block_entity(chest.clone());
-        world.save().await?;
+        world.save().await;
         wait_until(std::time::Duration::from_secs(5), || {
             world
                 .level

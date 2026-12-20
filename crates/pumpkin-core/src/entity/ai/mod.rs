@@ -159,19 +159,18 @@ pub(crate) mod test_support {
     }
 
     pub fn world_in_dimension(folder: &tempfile::TempDir, dimension: Dimension) -> Arc<World> {
-        let world = Arc::new(World::load(
+        let world = World::load(
             Level::from_root_folder(
                 &LevelConfig::default(),
                 folder.path().to_path_buf(),
                 0,
                 dimension.clone(),
-            )
-            .expect("open test level"),
+            ),
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
             dimension,
             default_registry(),
             Weak::new(),
-        ));
+        );
         world.attach_level_hooks();
         world
     }

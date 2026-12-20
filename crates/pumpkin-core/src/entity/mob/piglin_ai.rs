@@ -2082,7 +2082,7 @@ mod tests {
             .with_brain(idle_seeing.as_ref(), |brain| {
                 brain.set(
                     types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                    NearestVisibleLivingEntities::new(vec![player_arc.clone()]),
+                    NearestVisibleLivingEntities::new(vec![player_arc.clone()].into()),
                 );
             });
         busy_seeing
@@ -2090,7 +2090,7 @@ mod tests {
             .with_brain(busy_seeing.as_ref(), |brain| {
                 brain.set(
                     types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                    NearestVisibleLivingEntities::new(vec![player_arc]),
+                    NearestVisibleLivingEntities::new(vec![player_arc].into()),
                 );
                 brain.set(types::ADMIRING_ITEM, true);
             });
@@ -2455,7 +2455,7 @@ mod tests {
         piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![player_base]),
+                NearestVisibleLivingEntities::new(vec![player_base].into()),
             );
         });
         PiglinAi::update_activity(&piglin);
@@ -2575,7 +2575,9 @@ mod tests {
             );
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![creative_base, Arc::clone(&survival_base)]),
+                NearestVisibleLivingEntities::new(
+                    vec![creative_base, Arc::clone(&survival_base)].into(),
+                ),
             );
             let tick = BrainTick {
                 state: brain,
@@ -2671,7 +2673,7 @@ mod tests {
             );
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![player_base, hoglin_base]),
+                NearestVisibleLivingEntities::new(vec![player_base, hoglin_base].into()),
             );
         });
         PiglinAi::update_activity(&piglin);
@@ -2695,7 +2697,9 @@ mod tests {
             // The piglin sensor can refresh the zombified memory on either fight tick.
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![zombified_base.clone(), player, hoglin]),
+                NearestVisibleLivingEntities::new(
+                    vec![zombified_base.clone(), player, hoglin].into(),
+                ),
             );
             brain.set(types::NEAREST_VISIBLE_ZOMBIFIED, zombified_base);
         });

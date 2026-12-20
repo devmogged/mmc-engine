@@ -25,6 +25,57 @@ pub use identity::load_or_create_identity_key;
 pub(crate) use session::MAX_FRAME_SIZE;
 #[cfg(feature = "bedrock")]
 pub use session::NetherNetSession;
+
+/// Drains the packets queued for `client`.
+#[cfg(all(test, feature = "bedrock"))]
+pub(crate) async fn test_packets(client: &super::BedrockClient) -> Vec<bytes::Bytes> {
+    let mut packets = Vec::new();
+    let mut guard = client.outgoing_packet_queue_recv.lock().await;
+    let queue = guard.as_mut().unwrap();
+    while let Ok(packet) = queue.try_recv() {
+        packets.push(packet.data);
+    }
+    packets
+}
+
+/// A Bedrock client on a local, unconnected WebRTC peer.
+#[cfg(all(test, feature = "bedrock"))]
+pub(crate) async fn test_client(
+    server: &std::sync::Arc<crate::server::Server>,
+) -> Result<std::sync::Arc<super::BedrockClient>, Box<dyn std::error::Error>> {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use webrtc::peer_connection::{PeerConnectionBuilder, PeerConnectionEventHandler};
+
+    struct TestPeerHandler;
+
+    #[async_trait::async_trait]
+    impl PeerConnectionEventHandler for TestPeerHandler {}
+
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let peer = Box::pin(
+        PeerConnectionBuilder::new()
+            .with_udp_addrs(vec![address])
+            .with_handler(Arc::new(TestPeerHandler))
+            .build(),
+    )
+    .await?;
+    let (incoming, _) = tokio::sync::mpsc::channel(1);
+    let session = Arc::new(NetherNetSession::new(
+        Arc::new(peer),
+        None,
+        address,
+        incoming,
+    ));
+    Ok(Arc::new(super::BedrockClient::new(
+        1,
+        session,
+        address,
+        Arc::default(),
+        crate::net::PacketRateLimiter::new(false, 0.0, 0.0),
+        Arc::downgrade(server),
+    )))
+}
 /// Matches `session::MAX_FRAME_SIZE` for builds without the Bedrock transport.
 #[cfg(not(feature = "bedrock"))]
 pub(crate) const MAX_FRAME_SIZE: usize = 10_000 * 256;

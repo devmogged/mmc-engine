@@ -370,6 +370,7 @@ mod tests {
         for time in 0..32 {
             *f.player
                 .warden_spawn_tracker
+                .get_or_init(Box::default)
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = WardenSpawnTracker::default();
             for position in &positions {
@@ -724,7 +725,7 @@ mod tests {
             &EntityType::ARMOR_STAND,
         );
         entity
-            .passengers
+            .passengers()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(f.player.clone());
@@ -866,6 +867,7 @@ mod tests {
         assert_eq!(
             other
                 .warden_spawn_tracker
+                .get_or_init(Box::default)
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_nbt()

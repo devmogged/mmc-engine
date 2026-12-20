@@ -366,12 +366,6 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {
         self.chunks.get_mut(&self.center_pos).unwrap()
     }
-    fn get_sky_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
-        0
-    }
-    fn get_block_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
-        0
-    }
     fn get_center_chunk(&self) -> &ProtoChunk {
         self.chunks.get(&self.center_pos).unwrap()
     }
@@ -940,6 +934,7 @@ fn sculk_patch_ancient_city_spreads_into_neighboring_chunks() {
                 weight: 1,
                 projection: JigsawProjection::Rigid,
                 kind: PoolElementKind::Feature(PlacedFeature::SculkPatchAncientCity),
+                placement: None,
             }),
             pos: BlockPos::new(0, 0, origin_z),
             rotation: Rotation::None,
@@ -1104,7 +1099,7 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
     let wet = BlockPos::new(4, -48, 0);
     let replaced = BlockPos::new(7, -48, 0);
     for encode in [
-        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+        |chunk: &ChunkData| chunk.internal_to_bytes(),
         ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ] {
         for support_removed_first in [false, true] {
@@ -1137,7 +1132,7 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
             let Chunk::Level(data) = &cache.chunks[4] else {
                 unreachable!()
             };
-            let saved = encode(data).unwrap();
+            let saved = encode(data);
             let resumed = ChunkData::internal_from_bytes(&saved, ChunkPos::new(0, 0)).unwrap();
             cache.chunks[4] =
                 Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&resumed, &generator)));

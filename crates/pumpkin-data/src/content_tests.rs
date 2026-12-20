@@ -624,10 +624,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     registry.install()?;
     #[cfg(feature = "fluid")]
     assert_eq!(
-        crate::fluid::FlowingFluidProperties::from_state_id(
-            first_id,
-            &crate::fluid::Fluid::WATER
-        ),
+        crate::fluid::FlowingFluidProperties::from_state_id(first_id, &crate::fluid::Fluid::WATER),
         None
     );
     assert_eq!(

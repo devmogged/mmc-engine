@@ -193,7 +193,7 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
         let Chunk::Level(data) = chunk else {
             unreachable!()
         };
-        let bytes = data.internal_to_pump_bytes().unwrap();
+        let bytes = data.internal_to_pump_bytes();
         let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap();
         let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
         assert_eq!(resumed.stage, stage);

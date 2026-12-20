@@ -534,6 +534,8 @@ mod tests {
                 entity: CowEntity::new(Entity::new(world.clone(), origin, &EntityType::COW)),
                 hit_pos: origin,
                 normal: Vector3::new(1.0, 0.0, 0.0),
+                multiplier: 1.0,
+                region: None,
             },
             &server,
         );

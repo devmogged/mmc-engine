@@ -1137,7 +1137,7 @@ mod tests {
         shulker.set_raw_peek(100);
         *shulker.random() = LegacyRand::from_seed(42);
         *world
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = LegacyRand::from_seed(99);
         // java.util.Random(42): the first three nextInt(17) - 8 values are 1, 3, -8.
@@ -1157,7 +1157,7 @@ mod tests {
         );
         assert_eq!(
             world
-                .random
+                .gameplay_random
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .next_f32()

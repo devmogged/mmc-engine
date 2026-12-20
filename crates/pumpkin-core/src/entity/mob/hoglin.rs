@@ -455,7 +455,7 @@ mod tests {
 
     fn seed_world(world: &World, seed: u64) {
         *world
-            .random
+            .gameplay_random
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             pumpkin_util::random::legacy_rand::LegacyRand::from_seed(seed);

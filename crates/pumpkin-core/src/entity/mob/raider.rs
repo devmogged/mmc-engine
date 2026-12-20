@@ -830,7 +830,7 @@ mod tests {
             .raid_map
             .entry(1)
             .or_insert_with(raid)
-            .join_raid(1, Uuid::new_v4(), &vindicator);
+            .join_raid(1, vindicator.as_ref());
         assert!(has_raid());
         if let Some(raid) = raids().get_mut(1) {
             raid.active = false;

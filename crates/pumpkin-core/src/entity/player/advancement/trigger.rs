@@ -1276,7 +1276,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     for disconnect in [false, true] {
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "KillCredit")?;
-        let blowback = Advancement::ADVENTURE_BLOWBACK;
+        let blowback = Advancement::from_name("adventure/blowback").ok_or("missing blowback")?;
         let pending_count = {
             let mut adv = player
                 .advancements
@@ -1314,7 +1314,11 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
         assert!(player.has_advancement(blowback));
         assert_eq!(
             (player.get_experience_level(), player.get_total_experience()),
-            pumpkin_util::math::experience::total_to_level_and_points(blowback.reward.experience)
+            pumpkin_util::math::experience::total_to_level_and_points(match blowback.reward {
+                pumpkin_data::advancement_data::AdvancementReward::Experience(xp) => xp,
+                pumpkin_data::advancement_data::AdvancementReward::Full(full) => full.experience,
+                _ => 0,
+            })
         );
     }
     server.stop();

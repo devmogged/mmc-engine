@@ -552,8 +552,7 @@ mod tests {
             dir.path().to_path_buf(),
             42,
             pumpkin_data::dimension::Dimension::OVERWORLD,
-        )
-        .expect("open test level");
+        );
         (level, dir)
     }
 
@@ -597,7 +596,7 @@ mod tests {
         let center = process_loaded_chunk(Arc::new(chunk), &level);
         assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
 
-        let world_gen = level.world_gen.load();
+        let world_gen = level.world_gen();
         let mut cache = Cache::new(-1, -1, 3);
         let mut center = Some(center);
         for x in -1..=1 {

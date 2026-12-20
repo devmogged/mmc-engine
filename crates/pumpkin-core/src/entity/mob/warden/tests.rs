@@ -459,6 +459,7 @@ async fn fourth_warning_requires_space_for_the_standing_warden() -> TestResult {
         warning.put_int("warning_level", 3);
         *player
             .warden_spawn_tracker
+            .get_or_init(Box::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             WardenSpawnTracker::from_nbt(&warning);

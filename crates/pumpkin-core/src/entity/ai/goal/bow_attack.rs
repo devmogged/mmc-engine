@@ -594,11 +594,7 @@ mod tests {
             Block::STONE.default_state.id,
             BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
         );
-        mob.mob_entity
-            .sensing
-            .lock()
-            .map_err(|e| e.to_string())?
-            .tick();
+        mob.mob_entity.sensing.tick();
         for _ in 0..60 {
             goal.tick(mob);
         }

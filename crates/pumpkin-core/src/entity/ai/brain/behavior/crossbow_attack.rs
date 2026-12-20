@@ -279,7 +279,7 @@ mod tests {
         state.set(types::ATTACK_TARGET, Arc::clone(&target));
         state.set(
             types::NEAREST_VISIBLE_LIVING_ENTITIES,
-            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)]),
+            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)].into()),
         );
 
         let mut behavior = CrossbowAttack::default();
@@ -401,7 +401,7 @@ mod tests {
         state.set(types::ATTACK_TARGET, Arc::clone(&target));
         state.set(
             types::NEAREST_VISIBLE_LIVING_ENTITIES,
-            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)]),
+            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)].into()),
         );
 
         let mut behavior = CrossbowAttack::default();

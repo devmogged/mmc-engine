@@ -504,7 +504,7 @@ mod tests {
         zoglin.mob_entity.with_brain(zoglin.as_ref(), |brain| {
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![other_zoglin, creeper, cow]),
+                NearestVisibleLivingEntities::new(vec![other_zoglin, creeper, cow].into()),
             );
         });
         zoglin.custom_server_ai_step(zoglin.as_ref());
@@ -549,7 +549,7 @@ mod tests {
         adult.mob_entity.with_brain(adult.as_ref(), |brain| {
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![adult_target.clone()]),
+                NearestVisibleLivingEntities::new(vec![adult_target.clone()].into()),
             );
             brain.set(types::ATTACK_TARGET, adult_target);
         });
@@ -580,7 +580,7 @@ mod tests {
         baby.mob_entity.with_brain(baby.as_ref(), |brain| {
             brain.set(
                 types::NEAREST_VISIBLE_LIVING_ENTITIES,
-                NearestVisibleLivingEntities::new(vec![baby_target.clone()]),
+                NearestVisibleLivingEntities::new(vec![baby_target.clone()].into()),
             );
             brain.set(types::ATTACK_TARGET, baby_target);
         });

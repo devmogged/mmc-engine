@@ -703,5 +703,4 @@ mod tests {
             config.validate();
         }
     }
-
 }
