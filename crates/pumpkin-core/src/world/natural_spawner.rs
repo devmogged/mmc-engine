@@ -1525,16 +1525,16 @@ pub(crate) fn spawn_for_chunks_parallel(
         out
     };
 
-    let mut candidates = if active_loaded.len() >= 8_192 {
+    let mut candidates = if active_loaded.len() >= 1_024 {
         let seed_base = rand_gen.random::<u64>();
         let batches: Vec<Vec<(usize, &'static MobCategory, BlockPos)>> = active_loaded
-            .par_chunks(256)
+            .par_chunks(512)
             .enumerate()
             .map(|(batch_idx, slice)| {
                 let mut local_rng = rand::rngs::SmallRng::seed_from_u64(
                     seed_base.wrapping_add((batch_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
                 );
-                collect_slice(batch_idx * 256, slice, &mut local_rng)
+                collect_slice(batch_idx * 512, slice, &mut local_rng)
             })
             .collect();
         let total: usize = batches.iter().map(Vec::len).sum();

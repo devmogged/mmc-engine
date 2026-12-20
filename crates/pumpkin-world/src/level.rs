@@ -1056,7 +1056,7 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            if active_chunks.len() >= 8_192 {
+            if active_chunks.len() >= 1_024 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
                 let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
