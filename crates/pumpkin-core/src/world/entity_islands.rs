@@ -842,14 +842,8 @@ pub(crate) fn resolve_with_flags(
                             if threat_boxes.len() <= 32 {
                                 threat_boxes.iter().any(|b| overlaps(&probe, b))
                             } else {
-                                let mut hit = false;
-                                threats.for_each_overlapping(
-                                    &mut query,
-                                    &probe,
-                                    &mut budget,
-                                    |_| hit = true,
-                                )?;
-                                hit
+                                budget.spend(1)?;
+                                threats.any_overlapping(&probe)
                             }
                         } else {
                             false
@@ -866,43 +860,47 @@ pub(crate) fn resolve_with_flags(
         }
         let has_writes = std::sync::atomic::AtomicBool::new(false);
         let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
-        let reaches: Vec<TickReach> = reports
-            .into_par_iter()
-            .enumerate()
-            .map(|(idx, report)| {
-                let reach = match report {
-                    EntityReach::Conservative(reach) => reach,
-                    EntityReach::Audited(audited) => {
-                        let extra = if audited.pushable {
-                            pushable_extra[idx]
-                        } else if has_threats {
-                            let probe = grown_body(&audited, probe_pad);
-                            if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
-                                && threats.any_overlapping(&probe)
-                            {
-                                knockback_reach
-                            } else {
-                                0.0
-                            }
+        let finish_report = |(idx, report): (usize, EntityReach)| -> TickReach {
+            let reach = match report {
+                EntityReach::Conservative(reach) => reach,
+                EntityReach::Audited(audited) => {
+                    let extra = if audited.pushable {
+                        pushable_extra[idx]
+                    } else if has_threats {
+                        let probe = grown_body(&audited, probe_pad);
+                        if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
+                            && threats.any_overlapping(&probe)
+                        {
+                            knockback_reach
                         } else {
                             0.0
-                        };
-                        finish(audited, extra)
-                    }
-                };
-                if reach.block_writes.is_some()
-                    && !has_writes.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    } else {
+                        0.0
+                    };
+                    finish(audited, extra)
                 }
-                if reach.reads_entities
-                    && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                reach
-            })
-            .collect();
+            };
+            if reach.block_writes.is_some()
+                && !has_writes.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if reach.reads_entities && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            reach
+        };
+        let reaches: Vec<TickReach> = if reports.len() >= 2048 {
+            reports
+                .into_par_iter()
+                .enumerate()
+                .map(finish_report)
+                .collect()
+        } else {
+            reports.into_iter().enumerate().map(finish_report).collect()
+        };
         return Some((
             reaches,
             ResolveFlags {
@@ -937,11 +935,8 @@ pub(crate) fn resolve_with_flags(
                 let threatened = if has_threats {
                     let probe = grown_body(&audited, pushes + probe_pad);
                     if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds)) {
-                        let mut threatened = false;
-                        threats.for_each_overlapping(&mut query, &probe, &mut budget, |_| {
-                            threatened = true;
-                        })?;
-                        threatened
+                        budget.spend(1)?;
+                        threats.any_overlapping(&probe)
                     } else {
                         false
                     }
@@ -2642,6 +2637,7 @@ struct Cell {
 struct Grid {
     refined: bool,
     fine: bool,
+    has_small_box: bool,
     small_cells: FxHashMap<(i32, i32), Cell>,
     /// Bitmask of occupied `small_cells` inside each 16x16 coarse cell (4x4 for 4.0, 8x8 for 2.0).
     small_coarse: FxHashMap<(i32, i32), u64>,
@@ -2674,6 +2670,7 @@ impl Grid {
         Self {
             refined,
             fine,
+            has_small_box: false,
             small_cells: if refined {
                 FxHashMap::with_capacity_and_hasher(
                     (capacity / 8).max(64),
@@ -2793,6 +2790,7 @@ impl Grid {
         self.insert_cells(slot, area, budget)?;
         self.boxes.push(area);
         if !self.refined
+            && self.has_small_box
             && !self.cells.is_empty()
             && self.boxes.len() / MIN_COLUMN_DENSITY >= self.cells.len()
         {
@@ -2817,9 +2815,12 @@ impl Grid {
         let small_size = self.small_cell_size();
         let per_coarse = self.small_per_coarse();
         let shift = self.small_shift();
-        let is_small = self.refined
-            && area.max.x - area.min.x <= small_size
-            && area.max.z - area.min.z <= small_size;
+        let fits_small =
+            area.max.x - area.min.x <= small_size && area.max.z - area.min.z <= small_size;
+        if fits_small {
+            self.has_small_box = true;
+        }
+        let is_small = self.refined && fits_small;
         let (cells, size) = if is_small {
             (&mut self.small_cells, small_size)
         } else {

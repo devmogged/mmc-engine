@@ -1681,10 +1681,24 @@ impl World {
                     {
                         migrations.push(pos);
                     }
+                    if !tracker.deferred_block_entity_migrations.is_empty() {
+                        for dx in -2..=2 {
+                            for dz in -2..=2 {
+                                let neighbor = Vector2::new(pos.x + dx, pos.y + dz);
+                                if tracker.deferred_block_entity_migrations.remove(&neighbor)
+                                    && active_chunks.contains(&neighbor)
+                                    && self.level.is_chunk_loaded(&neighbor)
+                                {
+                                    migrations.push(neighbor);
+                                }
+                            }
+                        }
+                    }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_active_chunks.remove(&pos);
+                        tracker.deferred_block_entity_migrations.remove(&pos);
                         if tracker.is_forced(pos) {
                             tracker.unloaded_forced_entity_chunks.insert(pos);
                         }
@@ -1700,6 +1714,7 @@ impl World {
             pending_migrations.insert(pos);
         }
         for pos in pending_migrations {
+            tracker.deferred_block_entity_migrations.remove(&pos);
             if active_chunks.contains(&pos) && self.level.is_chunk_loaded(&pos) {
                 migrations.push(pos);
             }
@@ -1758,8 +1773,23 @@ impl World {
         for (pos, loaded) in content_chunk_changes {
             crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
-        for pos in migrations {
-            self.migrate_pending_block_entities(pos);
+        if !migrations.is_empty() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            let mut newly_deferred = Vec::new();
+            for pos in migrations {
+                if self.migrate_pending_block_entities(pos) {
+                    newly_deferred.push(pos);
+                }
+            }
+            if !newly_deferred.is_empty() {
+                let mut tracker = self
+                    .active_chunk_tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tracker
+                    .deferred_block_entity_migrations
+                    .extend(newly_deferred);
+            }
         }
 
         for pos in forced_to_spawn {
@@ -13881,7 +13911,9 @@ impl World {
         queued
     }
 
-    fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
+    /// Returns `true` when at least one container conversion deferred waiting on
+    /// neighboring chunks to finish loading.
+    fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) -> bool {
         const MAX_MIGRATIONS_PER_CHUNK_TICK: usize = 16;
         let positions: Vec<BlockPos> = self
             .level
@@ -13914,6 +13946,7 @@ impl World {
         if count > MAX_MIGRATIONS_PER_CHUNK_TICK {
             self.pending_block_entity_migrations.push(chunk_pos);
         }
+        let mut deferred = false;
         for offset in 0..count.min(MAX_MIGRATIONS_PER_CHUNK_TICK) {
             let index = (start + offset) % count;
             let pos = positions[index];
@@ -13922,11 +13955,13 @@ impl World {
                 .get(&chunk_pos)
                 .and_then(|m| m.get(&pos).cloned());
             if let Some(entity) = already_loaded {
-                container_conversion::live(self, &entity, true);
+                if entity.has_loot_table() {
+                    container_conversion::live(self, &entity, true);
+                }
             } else {
                 match container_conversion::pending(self, pos, true) {
                     container_conversion::Outcome::Deferred => {
-                        self.pending_block_entity_migrations.push(chunk_pos);
+                        deferred = true;
                     }
                     container_conversion::Outcome::Converted => {}
                     container_conversion::Outcome::Pass => {
@@ -13937,6 +13972,7 @@ impl World {
                 }
             }
         }
+        deferred
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {
