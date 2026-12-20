@@ -29,7 +29,7 @@ impl PendingConnection {
         let mob_effect_tags = if self.version.load() == JavaMinecraftVersion::V_26_3 {
             server.datapack_manager.network_mob_effect_tags()
         } else {
-            Default::default()
+            std::collections::BTreeMap::new()
         };
         let damage_type_tags = server.datapack_manager.network_damage_type_tags();
         self.send_packet_now(

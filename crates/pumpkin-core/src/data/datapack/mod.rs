@@ -714,7 +714,7 @@ impl DatapackManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(tags) = tags.get("mob_effect") else {
-            return Default::default();
+            return std::collections::BTreeMap::new();
         };
         let holders: std::collections::BTreeMap<_, _> = tags
             .values()
