@@ -451,6 +451,18 @@ impl Server {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(compute_threads)
                 .thread_name(|i| format!("Compute-{i}"))
+                .start_handler(|_| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        unsafe extern "C" {
+                            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                        }
+                        // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
+                        unsafe {
+                            let _ = setpriority(0, 0, 10);
+                        }
+                    }
+                })
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );

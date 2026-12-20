@@ -362,6 +362,14 @@ impl TamableAnimal for CatEntity {
 }
 
 impl Mob for CatEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        (!TamableAnimal::is_tame(self)).then_some(2.0)
+    }
+
     fn finalize_spawn(
         &self,
         world: &Arc<World>,

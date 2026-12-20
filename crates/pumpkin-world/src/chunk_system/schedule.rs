@@ -219,6 +219,18 @@ impl GenerationSchedule {
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(gen_threads)
                         .thread_name(|i| format!("ChunkGen-{i}"))
+                        .start_handler(|_| {
+                            #[cfg(target_os = "linux")]
+                            {
+                                unsafe extern "C" {
+                                    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                                }
+                                // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
+                                unsafe {
+                                    let _ = setpriority(0, 0, 10);
+                                }
+                            }
+                        })
                         .build()
                         .expect("Failed to build Chunk Generation ThreadPool"),
                 )
@@ -1875,6 +1887,8 @@ impl GenerationSchedule {
                             ChunkPos::new(i32::MAX, i32::MAX),
                             StagedChunkEnum::None,
                         ));
+                        let mut occupy_targets: rustc_hash::FxHashSet<NodeKey> =
+                            rustc_hash::FxHashSet::default();
 
                         for dx in -write_radius..=write_radius {
                             for dy in -write_radius..=write_radius {
@@ -1908,7 +1922,9 @@ impl GenerationSchedule {
                                     if self.graph.nodes.contains_key(edge.to) {
                                         prev_edge = cur_edge;
                                         cur_edge = edge.next;
-                                        self.graph.add_edge(occupy, edge.to);
+                                        if occupy_targets.insert(edge.to) {
+                                            self.graph.add_edge(occupy, edge.to);
+                                        }
                                     } else {
                                         let next = edge.next;
                                         self.graph.edges.remove(cur_edge);

@@ -414,6 +414,31 @@ pub(crate) enum BlockWriteCheck {
     Contact,
 }
 
+const MOD_BEHAVIOR_OVERRIDES: u32 = crate::entity::mob::carrier_behavior::TICK
+    | crate::entity::mob::carrier_behavior::TRAVEL
+    | crate::entity::mob::carrier_behavior::REPLACE_TRAVEL
+    | crate::entity::mob::carrier_behavior::GROUND_MOVEMENT
+    | crate::entity::mob::carrier_behavior::MOVE_CONTROL;
+
+fn mob_conservative_writes_blocks(mob: &dyn crate::entity::mob::Mob) -> bool {
+    let me = mob.get_mob_entity();
+    if me.carrier_behavior_disabled(MOD_BEHAVIOR_OVERRIDES) {
+        !me.carrier_behavior_disabled(crate::entity::mob::carrier_behavior::NO_BLOCK_WRITES)
+    } else {
+        mob.conservative_writes_blocks()
+    }
+}
+
+fn mob_conservative_body_margin(mob: &dyn crate::entity::mob::Mob) -> Option<f64> {
+    let me = mob.get_mob_entity();
+    if me.carrier_behavior_disabled(MOD_BEHAVIOR_OVERRIDES) {
+        me.carrier_behavior_disabled(crate::entity::mob::carrier_behavior::LOCAL_REACH)
+            .then_some(2.5)
+    } else {
+        mob.conservative_body_margin()
+    }
+}
+
 impl EntityReach {
     #[must_use]
     pub(crate) fn block_write_check(&self, entity: &dyn EntityBase) -> BlockWriteCheck {
@@ -422,9 +447,13 @@ impl EntityReach {
             // Chest carts change blocks only through contact callbacks along their move. Knockback
             // before their turn isn't clamped vertically, so the whole body counts.
             Self::Conservative(reach)
-                if entity.get_entity().entity_type == &EntityType::CHEST_MINECART
-                    && entity.cast_any().is::<AbstractMinecart>()
-                    && reach.links.is_empty() =>
+                if reach.links.is_empty()
+                    && ((entity.get_entity().entity_type == &EntityType::CHEST_MINECART
+                        && entity.cast_any().is::<AbstractMinecart>())
+                        || entity.get_mob().is_some_and(|mob| {
+                            !mob_conservative_writes_blocks(mob)
+                                && mob_conservative_body_margin(mob).is_some()
+                        })) =>
             {
                 let world = entity.get_entity().world.load();
                 if world
@@ -463,32 +492,47 @@ impl EntityReach {
                 .get_mob()
                 .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
         // A TNT cart set off by a push or a hit still keeps its blast inside the island.
-        let margin = config.unaudited_reach.max(
-            minecart
-                .and_then(AbstractMinecart::explosion_reach)
-                .unwrap_or(0.0),
-        );
-        let radius = movement
-            + margin
-            + entity.get_living_entity().map_or(0.0, |living| {
-                living
-                    .get_attribute_value(&Attributes::FOLLOW_RANGE)
-                    .max(0.0)
-            });
+        let margin = entity
+            .get_mob()
+            .and_then(mob_conservative_body_margin)
+            .unwrap_or(config.unaudited_reach)
+            .max(
+                minecart
+                    .and_then(AbstractMinecart::explosion_reach)
+                    .unwrap_or(0.0),
+            );
+        let body_radius = movement + margin;
+        let follow_range = entity.get_living_entity().map_or(0.0, |living| {
+            living
+                .get_attribute_value(&Attributes::FOLLOW_RANGE)
+                .max(0.0)
+        });
+        let sense_radius = body_radius + follow_range;
         let body = if multipart {
             base.bounding_box.load().expand_all(64.0)
         } else {
             base.bounding_box.load()
         };
-        let mut reach = TickReach::conservative(&body, radius, links_of(entity));
+        // Physical occupancy (`body`) and block mutations (`block_writes`) happen within
+        // `body_radius`, whereas targeting/sensing (`entities`, `players`, `block_reads`)
+        // can inspect out to `sense_radius` (which includes `FOLLOW_RANGE`). Keeping
+        // `body` and `block_writes` tight prevents modded/conservative mobs with large
+        // follow ranges from chaining into a single giant island.
+        let mut reach = TickReach::conservative(&body, body_radius, links_of(entity));
+        let sense_blocks = sense_radius.max(body_radius + BLOCK_UPDATE_REACH);
+        if follow_range > 0.0 {
+            reach.entities = body.expand(sense_radius, sense_radius, sense_radius);
+            reach.players = body.expand(sense_radius, sense_radius, sense_radius);
+            reach.block_reads = body.expand(sense_blocks, sense_blocks, sense_blocks);
+        }
         if let Some(mob) = entity.get_mob() {
-            let player_radius = radius.max(mob.player_tick_range() + movement);
+            let player_radius = sense_radius.max(mob.player_tick_range() + movement);
             reach.players =
                 base.bounding_box
                     .load()
                     .expand(player_radius, player_radius, player_radius);
             let block_radius = mob.conservative_block_read_radius() + movement;
-            if block_radius > radius + BLOCK_UPDATE_REACH {
+            if block_radius > sense_blocks {
                 reach.block_reads =
                     base.bounding_box
                         .load()
@@ -497,7 +541,11 @@ impl EntityReach {
         }
         // Blast power and chained block effects can exceed the configured margins.
         reach.global = entity.get_mob().is_some_and(|mob| {
-            crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
+            crate::entity::mob::has_global_target_veto_hook()
+                || (!mob
+                    .get_mob_entity()
+                    .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::TICK)
+                    && mob.has_global_tick_reach())
         }) || entity
             .cast_any()
             .downcast_ref::<TNTEntity>()
@@ -827,14 +875,8 @@ pub(crate) fn resolve_with_flags(
                             if threat_boxes.len() <= 32 {
                                 threat_boxes.iter().any(|b| overlaps(&probe, b))
                             } else {
-                                let mut hit = false;
-                                threats.for_each_overlapping(
-                                    &mut query,
-                                    &probe,
-                                    &mut budget,
-                                    |_| hit = true,
-                                )?;
-                                hit
+                                budget.spend(1)?;
+                                threats.any_overlapping(&probe)
                             }
                         } else {
                             false
@@ -849,46 +891,49 @@ pub(crate) fn resolve_with_flags(
                 }
             }
         }
-        let threat_boxes = &threats.boxes;
         let has_writes = std::sync::atomic::AtomicBool::new(false);
         let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
-        let reaches: Vec<TickReach> = reports
-            .into_par_iter()
-            .enumerate()
-            .map(|(idx, report)| {
-                let reach = match report {
-                    EntityReach::Conservative(reach) => reach,
-                    EntityReach::Audited(audited) => {
-                        let extra = if audited.pushable {
-                            pushable_extra[idx]
-                        } else if has_threats {
-                            let probe = grown_body(&audited, probe_pad);
-                            if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
-                                && threat_boxes.iter().any(|b| overlaps(&probe, b))
-                            {
-                                knockback_reach
-                            } else {
-                                0.0
-                            }
+        let finish_report = |(idx, report): (usize, EntityReach)| -> TickReach {
+            let reach = match report {
+                EntityReach::Conservative(reach) => reach,
+                EntityReach::Audited(audited) => {
+                    let extra = if audited.pushable {
+                        pushable_extra[idx]
+                    } else if has_threats {
+                        let probe = grown_body(&audited, probe_pad);
+                        if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
+                            && threats.any_overlapping(&probe)
+                        {
+                            knockback_reach
                         } else {
                             0.0
-                        };
-                        finish(audited, extra)
-                    }
-                };
-                if reach.block_writes.is_some()
-                    && !has_writes.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    } else {
+                        0.0
+                    };
+                    finish(audited, extra)
                 }
-                if reach.reads_entities
-                    && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                reach
-            })
-            .collect();
+            };
+            if reach.block_writes.is_some()
+                && !has_writes.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if reach.reads_entities && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            reach
+        };
+        let reaches: Vec<TickReach> = if reports.len() >= 2048 {
+            reports
+                .into_par_iter()
+                .enumerate()
+                .map(finish_report)
+                .collect()
+        } else {
+            reports.into_iter().enumerate().map(finish_report).collect()
+        };
         return Some((
             reaches,
             ResolveFlags {
@@ -923,11 +968,8 @@ pub(crate) fn resolve_with_flags(
                 let threatened = if has_threats {
                     let probe = grown_body(&audited, pushes + probe_pad);
                     if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds)) {
-                        let mut threatened = false;
-                        threats.for_each_overlapping(&mut query, &probe, &mut budget, |_| {
-                            threatened = true;
-                        })?;
-                        threatened
+                        budget.spend(1)?;
+                        threats.any_overlapping(&probe)
                     } else {
                         false
                     }
@@ -2628,6 +2670,7 @@ struct Cell {
 struct Grid {
     refined: bool,
     fine: bool,
+    has_small_box: bool,
     small_cells: FxHashMap<(i32, i32), Cell>,
     /// Bitmask of occupied `small_cells` inside each 16x16 coarse cell (4x4 for 4.0, 8x8 for 2.0).
     small_coarse: FxHashMap<(i32, i32), u64>,
@@ -2660,6 +2703,7 @@ impl Grid {
         Self {
             refined,
             fine,
+            has_small_box: false,
             small_cells: if refined {
                 FxHashMap::with_capacity_and_hasher(
                     (capacity / 8).max(64),
@@ -2676,6 +2720,99 @@ impl Grid {
         }
     }
 
+    fn any_overlapping(&self, area: &BoundingBox) -> bool {
+        if self.boxes.is_empty() {
+            return false;
+        }
+        let check_cell = |cell: &Cell| -> bool {
+            if area.min.x > cell.outer_max.x
+                || area.max.x < cell.outer_min.x
+                || area.min.y > cell.outer_max.y
+                || area.max.y < cell.outer_min.y
+                || area.min.z > cell.outer_max.z
+                || area.max.z < cell.outer_min.z
+            {
+                return false;
+            }
+            if area.min.x <= cell.lowest_max.x
+                && area.max.x >= cell.highest_min.x
+                && area.min.y <= cell.lowest_max.y
+                && area.max.y >= cell.highest_min.y
+                && area.min.z <= cell.lowest_max.z
+                && area.max.z >= cell.highest_min.z
+            {
+                return true;
+            }
+            let mut idx = cell.head;
+            while idx != NO_MEMBER {
+                let slot = self.member_slot[idx as usize] as usize;
+                if overlaps(area, &self.boxes[slot]) {
+                    return true;
+                }
+                idx = self.member_next[idx as usize];
+            }
+            false
+        };
+        if !self.cells.is_empty()
+            && let (Some(xs), Some(zs)) = (
+                cells_of(area.min.x, area.max.x, CELL_SIZE),
+                cells_of(area.min.z, area.max.z, CELL_SIZE),
+            )
+        {
+            for cx in xs {
+                for cz in zs.clone() {
+                    if let Some(cell) = self.cells.get(&(cx, cz))
+                        && check_cell(cell)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        if !self.small_cells.is_empty() {
+            let small_size = self.small_cell_size();
+            if let (Some(xs), Some(zs)) = (
+                cells_of(area.min.x, area.max.x, small_size),
+                cells_of(area.min.z, area.max.z, small_size),
+            ) {
+                let min_sx = *xs.start();
+                let max_sx = *xs.end();
+                let min_sz = *zs.start();
+                let max_sz = *zs.end();
+                let per = self.small_per_coarse();
+                let shift = self.small_shift();
+                let min_cx = min_sx.div_euclid(per);
+                let max_cx = max_sx.div_euclid(per);
+                let min_cz = min_sz.div_euclid(per);
+                let max_cz = max_sz.div_euclid(per);
+                for cx in min_cx..=max_cx {
+                    for cz in min_cz..=max_cz {
+                        let Some(&mask) = self.small_coarse.get(&(cx, cz)) else {
+                            continue;
+                        };
+                        let sx_lo = min_sx.max(cx * per) - cx * per;
+                        let sx_hi = max_sx.min(cx * per + per - 1) - cx * per;
+                        let sz_lo = min_sz.max(cz * per) - cz * per;
+                        let sz_hi = max_sz.min(cz * per + per - 1) - cz * per;
+                        for lx in sx_lo..=sx_hi {
+                            for lz in sz_lo..=sz_hi {
+                                let bit = 1u64 << ((lx << shift) | lz);
+                                if (mask & bit) != 0
+                                    && let Some(cell) =
+                                        self.small_cells.get(&(cx * per + lx, cz * per + lz))
+                                    && check_cell(cell)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn insert(
         &mut self,
         slot: usize,
@@ -2686,6 +2823,7 @@ impl Grid {
         self.insert_cells(slot, area, budget)?;
         self.boxes.push(area);
         if !self.refined
+            && self.has_small_box
             && !self.cells.is_empty()
             && self.boxes.len() / MIN_COLUMN_DENSITY >= self.cells.len()
         {
@@ -2710,9 +2848,12 @@ impl Grid {
         let small_size = self.small_cell_size();
         let per_coarse = self.small_per_coarse();
         let shift = self.small_shift();
-        let is_small = self.refined
-            && area.max.x - area.min.x <= small_size
-            && area.max.z - area.min.z <= small_size;
+        let fits_small =
+            area.max.x - area.min.x <= small_size && area.max.z - area.min.z <= small_size;
+        if fits_small {
+            self.has_small_box = true;
+        }
+        let is_small = self.refined && fits_small;
         let (cells, size) = if is_small {
             (&mut self.small_cells, small_size)
         } else {

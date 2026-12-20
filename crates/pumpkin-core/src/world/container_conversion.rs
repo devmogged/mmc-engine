@@ -524,6 +524,19 @@ fn replace(
     let _mutation = world.block_mutation();
     let chunk_pos = pos.chunk_position();
     let relative = pos.chunk_relative_position();
+    if commit {
+        let border = world
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if border.contains_block(pos.0.x, pos.0.z)
+            && !neighborhood_ready(pos, Some(&border), |neighbor| {
+                world.level.is_chunk_loaded(&neighbor)
+            })
+        {
+            return Outcome::Deferred;
+        }
+    }
     if IN_PROPOSAL.replace(true) {
         return Outcome::Deferred;
     }

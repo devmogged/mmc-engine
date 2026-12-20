@@ -1681,10 +1681,24 @@ impl World {
                     {
                         migrations.push(pos);
                     }
+                    if !tracker.deferred_block_entity_migrations.is_empty() {
+                        for dx in -2..=2 {
+                            for dz in -2..=2 {
+                                let neighbor = Vector2::new(pos.x + dx, pos.y + dz);
+                                if tracker.deferred_block_entity_migrations.remove(&neighbor)
+                                    && active_chunks.contains(&neighbor)
+                                    && self.level.is_chunk_loaded(&neighbor)
+                                {
+                                    migrations.push(neighbor);
+                                }
+                            }
+                        }
+                    }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_active_chunks.remove(&pos);
+                        tracker.deferred_block_entity_migrations.remove(&pos);
                         if tracker.is_forced(pos) {
                             tracker.unloaded_forced_entity_chunks.insert(pos);
                         }
@@ -1700,6 +1714,7 @@ impl World {
             pending_migrations.insert(pos);
         }
         for pos in pending_migrations {
+            tracker.deferred_block_entity_migrations.remove(&pos);
             if active_chunks.contains(&pos) && self.level.is_chunk_loaded(&pos) {
                 migrations.push(pos);
             }
@@ -1758,8 +1773,23 @@ impl World {
         for (pos, loaded) in content_chunk_changes {
             crate::block::entities::content::notify_chunk(self, pos, loaded);
         }
-        for pos in migrations {
-            self.migrate_pending_block_entities(pos);
+        if !migrations.is_empty() {
+            let _chunk_cache = self.enter_chunk_lookup_cache();
+            let mut newly_deferred = Vec::new();
+            for pos in migrations {
+                if self.migrate_pending_block_entities(pos) {
+                    newly_deferred.push(pos);
+                }
+            }
+            if !newly_deferred.is_empty() {
+                let mut tracker = self
+                    .active_chunk_tracker
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                tracker
+                    .deferred_block_entity_migrations
+                    .extend(newly_deferred);
+            }
         }
 
         for pos in forced_to_spawn {
@@ -3336,7 +3366,7 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        if players.len() < 4 {
+        if players.len() <= 16 {
             let _chunk_cache = self.enter_chunk_lookup_cache();
             for player in players.iter() {
                 player.tick(server);
@@ -3660,37 +3690,53 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                        .par_chunks(256)
-                        .map_init(
-                            || {
-                                (
-                                    self.enter_chunk_lookup_cache(),
-                                    entity_islands::ContactSectionCacheGuard::enter(),
-                                )
-                            },
-                            |_guards, chunk| {
-                                let mut reps = Vec::with_capacity(chunk.len());
-                                let mut checks = Vec::with_capacity(chunk.len());
-                                for entity in chunk {
-                                    let report = entity_islands::EntityReach::of(
-                                        entity.as_ref(),
-                                        islands_config,
-                                    );
-                                    let check = report.block_write_check(entity.as_ref());
-                                    reps.push(report);
-                                    checks.push(check);
-                                }
-                                (reps, checks)
-                            },
-                        )
-                        .collect();
-                    let mut reports = Vec::with_capacity(tickable.len());
-                    let mut block_write_checks = Vec::with_capacity(tickable.len());
-                    for (reps, checks) in chunk_pairs {
-                        reports.extend(reps);
-                        block_write_checks.extend(checks);
-                    }
+                    let (reports, block_write_checks) = if tickable.len() >= 256 {
+                        let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                            .par_chunks(128)
+                            .map_init(
+                                || {
+                                    (
+                                        self.enter_chunk_lookup_cache(),
+                                        entity_islands::ContactSectionCacheGuard::enter(),
+                                    )
+                                },
+                                |_guards, chunk| {
+                                    let mut reps = Vec::with_capacity(chunk.len());
+                                    let mut checks = Vec::with_capacity(chunk.len());
+                                    for entity in chunk {
+                                        let report = entity_islands::EntityReach::of(
+                                            entity.as_ref(),
+                                            islands_config,
+                                        );
+                                        let check = report.block_write_check(entity.as_ref());
+                                        reps.push(report);
+                                        checks.push(check);
+                                    }
+                                    (reps, checks)
+                                },
+                            )
+                            .collect();
+                        let mut reps = Vec::with_capacity(tickable.len());
+                        let mut checks = Vec::with_capacity(tickable.len());
+                        for (r, c) in chunk_pairs {
+                            reps.extend(r);
+                            checks.extend(c);
+                        }
+                        (reps, checks)
+                    } else {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        let mut reps = Vec::with_capacity(tickable.len());
+                        let mut checks = Vec::with_capacity(tickable.len());
+                        for entity in &tickable {
+                            let report =
+                                entity_islands::EntityReach::of(entity.as_ref(), islands_config);
+                            let check = report.block_write_check(entity.as_ref());
+                            reps.push(report);
+                            checks.push(check);
+                        }
+                        (reps, checks)
+                    };
                     let (mut reaches, mut flags) =
                         entity_islands::resolve_with_flags(reports, islands_config)?;
                     if flags.has_block_writes {
@@ -3735,7 +3781,7 @@ impl World {
                         &player_bodies,
                         flags,
                     )?;
-                    islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
+                    islands.coalesce((rayon::current_num_threads() * 2).clamp(8, 32));
                     // Start the largest islands first when island count is small enough to matter.
                     if islands.len() <= 512 {
                         islands.sort_by_len_desc();
@@ -3865,7 +3911,12 @@ impl World {
                         entity_islands::leave();
                     };
                     let island_count = islands.len();
-                    if island_count <= 256 {
+                    if island_count <= 1 || tickable.len() <= 128 {
+                        let _cache = self.enter_chunk_lookup_cache();
+                        for i in 0..island_count {
+                            run_island(islands.island(i));
+                        }
+                    } else if island_count <= 256 {
                         (0..island_count)
                             .into_par_iter()
                             .with_max_len(1)
@@ -4856,8 +4907,9 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) -> Vec<(BlockPos, BlockStateId)> {
-        const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
+        const PARALLEL_TICK_THRESHOLD: usize = 64;
+        const PARALLEL_TICK_BATCH_SIZE: usize = 32;
+        const INHABITED_TIME_BATCH_SIZE: usize = 32_768;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_loaded = self.active_loaded_chunks_list();
@@ -4951,16 +5003,19 @@ impl World {
                 }
             }
         };
-        if tick_data.fluid_ticks.len() > BATCH_SIZE {
-            tick_data.fluid_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_fluid_batch(batch),
-            );
+        if tick_data.fluid_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .fluid_ticks
+                .par_chunks(PARALLEL_TICK_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_fluid_batch(batch),
+                );
         } else if !tick_data.fluid_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
@@ -4999,16 +5054,19 @@ impl World {
                 }
             }
         };
-        if tick_data.random_ticks.len() > BATCH_SIZE {
-            tick_data.random_ticks.par_chunks(BATCH_SIZE).for_each_init(
-                || {
-                    (
-                        self.enter_block_mutation_batch(),
-                        self.enter_chunk_lookup_cache(),
-                    )
-                },
-                |_guards, batch| run_random_batch(batch),
-            );
+        if tick_data.random_ticks.len() > PARALLEL_TICK_THRESHOLD {
+            tick_data
+                .random_ticks
+                .par_chunks(PARALLEL_TICK_BATCH_SIZE)
+                .for_each_init(
+                    || {
+                        (
+                            self.enter_block_mutation_batch(),
+                            self.enter_chunk_lookup_cache(),
+                        )
+                    },
+                    |_guards, batch| run_random_batch(batch),
+                );
         } else if !tick_data.random_ticks.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
@@ -5033,17 +5091,111 @@ impl World {
         let mut tick_rng = rng();
 
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        let is_thundering = self.is_raining() && self.is_thundering();
+        let is_raining = self.is_raining();
+        let is_thundering = is_raining && self.is_thundering();
         if random_tick_speed > 0 || is_thundering {
-            let _chunk_cache = self.enter_chunk_lookup_cache();
-            for (chunk_pos, chunk) in active_loaded.iter() {
-                self.tick_chunk_weather_loaded(
-                    *chunk_pos,
-                    chunk,
-                    random_tick_speed,
-                    is_thundering,
-                    &mut tick_rng,
-                );
+            use rand::SeedableRng;
+            let samples = random_tick_speed.max(0);
+            let water_state_id = Block::WATER.default_state.id;
+            if active_loaded.len() >= 16_384 {
+                use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
+                let seed_base = tick_rng.random::<u64>();
+                let batches: Vec<(Vec<Vector2<i32>>, Vec<BlockPos>)> = active_loaded
+                    .par_chunks(512)
+                    .enumerate()
+                    .map(|(batch_idx, slice)| {
+                        let mut local_rng =
+                            rand::rngs::SmallRng::seed_from_u64(seed_base.wrapping_add(
+                                (batch_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                            ));
+                        let mut thunder = Vec::new();
+                        let mut precip = Vec::new();
+                        for (chunk_pos, chunk) in slice {
+                            if is_thundering && local_rng.random_range(0..100_000) == 0 {
+                                thunder.push(*chunk_pos);
+                            }
+                            let min_x = chunk_pos.x << 4;
+                            let min_z = chunk_pos.y << 4;
+                            for _ in 0..samples {
+                                if local_rng.random_range(0..48) == 0 {
+                                    let rand_val = local_rng.random::<i32>() >> 2;
+                                    let lx = (rand_val & 15) as usize;
+                                    let lz = ((rand_val >> 8) & 15) as usize;
+                                    let x = min_x + lx as i32;
+                                    let z = min_z + lz as i32;
+                                    let top_y = chunk
+                                        .heightmap
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .get(MotionBlocking, x, z, chunk.section.min_y)
+                                        + 1;
+                                    // When clear, `tick_precipitation_at` can only freeze still water
+                                    // at `top_y - 1`; skip non-water columns in parallel.
+                                    if is_raining
+                                        || chunk.section.get_block_absolute_y(lx, top_y - 1, lz)
+                                            == Some(water_state_id)
+                                    {
+                                        precip.push(BlockPos::new(x, top_y, z));
+                                    }
+                                }
+                            }
+                        }
+                        (thunder, precip)
+                    })
+                    .collect();
+                let any_work = batches.iter().any(|(t, p)| !t.is_empty() || !p.is_empty());
+                if any_work {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    for (thunder, precip) in batches {
+                        for chunk_pos in thunder {
+                            self.tick_thunder(chunk_pos);
+                        }
+                        for top_pos in precip {
+                            self.tick_precipitation_at(top_pos);
+                        }
+                    }
+                }
+            } else {
+                let mut local_rng = rand::rngs::SmallRng::seed_from_u64(tick_rng.random::<u64>());
+                let mut thunder = Vec::new();
+                let mut precip = Vec::new();
+                for (chunk_pos, chunk) in active_loaded.iter() {
+                    if is_thundering && local_rng.random_range(0..100_000) == 0 {
+                        thunder.push(*chunk_pos);
+                    }
+                    let min_x = chunk_pos.x << 4;
+                    let min_z = chunk_pos.y << 4;
+                    for _ in 0..samples {
+                        if local_rng.random_range(0..48) == 0 {
+                            let rand_val = local_rng.random::<i32>() >> 2;
+                            let lx = (rand_val & 15) as usize;
+                            let lz = ((rand_val >> 8) & 15) as usize;
+                            let x = min_x + lx as i32;
+                            let z = min_z + lz as i32;
+                            let top_y = chunk
+                                .heightmap
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(MotionBlocking, x, z, chunk.section.min_y)
+                                + 1;
+                            if is_raining
+                                || chunk.section.get_block_absolute_y(lx, top_y - 1, lz)
+                                    == Some(water_state_id)
+                            {
+                                precip.push(BlockPos::new(x, top_y, z));
+                            }
+                        }
+                    }
+                }
+                if !thunder.is_empty() || !precip.is_empty() {
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    for chunk_pos in thunder {
+                        self.tick_thunder(chunk_pos);
+                    }
+                    for top_pos in precip {
+                        self.tick_precipitation_at(top_pos);
+                    }
+                }
             }
         }
 
@@ -5062,23 +5214,37 @@ impl World {
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
-            let mut spawn_order: Vec<usize> = (0..active_loaded.len()).collect();
-            spawn_order.shuffle(&mut tick_rng);
-
-            for idx in spawn_order {
-                let (pos, chunk) = &active_loaded[idx];
-                natural_spawner::spawn_for_chunk_fast(
+            if active_loaded.len() >= 128 {
+                natural_spawner::spawn_for_chunks_parallel(
                     self,
-                    *pos,
-                    chunk,
+                    &active_loaded,
                     &spawn_state,
                     &spawn_list,
                     thundering,
                     spawn_origin,
                     border,
-                    Some(&active_chunks),
+                    &active_chunks,
                     &mut tick_rng,
                 );
+            } else {
+                let mut spawn_order: Vec<usize> = (0..active_loaded.len()).collect();
+                spawn_order.shuffle(&mut tick_rng);
+
+                for idx in spawn_order {
+                    let (pos, chunk) = &active_loaded[idx];
+                    natural_spawner::spawn_for_chunk_fast(
+                        self,
+                        *pos,
+                        chunk,
+                        &spawn_state,
+                        &spawn_list,
+                        thundering,
+                        spawn_origin,
+                        border,
+                        Some(&active_chunks),
+                        &mut tick_rng,
+                    );
+                }
             }
         }
 
@@ -5999,36 +6165,6 @@ impl World {
             spawn_list,
             self.is_thundering(),
         );
-    }
-
-    fn tick_chunk_weather_loaded(
-        self: &Arc<Self>,
-        chunk_pos: Vector2<i32>,
-        chunk: &ChunkData,
-        random_tick_speed: i64,
-        is_thundering: bool,
-        rand_gen: &mut impl rand::Rng,
-    ) {
-        if is_thundering && rand_gen.random_range(0..100_000) == 0 {
-            self.tick_thunder(chunk_pos);
-        }
-        let samples = random_tick_speed.max(0);
-        let min_x = chunk_pos.x << 4;
-        let min_z = chunk_pos.y << 4;
-        for _ in 0..samples {
-            if rand_gen.random_range(0..48) == 0 {
-                let rand_val = rand_gen.random::<i32>() >> 2;
-                let x = min_x + (rand_val & 15);
-                let z = min_z + ((rand_val >> 8) & 15);
-                let top_y = chunk
-                    .heightmap
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(MotionBlocking, x, z, chunk.section.min_y)
-                    + 1;
-                self.tick_precipitation_at(BlockPos::new(x, top_y, z));
-            }
-        }
     }
 
     pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos) {
@@ -13803,7 +13939,9 @@ impl World {
         queued
     }
 
-    fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
+    /// Returns `true` when at least one container conversion deferred waiting on
+    /// neighboring chunks to finish loading.
+    fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) -> bool {
         const MAX_MIGRATIONS_PER_CHUNK_TICK: usize = 16;
         let positions: Vec<BlockPos> = self
             .level
@@ -13836,6 +13974,7 @@ impl World {
         if count > MAX_MIGRATIONS_PER_CHUNK_TICK {
             self.pending_block_entity_migrations.push(chunk_pos);
         }
+        let mut deferred = false;
         for offset in 0..count.min(MAX_MIGRATIONS_PER_CHUNK_TICK) {
             let index = (start + offset) % count;
             let pos = positions[index];
@@ -13844,11 +13983,13 @@ impl World {
                 .get(&chunk_pos)
                 .and_then(|m| m.get(&pos).cloned());
             if let Some(entity) = already_loaded {
-                container_conversion::live(self, &entity, true);
+                if entity.has_loot_table() {
+                    container_conversion::live(self, &entity, true);
+                }
             } else {
                 match container_conversion::pending(self, pos, true) {
                     container_conversion::Outcome::Deferred => {
-                        self.pending_block_entity_migrations.push(chunk_pos);
+                        deferred = true;
                     }
                     container_conversion::Outcome::Converted => {}
                     container_conversion::Outcome::Pass => {
@@ -13859,6 +14000,7 @@ impl World {
                 }
             }
         }
+        deferred
     }
 
     pub fn update_block_entity(&self, block_entity: &Arc<dyn BlockEntity>) {

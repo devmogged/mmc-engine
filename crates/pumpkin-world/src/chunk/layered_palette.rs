@@ -212,6 +212,12 @@ pub fn get(data: &[u8], flat_yzx_idx: usize) -> u8 {
             let bg = data[arg];
             let count = usize::from(data[arg + 1]);
             let positions = &data[arg + 2..arg + 2 + count];
+            if count > 8 {
+                if let Ok(i) = positions.binary_search(&pos) {
+                    return data[arg + 2 + count + i];
+                }
+                return bg;
+            }
             for (i, &p) in positions.iter().enumerate() {
                 if p >= pos {
                     if p == pos {

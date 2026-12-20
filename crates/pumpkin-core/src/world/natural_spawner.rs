@@ -1279,6 +1279,7 @@ pub fn spawn_for_chunk(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn spawn_for_chunk_fast(
     world: &Arc<World>,
     chunk_pos: Vector2<i32>,
@@ -1336,6 +1337,11 @@ pub(crate) fn spawn_for_chunk_fast(
         }
     }
 
+    let mut filtered_coords: [(usize, i32, usize); 8] = [(0, 0, 0); 8];
+    let mut filtered_picks: [(&'static MobCategory, BlockPos); 8] =
+        [(&MobCategory::MISC, BlockPos::new(0, 0, 0)); 8];
+    let mut filtered_count = 0usize;
+    let mut filtered_overflow: Vec<(&'static MobCategory, BlockPos)> = Vec::new();
     for &(category, random_pos) in picks[..pick_count].iter().chain(overflow.iter()) {
         if category_never_spawns_far(category) {
             let despawn = f64::from(category.despawn_distance);
@@ -1347,6 +1353,47 @@ pub(crate) fn spawn_for_chunk_fast(
                 continue;
             }
         }
+        if filtered_count < filtered_picks.len() {
+            filtered_picks[filtered_count] = (category, random_pos);
+            filtered_coords[filtered_count] = (
+                (random_pos.0.x & 15) as usize,
+                random_pos.0.y,
+                (random_pos.0.z & 15) as usize,
+            );
+            filtered_count += 1;
+        } else {
+            filtered_overflow.push((category, random_pos));
+        }
+    }
+    if filtered_count > 0 {
+        let mut states: [Option<pumpkin_data::BlockStateId>; 8] = [None; 8];
+        chunk.section.get_blocks_absolute_y(
+            &filtered_coords[..filtered_count],
+            &mut states[..filtered_count],
+        );
+        for i in 0..filtered_count {
+            let state = BlockState::from_id(states[i].unwrap_or(Block::AIR.default_state.id));
+            if state.is_solid_block() {
+                continue;
+            }
+            let (category, random_pos) = filtered_picks[i];
+            spawn_category_for_position_fast(
+                category,
+                world,
+                random_pos,
+                chunk_pos,
+                Some(chunk),
+                spawn_state,
+                is_thundering,
+                spawn_origin,
+                border,
+                active_chunks,
+                rand_gen,
+                true,
+            );
+        }
+    }
+    for (category, random_pos) in filtered_overflow {
         spawn_category_for_position_fast(
             category,
             world,
@@ -1359,6 +1406,179 @@ pub(crate) fn spawn_for_chunk_fast(
             border,
             active_chunks,
             rand_gen,
+            false,
+        );
+    }
+}
+
+/// Parallel read-only candidate filtering (`allowed_mask`, heightmap random pos, `min_player_dy_sq`,
+/// single-lock `is_solid_block`) across active chunks, followed by sequential spawning in shuffled
+/// order for surviving non-solid picks only.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn spawn_for_chunks_parallel(
+    world: &Arc<World>,
+    active_loaded: &[(Vector2<i32>, Arc<ChunkData>)],
+    spawn_state: &SpawnState,
+    spawn_list: &Vec<&'static MobCategory>,
+    is_thundering: bool,
+    spawn_origin: Option<(i32, i32, i32)>,
+    border: BorderBounds,
+    active_chunks: &FxHashSet<Vector2<i32>>,
+    rand_gen: &mut impl rand::Rng,
+) {
+    use rand::SeedableRng;
+    use rand::seq::SliceRandom;
+    use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
+
+    let mut wanted_mask = 0u8;
+    for &category in spawn_list {
+        wanted_mask |= 1u8 << category.id;
+    }
+
+    let collect_slice = |base_idx: usize,
+                         slice: &[(Vector2<i32>, Arc<ChunkData>)],
+                         local_rng: &mut rand::rngs::SmallRng|
+     -> Vec<(usize, &'static MobCategory, BlockPos)> {
+        let mut out = Vec::new();
+        let mut picks: [(&'static MobCategory, BlockPos); 8] =
+            [(&MobCategory::MISC, BlockPos::new(0, 0, 0)); 8];
+        let mut coords: [(usize, i32, usize); 8] = [(0, 0, 0); 8];
+        let mut states: [Option<pumpkin_data::BlockStateId>; 8] = [None; 8];
+        let mut overflow: Vec<(&'static MobCategory, BlockPos)> = Vec::new();
+        for (offset, (chunk_pos, chunk)) in slice.iter().enumerate() {
+            let allowed_mask = spawn_state
+                .local_mob_cap_calculator
+                .allowed_categories_for_chunk(world, *chunk_pos, wanted_mask);
+            if allowed_mask == 0 {
+                continue;
+            }
+            let mut pick_count = 0usize;
+            overflow.clear();
+            {
+                let heightmap = chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for &category in spawn_list {
+                    if (allowed_mask & (1u8 << category.id)) == 0 {
+                        continue;
+                    }
+                    let x = (chunk_pos.x << 4) + local_rng.random_range(0..16);
+                    let z = (chunk_pos.y << 4) + local_rng.random_range(0..16);
+                    let temp_y =
+                        heightmap.get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
+                            + 1;
+                    let y = if temp_y <= world.min_y {
+                        world.min_y
+                    } else {
+                        local_rng.random_range(world.min_y..=temp_y)
+                    };
+                    if y <= world.min_y {
+                        continue;
+                    }
+                    if category_never_spawns_far(category) {
+                        let despawn = f64::from(category.despawn_distance);
+                        if spawn_state
+                            .local_mob_cap_calculator
+                            .min_player_dy_sq(world, f64::from(y))
+                            .is_none_or(|dy_sq| dy_sq > despawn * despawn)
+                        {
+                            continue;
+                        }
+                    }
+                    let pos = BlockPos::new(x, y, z);
+                    if pick_count < picks.len() {
+                        picks[pick_count] = (category, pos);
+                        coords[pick_count] = ((x & 15) as usize, y, (z & 15) as usize);
+                        pick_count += 1;
+                    } else {
+                        overflow.push((category, pos));
+                    }
+                }
+            }
+            let chunk_idx = base_idx + offset;
+            if pick_count > 0 {
+                chunk
+                    .section
+                    .get_blocks_absolute_y(&coords[..pick_count], &mut states[..pick_count]);
+                for i in 0..pick_count {
+                    let state =
+                        BlockState::from_id(states[i].unwrap_or(Block::AIR.default_state.id));
+                    if !state.is_solid_block() {
+                        let (category, pos) = picks[i];
+                        out.push((chunk_idx, category, pos));
+                    }
+                }
+            }
+            for &(category, pos) in &overflow {
+                let raw = chunk.section.get_block_absolute_y(
+                    (pos.0.x & 15) as usize,
+                    pos.0.y,
+                    (pos.0.z & 15) as usize,
+                );
+                if !BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id)).is_solid_block()
+                {
+                    out.push((chunk_idx, category, pos));
+                }
+            }
+        }
+        out
+    };
+
+    let mut candidates = if active_loaded.len() >= 1_024 {
+        let seed_base = rand_gen.random::<u64>();
+        let batches: Vec<Vec<(usize, &'static MobCategory, BlockPos)>> = active_loaded
+            .par_chunks(512)
+            .enumerate()
+            .map(|(batch_idx, slice)| {
+                let mut local_rng = rand::rngs::SmallRng::seed_from_u64(
+                    seed_base.wrapping_add((batch_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                );
+                collect_slice(batch_idx * 512, slice, &mut local_rng)
+            })
+            .collect();
+        let total: usize = batches.iter().map(Vec::len).sum();
+        if total == 0 {
+            return;
+        }
+        let mut merged = Vec::with_capacity(total);
+        for mut batch in batches {
+            merged.append(&mut batch);
+        }
+        merged
+    } else {
+        let mut local_rng = rand::rngs::SmallRng::seed_from_u64(rand_gen.random::<u64>());
+        let out = collect_slice(0, active_loaded, &mut local_rng);
+        if out.is_empty() {
+            return;
+        }
+        out
+    };
+    candidates.shuffle(rand_gen);
+
+    for (chunk_idx, category, random_pos) in candidates {
+        let (chunk_pos, chunk) = &active_loaded[chunk_idx];
+        let cat_bit = 1u8 << category.id;
+        if spawn_state
+            .local_mob_cap_calculator
+            .allowed_categories_for_chunk(world, *chunk_pos, cat_bit)
+            == 0
+        {
+            continue;
+        }
+        spawn_category_for_position_fast(
+            category,
+            world,
+            random_pos,
+            *chunk_pos,
+            Some(chunk),
+            spawn_state,
+            is_thundering,
+            spawn_origin,
+            border,
+            Some(active_chunks),
+            rand_gen,
+            true,
         );
     }
 }
@@ -1623,6 +1843,7 @@ pub fn spawn_category_for_position(
         border,
         Some(&active_chunks),
         &mut rand_gen,
+        false,
     );
 }
 
@@ -1639,23 +1860,26 @@ fn spawn_category_for_position_fast(
     border: BorderBounds,
     active_chunks: Option<&FxHashSet<Vector2<i32>>>,
     rand_gen: &mut impl rand::Rng,
+    already_checked_non_solid: bool,
 ) {
     let y_start = pos.0.y;
-    let state = if let Some(chunk) = chunk
-        && get_section_cord(pos.0.x) == chunk_pos.x
-        && get_section_cord(pos.0.z) == chunk_pos.y
-    {
-        let raw = chunk.section.get_block_absolute_y(
-            (pos.0.x & 15) as usize,
-            y_start,
-            (pos.0.z & 15) as usize,
-        );
-        BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id))
-    } else {
-        world.get_block_state(&pos)
-    };
-    if state.is_solid_block() {
-        return;
+    if !already_checked_non_solid {
+        let state = if let Some(chunk) = chunk
+            && get_section_cord(pos.0.x) == chunk_pos.x
+            && get_section_cord(pos.0.z) == chunk_pos.y
+        {
+            let raw = chunk.section.get_block_absolute_y(
+                (pos.0.x & 15) as usize,
+                y_start,
+                (pos.0.z & 15) as usize,
+            );
+            BlockState::from_id(raw.unwrap_or(Block::AIR.default_state.id))
+        } else {
+            world.get_block_state(&pos)
+        };
+        if state.is_solid_block() {
+            return;
+        }
     }
 
     let mut cluster_size = 0;
@@ -2389,16 +2613,29 @@ fn is_spawn_position_ok_at_fast(
             if !border.contains_block(block_pos.0.x, block_pos.0.z) {
                 return false;
             }
-            if !pumpkin_data::fluid::Fluid::of_block_state(block_state_id_fast(
-                world, block_pos, same_chunk,
-            ))
-            .has_tag(&MINECRAFT_WATER)
-            {
+            let (cur_id, above_id) = same_chunk.map_or_else(
+                || {
+                    (
+                        block_state_id_fast(world, block_pos, None),
+                        block_state_id_fast(world, &block_pos.up(), None),
+                    )
+                },
+                |chunk| {
+                    let (c, a) = chunk.section.get_block_pair_up_absolute_y(
+                        (block_pos.0.x & 15) as usize,
+                        block_pos.0.y,
+                        (block_pos.0.z & 15) as usize,
+                    );
+                    (
+                        c.unwrap_or(Block::AIR.default_state.id),
+                        a.unwrap_or(Block::AIR.default_state.id),
+                    )
+                },
+            );
+            if !pumpkin_data::fluid::Fluid::of_block_state(cur_id).has_tag(&MINECRAFT_WATER) {
                 return false;
             }
-            let above_state =
-                BlockState::from_id(block_state_id_fast(world, &block_pos.up(), same_chunk));
-            !above_state.is_solid_block()
+            !BlockState::from_id(above_id).is_solid_block()
         }
         SpawnLocation::OnGround => {
             on_ground_placement_fast(world, block_pos, Some(entity_type), border, same_chunk)
@@ -2417,13 +2654,33 @@ fn on_ground_placement_fast(
     if !world.is_in_build_limit(*pos) || !border.contains(f64::from(pos.0.x), f64::from(pos.0.z)) {
         return false;
     }
-    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), same_chunk) else {
+    if let Some(chunk) = same_chunk {
+        let (floor_id, current_id, above_id) = chunk.section.get_block_column_3_absolute_y(
+            (pos.0.x & 15) as usize,
+            pos.0.y,
+            (pos.0.z & 15) as usize,
+        );
+        let floor = BlockState::from_id(floor_id.unwrap_or(Block::AIR.default_state.id));
+        if !valid_spawn_floor(floor, placement_type) {
+            return false;
+        }
+        let current = BlockState::from_id(current_id.unwrap_or(Block::AIR.default_state.id));
+        if !valid_spawn_cell(current, placement_type) {
+            return false;
+        }
+        if pos.0.y == world.get_top_y() {
+            return true;
+        }
+        let above = BlockState::from_id(above_id.unwrap_or(Block::AIR.default_state.id));
+        return valid_spawn_cell(above, placement_type);
+    }
+    let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), None) else {
         return false;
     };
     if !valid_spawn_floor(floor, placement_type) {
         return false;
     }
-    let Some(current) = block_state_if_loaded_fast(world, pos, same_chunk) else {
+    let Some(current) = block_state_if_loaded_fast(world, pos, None) else {
         return false;
     };
     if !valid_spawn_cell(current, placement_type) {
@@ -2432,7 +2689,7 @@ fn on_ground_placement_fast(
     if pos.0.y == world.get_top_y() {
         return true;
     }
-    block_state_if_loaded_fast(world, &pos.up(), same_chunk)
+    block_state_if_loaded_fast(world, &pos.up(), None)
         .is_some_and(|above| valid_spawn_cell(above, placement_type))
 }
 
