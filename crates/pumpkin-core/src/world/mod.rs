@@ -1747,7 +1747,35 @@ impl World {
         }
         drop(active_chunks);
         drop(tracker);
-        if !ready.is_empty() {
+        if ready.len() >= 16 {
+            let mut buckets: [Vec<Vector2<i32>>; 9] = std::array::from_fn(|_| Vec::new());
+            for pos in ready {
+                let bucket = (pos.x.rem_euclid(3) * 3 + pos.y.rem_euclid(3)) as usize;
+                buckets[bucket].push(pos);
+            }
+            for bucket in &buckets {
+                if bucket.is_empty() {
+                    continue;
+                }
+                if bucket.len() >= 4 {
+                    bucket.par_iter().for_each_init(
+                        || {
+                            (
+                                self.enter_block_mutation_batch(),
+                                self.enter_chunk_lookup_cache(),
+                            )
+                        },
+                        |_guards, &pos| self.post_process_generation(pos),
+                    );
+                } else {
+                    let _mutation_batch = self.enter_block_mutation_batch();
+                    let _chunk_cache = self.enter_chunk_lookup_cache();
+                    for &pos in bucket {
+                        self.post_process_generation(pos);
+                    }
+                }
+            }
+        } else if !ready.is_empty() {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
             for pos in ready {
@@ -3911,7 +3939,7 @@ impl World {
                         entity_islands::leave();
                     };
                     let island_count = islands.len();
-                    if island_count <= 1 || tickable.len() <= 128 {
+                    if island_count <= 1 || tickable.len() < 16 {
                         let _cache = self.enter_chunk_lookup_cache();
                         for i in 0..island_count {
                             run_island(islands.island(i));

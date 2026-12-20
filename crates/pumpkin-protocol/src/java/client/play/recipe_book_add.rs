@@ -1842,4 +1842,59 @@ mod tests {
         assert_eq!(empty_chunks[0].as_bytes(), &[0, 1]);
         Ok(())
     }
+
+    #[test]
+    fn unlock_indexed_matches_full_scan_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {
+        let ingredient = OwnedRecipeIngredient::Simple("minecraft:stone".into());
+        let result = OwnedRecipeResult {
+            item_id: "minecraft:diorite".into(),
+            count: 1,
+        };
+        let recipes = vec![
+            DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
+                recipe_id: "test:cook".into(),
+                category: RecipeCategoryTypes::Blocks,
+                group: Some("test_group".into()),
+                ingredient: ingredient.clone(),
+                result: result.clone(),
+                experience: 0.1,
+                cooking_time: 200,
+            })),
+            DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                recipe_id: Some("test:craft".into()),
+                exclusions: Vec::new(),
+                category: RecipeCategoryTypes::Blocks,
+                group: Some("test_group".into()),
+                ingredients: vec![ingredient],
+                result,
+            }),
+        ];
+        let blocked = HashSet::from([CRAFTING_RECIPE_IDS[0]]);
+        let requested = [
+            "test:craft",
+            CRAFTING_RECIPE_IDS[0],
+            CRAFTING_RECIPE_IDS[1],
+            "minecraft:oak_planks",
+            "oak_planks",
+            "test:cook",
+            "nonexistent:recipe",
+        ];
+        let mut indexed_bytes = Vec::new();
+        CRecipeBookUnlock {
+            dynamic_recipes: &recipes,
+            recipe_ids: &requested,
+            blocked_vanilla: Some(&blocked),
+        }
+        .write_packet_data(&mut indexed_bytes, &JavaMinecraftVersion::V_26_3)?;
+
+        let mut scan_bytes = Vec::new();
+        CRecipeBookAdd::new(false, &recipes).write_selected(
+            &mut scan_bytes,
+            JavaMinecraftVersion::V_26_3,
+            Some(&requested),
+            Some(&blocked),
+        )?;
+        assert_eq!(indexed_bytes, scan_bytes);
+        Ok(())
+    }
 }
