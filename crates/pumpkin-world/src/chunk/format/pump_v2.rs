@@ -1966,7 +1966,9 @@ fn read_slice<'a>(buf: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 
 /// Encode a set of chunks into a columnar bundle `(codec, body_bytes)`.
 fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
-    if let Some(body) = super::pump_v3_codec::try_encode_v3(chunks)? {
+    if !cfg!(feature = "pump-legacy-group-writes")
+        && let Some(body) = super::pump_v3_codec::try_encode_v3(chunks)?
+    {
         return Ok((super::pump_v3_codec::CODEC_ZSTD_V3, body));
     }
     encode_chunk_bundle_version(chunks, true)
@@ -3913,6 +3915,30 @@ mod tests {
         out.put_u32(0);
         out.put_u32(0);
         out.into()
+    }
+
+    #[test]
+    fn writer_selection_preserves_both_pump_group_readers() {
+        use super::super::pump_v3_codec::{CODEC_ZSTD_V3, try_encode_v3};
+
+        let chunks = [V2Chunk {
+            index: 0,
+            timestamp: 1001,
+            payload: build_synthetic_pchk(0, 0, false),
+        }];
+        let (codec, body) = encode_chunk_bundle(&chunks).unwrap();
+        let expected = if cfg!(feature = "pump-legacy-group-writes") {
+            CODEC_ZSTD_V2
+        } else {
+            CODEC_ZSTD_V3
+        };
+        assert_eq!(codec, expected);
+        let newer = try_encode_v3(&chunks).unwrap().unwrap();
+        let older = encode_chunk_bundle_version(&chunks, true).unwrap();
+        for (id, data) in [(codec, body), (CODEC_ZSTD_V3, newer), older] {
+            let read = decode_chunk_bundle(1, id, &data).unwrap();
+            assert_eq!(read[0].payload, chunks[0].payload);
+        }
     }
 
     #[test]
