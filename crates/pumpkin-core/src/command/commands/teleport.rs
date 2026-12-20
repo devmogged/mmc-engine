@@ -167,7 +167,8 @@ impl CommandExecutor for EntitiesToEntityExecutor {
             return Err(ERROR_INVALID_POSITION.create_without_context());
         }
 
-        targets.retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), &world));
+        targets
+            .retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), &world));
         if targets.is_empty() {
             return Ok(0);
         }
@@ -247,7 +248,8 @@ impl CommandExecutor for EntitiesToPosWithRotationExecutor {
         let pitch = rot.x;
         let world = context.source.world();
 
-        targets.retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), world));
+        targets
+            .retain(|target| teleport_target(target.as_ref(), pos, Some(yaw), Some(pitch), world));
         if targets.is_empty() {
             return Ok(0);
         }

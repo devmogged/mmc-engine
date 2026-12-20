@@ -223,7 +223,10 @@ impl AreaEffectCloudEntity {
         let resized = self.entity.entity_dimension.load().width != dimensions.width;
         let mut metadata = SyncedActorDataList::new();
         if resized {
-            self.entity.cold_or_init().default_dimensions.store(Some(dimensions));
+            self.entity
+                .cold_or_init()
+                .default_dimensions
+                .store(Some(dimensions));
             self.entity.refresh_dimensions_into(&mut metadata, false);
         }
         self.entity

@@ -387,11 +387,7 @@ impl JukeboxBlockEntity {
             finishes_at: Some(song_finishes_at(song)),
             ticks_since_song_started: 0,
         });
-        world.sync_world_event(
-            WorldEvent::SoundPlayJukeboxSong,
-            self.position,
-            event_id,
-        );
+        world.sync_world_event(WorldEvent::SoundPlayJukeboxSong, self.position, event_id);
         self.on_song_changed(world);
     }
 

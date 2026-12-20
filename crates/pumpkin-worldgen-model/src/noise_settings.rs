@@ -321,7 +321,9 @@ fn material_rule_fallback_block(
                     .ok_or("empty material rule sequence")?,
                 resolve_rule,
             ),
-            other => Err(format!("material rule ends in {other:?} instead of a block")),
+            other => Err(format!(
+                "material rule ends in {other:?} instead of a block"
+            )),
         },
         other => Err(format!("unexpected material rule {other}")),
     }

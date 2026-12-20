@@ -2710,7 +2710,9 @@ impl DensityParser<'_> {
                             let axis = obj
                                 .get(name)
                                 .ok_or_else(|| format!("Missing upscale axis {name}"))?;
-                            if axis.get("mode").and_then(Value::as_str) != Some("interpolate_linear") {
+                            if axis.get("mode").and_then(Value::as_str)
+                                != Some("interpolate_linear")
+                            {
                                 return Err(format!("Unsupported upscale mode on axis {name}"));
                             }
                             axis.get("cell_size")
@@ -2719,9 +2721,12 @@ impl DensityParser<'_> {
                                 .filter(|&size| size > 0)
                                 .ok_or_else(|| format!("upscale {name} cell_size must be positive"))
                         };
-                        let (cell_size_x, cell_size_y, cell_size_z) = (axis("x")?, axis("y")?, axis("z")?);
+                        let (cell_size_x, cell_size_y, cell_size_z) =
+                            (axis("x")?, axis("y")?, axis("z")?);
                         if cell_size_x != cell_size_z {
-                            return Err("Upscale with different x and z cell sizes is not supported".into());
+                            return Err(
+                                "Upscale with different x and z cell sizes is not supported".into(),
+                            );
                         }
                         DensityFunctionRepr::Wrapper {
                             input: Box::new(input),

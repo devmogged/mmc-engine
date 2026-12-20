@@ -213,7 +213,7 @@ impl ShulkerBulletEntity {
         self.flight_steps.store(steps, Ordering::Relaxed);
     }
 
-    pub(crate) fn target(&self) -> Option<std::sync::Arc<dyn EntityBase>> {
+    pub fn target(&self) -> Option<std::sync::Arc<dyn EntityBase>> {
         self.target.get(&self.entity.world.load())
     }
 

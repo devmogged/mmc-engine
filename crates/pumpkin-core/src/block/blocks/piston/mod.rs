@@ -201,18 +201,11 @@ impl<'a> PistonHandler<'a> {
         while self.is_sticky(block) || custom_connections {
             let block_pos = pos.offset_dir(opposite.to_offset(), i as i32);
             let (next_block, next_state) = self.get_block_and_state(&block_pos);
-            let vanilla =
-                self.is_sticky(block) && self.can_stick_to_each_other(block, next_block);
+            let vanilla = self.is_sticky(block) && self.can_stick_to_each_other(block, next_block);
             if next_state.is_air()
                 || (custom_connections && self.moved_blocks.contains(&block_pos))
                 || !Self::connects(block_state, next_state, opposite, vanilla)
-                || !self.is_pushable(
-                    &block_pos,
-                    next_block,
-                    next_state,
-                    false,
-                    opposite,
-                )
+                || !self.is_pushable(&block_pos, next_block, next_state, false, opposite)
                 || self.is_piston_head_or_base(block_pos)
             {
                 break;

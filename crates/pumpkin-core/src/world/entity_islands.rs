@@ -516,11 +516,12 @@ impl EntityReach {
         // damage effects such as death protection teleports.
         reach.global = entity.cast_any().is::<WindChargeEntity>()
             || entity.get_mob().is_some_and(|mob| {
-            crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
-        }) || entity
-            .cast_any()
-            .downcast_ref::<TNTEntity>()
-            .is_some_and(TNTEntity::is_about_to_explode)
+                crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
+            })
+            || entity
+                .cast_any()
+                .downcast_ref::<TNTEntity>()
+                .is_some_and(TNTEntity::is_about_to_explode)
             || minecart.is_some_and(AbstractMinecart::may_explode_next_tick);
         Self::Conservative(reach)
     }

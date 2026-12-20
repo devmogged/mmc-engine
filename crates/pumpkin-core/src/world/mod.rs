@@ -82,8 +82,8 @@ pub mod poi_scan;
 pub mod portal;
 pub mod raid;
 pub mod random_sequences;
-pub mod sleep;
 pub mod redstone;
+pub mod sleep;
 pub mod sleep_status;
 pub mod stopwatches;
 pub mod time;
@@ -164,11 +164,11 @@ use pumpkin_protocol::{
     bedrock::{
         client::{
             block_event::CBlockEvent as CBedrockBlockEvent,
+            common::BuildPlatform,
             creative_content::{
                 CCreativeContent, CreativeGroupInfoPayload, CreativeItemEntryPayload,
             },
             level_sound_event::CLevelSoundEvent,
-            common::BuildPlatform,
             player_list::{CPlayerList, PlayerListEntry, Skin},
             remove_actor::CRemoveActor,
             start_game::{Experiments, GamePublishSetting, LevelSettings},
@@ -3964,7 +3964,8 @@ impl World {
                 || (info.game_rules.command_blocks_work
                     && self.entity_type_count(&EntityType::COMMAND_BLOCK_MINECART) > 0)
         };
-        let allow_sleeping = !has_minecart && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
+        let allow_sleeping =
+            !has_minecart && !entity_islands::plugins_observe_entity_ticks(&server.plugin_manager);
         let (tickable, idle_indices): (Vec<&Arc<dyn EntityBase>>, Vec<usize>) = {
             let mut scheduler = self
                 .sleeping_scheduler
@@ -5353,7 +5354,7 @@ impl World {
         };
         level_time.send_time(self);
 
-            self.wake_up_all_players();
+        self.wake_up_all_players();
 
         if should_reset_weather {
             let mut weather = self
@@ -11523,10 +11524,8 @@ impl World {
         if !entity_replaced
             && is_new_block
             && old_block.block_entity_type != u16::MAX
-            && (old_block.block_entity_type
-                != new_block.block_entity_type
-                || old_block.block_entity_type
-                    == pumpkin_data::content::CUSTOM_ENTITY_TYPE)
+            && (old_block.block_entity_type != new_block.block_entity_type
+                || old_block.block_entity_type == pumpkin_data::content::CUSTOM_ENTITY_TYPE)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK)
                 && let Some(entity) = self.get_block_entity(position)
@@ -11666,7 +11665,6 @@ impl World {
         replaced_block_state_id
     }
 
-
     /// Defers block entity removal and shape updates until every summon cell is cleared.
     pub(crate) fn clear_summon_blocks(
         self: &Arc<Self>,
@@ -11691,7 +11689,13 @@ impl World {
         // A shape update can run plugins that place a new block entity in a cleared cell.
         let flags = BlockFlags::NOTIFY_LISTENERS;
         for (pos, change) in changes {
-            self.on_block_state_set(&pos, change, air, flags | BlockFlags::UPDATE_KNOWN_SHAPE, false);
+            self.on_block_state_set(
+                &pos,
+                change,
+                air,
+                flags | BlockFlags::UPDATE_KNOWN_SHAPE,
+                false,
+            );
         }
         for &(pos, previous) in cells {
             if previous != air && self.get_block_state_id_if_loaded(&pos) == Some(air) {

@@ -1,9 +1,9 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use pumpkin_data::{attributes::Attributes, sound::Sound};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
-use pumpkin_nbt::compound::NbtCompound;
 
 use crate::entity::{
     Entity, EntityBase,

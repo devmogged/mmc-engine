@@ -2655,7 +2655,10 @@ fn valid_spawn_floor(state: &'static BlockState, placement_type: Option<&EntityT
     }
 }
 
-pub(crate) fn is_block_dangerous(placement_type: Option<&EntityType>, state: &'static BlockState) -> bool {
+pub(crate) fn is_block_dangerous(
+    placement_type: Option<&EntityType>,
+    state: &'static BlockState,
+) -> bool {
     let block = Block::from_state_id(state.id);
     if placement_type.is_some_and(|t| block.has_tag(t.immune_to)) {
         return false;

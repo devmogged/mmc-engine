@@ -1,6 +1,6 @@
 use pumpkin_data::biome::Biome;
-use pumpkin_data::structure_registry::full_id;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::structure_registry::full_id;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::tag::{self, RegistryKey};
 use pumpkin_data::translation;
@@ -90,7 +90,7 @@ pub fn biome_names() -> impl Iterator<Item = String> {
     (0..Biome::registry_size())
         .filter_map(|id| Biome::from_id(id as u8))
         .map(|biome| full_id(biome.registry_id))
-    }
+}
 
 fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
     if id.is_vanilla() {

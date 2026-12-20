@@ -1855,15 +1855,10 @@ impl BlockRegistry {
         let volume = f32::midpoint(sound.volume, 1.0);
         let pitch = sound.pitch * 0.8;
         if let Some(place_sound) = sound.place_sound {
-            if exact_target || source_stack.is_some() || placed_block.id.as_u16() >= BlockId::COUNT {
+            if exact_target || source_stack.is_some() || placed_block.id.as_u16() >= BlockId::COUNT
+            {
                 // The stock client cannot predict detached or alternate-stack placement.
-                world.play_sound_fine(
-                    place_sound,
-                    SoundCategory::Blocks,
-                    &position,
-                    volume,
-                    pitch,
-                );
+                world.play_sound_fine(place_sound, SoundCategory::Blocks, &position, volume, pitch);
             } else {
                 world.play_sound_raw_expect(
                     player,
@@ -2315,6 +2310,14 @@ impl BlockRegistry {
                 fall_distance,
             });
         }
+    }
+
+    /// The landing restitution of `block`, see [`BlockBehaviour::bounce_restitution`].
+    pub fn bounce_restitution(&self, block: &Block, living: bool) -> f32 {
+        self.get_pumpkin_block(block.id)
+            .map_or(block.bounce_restitution, |pumpkin_block| {
+                pumpkin_block.bounce_restitution(block, living)
+            })
     }
 
     pub fn attack(

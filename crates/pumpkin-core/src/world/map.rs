@@ -1,3 +1,4 @@
+use crate::command::commands::locate::structure_set_containing;
 use crate::entity::player::Player;
 use crate::world::World;
 use dashmap::DashMap;
@@ -8,8 +9,6 @@ use pumpkin_data::{
     tag::{self, RegistryKey, WorldgenBiome},
 };
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use rustc_hash::FxBuildHasher;
-use crate::command::commands::locate::structure_set_containing;
 use pumpkin_world::{
     generation::generator::structure_finder::{
         StructureSearch, find_nearest_structure, find_nearest_structure_start,
@@ -22,6 +21,7 @@ use pumpkin_world::{
         },
     },
 };
+use rustc_hash::FxBuildHasher;
 use std::{
     collections::HashSet,
     path::PathBuf,

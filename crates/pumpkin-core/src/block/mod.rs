@@ -265,6 +265,12 @@ pub trait BlockBehaviour: Send + Sync {
     /// the block's `bounce_restitution`.
     fn bounce_on(&self, _args: BounceOnArgs<'_>) {}
 
+    /// Vanilla `getBlockBounciness` before scaling: how much of a landing's speed bounces back.
+    /// `living` tells living entities from the rest (vanilla scales the latter by 0.8).
+    fn bounce_restitution(&self, block: &Block, _living: bool) -> f32 {
+        block.bounce_restitution
+    }
+
     /// Vanilla `PistonStructureResolver.isSticky`: pulls its neighbours along when moved.
     fn is_sticky(&self) -> bool {
         false

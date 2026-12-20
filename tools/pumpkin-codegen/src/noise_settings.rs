@@ -28,8 +28,12 @@ pub fn build() -> TokenStream {
             serde_json::from_str(&content).expect("Failed to parse noise_settings JSON");
 
         let settings = NoiseSettingsStruct::from_json(&stem, noise_settings, |id| {
-            let path = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/material_rule")
-                .join(format!("{}.json", id.strip_prefix("minecraft:").unwrap_or(id)));
+            let path =
+                std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/material_rule")
+                    .join(format!(
+                        "{}.json",
+                        id.strip_prefix("minecraft:").unwrap_or(id)
+                    ));
             let content = fs::read_to_string(&path).ok()?;
             serde_json::from_str(&content).ok()
         })

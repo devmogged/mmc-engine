@@ -316,9 +316,7 @@ const fn unpack_bedrock_rot(packed: u32) -> [u8; 3] {
 }
 
 impl TrackedEntity {
-    fn player_list_entries(
-        mut payload: &[u8],
-    ) -> Option<impl Iterator<Item = (u8, Uuid, &[u8])>> {
+    fn player_list_entries(mut payload: &[u8]) -> Option<impl Iterator<Item = (u8, Uuid, &[u8])>> {
         use pumpkin_protocol::codec::var_uint::VarUInt;
         use pumpkin_protocol::serial::PacketRead as _;
         if VarUInt::read(&mut payload).ok()?.0 as i32

@@ -426,31 +426,42 @@ impl Player {
                 victims,
                 fired_from_weapon,
             } => {
-                Self::dispatch_criterion_event(adv, "minecraft:killed_by_arrow", |cond| match cond {
-                    CriterionConditions::KilledByArrow(pred) => {
-                        pred.matches(origin, &victims, fired_from_weapon.as_ref())
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                Self::dispatch_criterion_event(
+                    adv,
+                    "minecraft:killed_by_arrow",
+                    |cond| match cond {
+                        CriterionConditions::KilledByArrow(pred) => {
+                            pred.matches(origin, &victims, fired_from_weapon.as_ref())
+                        }
+                        CriterionConditions::Custom { .. } => true,
+                        _ => false,
+                    },
+                );
             }
 
             AdvancementTrigger::KillMobNearSculkCatalyst => {
-                Self::dispatch_criterion_event(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
-                    let pos = self.position().to_block_pos();
-                    let world = self.world();
-                    for dx in -8..=8 {
-                        for dy in -8..=8 {
-                            for dz in -8..=8 {
-                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
-                                    return true;
+                Self::dispatch_criterion_event(
+                    adv,
+                    "minecraft:kill_mob_near_sculk_catalyst",
+                    |_cond| {
+                        let pos = self.position().to_block_pos();
+                        let world = self.world();
+                        for dx in -8..=8 {
+                            for dy in -8..=8 {
+                                for dz in -8..=8 {
+                                    let check =
+                                        BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
+                                    if world.get_block(&check)
+                                        == &pumpkin_data::Block::SCULK_CATALYST
+                                    {
+                                        return true;
+                                    }
                                 }
                             }
                         }
-                    }
-                    false
-                });
+                        false
+                    },
+                );
             }
 
             AdvancementTrigger::PlayerKilledEntity {
@@ -460,16 +471,18 @@ impl Player {
                 damage_type,
                 direct_entity_type,
             } => {
-                Self::dispatch_criterion_event(adv, "minecraft:player_killed_entity", |cond| match cond {
-                    CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
-                        &entity_type_resource,
-                        horizontal_distance,
-                        absolute_distance,
-                        damage_type,
-                        direct_entity_type,
-                    ),
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
+                Self::dispatch_criterion_event(adv, "minecraft:player_killed_entity", |cond| {
+                    match cond {
+                        CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
+                            &entity_type_resource,
+                            horizontal_distance,
+                            absolute_distance,
+                            damage_type,
+                            direct_entity_type,
+                        ),
+                        CriterionConditions::Custom { .. } => true,
+                        _ => false,
+                    }
                 });
             }
             _ => (),

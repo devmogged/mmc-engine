@@ -1584,7 +1584,6 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
             } else {
                 quote! { AdvancementCondition::PlayerKilledEntity(&#entity_tok) }
             }
-
         }
         "minecraft:tame_animal" => {
             let entity_tok = generate_entity_condition_tokens(val);

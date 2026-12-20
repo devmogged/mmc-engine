@@ -214,10 +214,14 @@ impl SensorEntry {
                 SensorType::NearestAdult => adult::AdultSensor.do_tick(tick),
                 SensorType::NearestAdultAnyType => adult::AdultSensorAnyType.do_tick(tick),
                 SensorType::PiglinSpecific => piglin_specific::PiglinSpecificSensor.do_tick(tick),
-                SensorType::PiglinBruteSpecific => piglin_specific::PiglinBruteSpecificSensor.do_tick(tick),
+                SensorType::PiglinBruteSpecific => {
+                    piglin_specific::PiglinBruteSpecificSensor.do_tick(tick)
+                }
                 SensorType::HoglinSpecific => hoglin_specific::HoglinSpecificSensor.do_tick(tick),
                 SensorType::WardenEntity => warden_entity::WardenEntitySensor.do_tick(tick),
-                SensorType::BreezeAttackEntity => breeze_attackables::BreezeAttackEntitySensor.do_tick(tick),
+                SensorType::BreezeAttackEntity => {
+                    breeze_attackables::BreezeAttackEntitySensor.do_tick(tick)
+                }
                 SensorType::NearestBed => self
                     .nearest_bed
                     .get_or_insert_with(Box::default)

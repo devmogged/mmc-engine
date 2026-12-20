@@ -39,7 +39,8 @@ pub struct ArrowFlight {
     /// Entities a piercing arrow already went through (lazily allocated on first pierce).
     pub pierced: OnceLock<Box<Mutex<Vec<i32>>>>,
     /// Snapshots of pierced entities that died from a hit on this arrow's flight.
-    pub pierced_and_killed: Mutex<Vec<crate::entity::player::advancement::predicate::KilledArrowVictim>>,
+    pub pierced_and_killed:
+        Mutex<Vec<crate::entity::player::advancement::predicate::KilledArrowVictim>>,
 }
 
 impl Default for ArrowFlight {

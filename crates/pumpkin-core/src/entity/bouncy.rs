@@ -26,10 +26,17 @@ pub fn entity_bounciness(entity: &dyn EntityBase) -> f64 {
 
 /// Vanilla `getBlockBounciness`.
 fn block_bounciness(entity: &dyn EntityBase, block: &Block) -> f64 {
-    let bounciness = if entity.get_living_entity().is_some() {
-        block.bounce_restitution
+    let living = entity.get_living_entity().is_some();
+    let restitution = entity
+        .get_entity()
+        .world
+        .load()
+        .block_registry
+        .bounce_restitution(block, living);
+    let bounciness = if living {
+        restitution
     } else {
-        block.bounce_restitution * NON_LIVING_BLOCK_BOUNCE_SCALE
+        restitution * NON_LIVING_BLOCK_BOUNCE_SCALE
     };
     f64::from(bounciness)
 }
