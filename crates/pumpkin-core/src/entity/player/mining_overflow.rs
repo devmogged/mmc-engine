@@ -17,6 +17,11 @@ fn capacity(tool: &ItemStack) -> Option<u8> {
     CAPACITIES.get()?.get(&tool.item.id).copied()
 }
 
+/// These tools must retain their native inventory capture, not an external ground payout.
+pub(crate) fn captures_mined_drops(tool: &ItemStack) -> bool {
+    capacity(tool).is_some()
+}
+
 fn merge(into: &mut ItemStack, offered: &mut ItemStack) {
     if offered.is_empty() || into.is_empty() || !into.are_items_and_components_equal(offered) {
         return;
