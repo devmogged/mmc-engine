@@ -1,0 +1,143 @@
+//! A real secondary click on an ordinary slot of the player's own inventory.
+//! Unlike item-over-item trial callbacks, settlement runs once under the native player save.
+use std::sync::{Arc, OnceLock, atomic::Ordering};
+
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::{
+    Inventory, native_menu::MenuSave, player::player_inventory::SelectionGuard,
+    screen_handler::ScreenHandler,
+};
+
+use super::Player;
+
+/// The two live vanilla participants and the already-held save/selection guards.
+/// A handler must never reacquire the screen, cursor, or player save from inside this call.
+pub struct SecondaryInventoryPress<'a, 'save, 'selection> {
+    pub physical_slot: usize,
+    pub clicked: &'a ItemStack,
+    pub cursor: &'a mut ItemStack,
+    pub save: &'a MenuSave<'save>,
+    pub selection: &'a SelectionGuard<'selection>,
+}
+
+/// The cheap predicate examines the actual cursor and clicked stack, in that order.
+/// The callback returns false to defer to ordinary vanilla behavior, true when handled.
+pub struct SecondaryInventoryHook {
+    pub interested: fn(&ItemStack, &ItemStack) -> bool,
+    pub settle: fn(&Player, SecondaryInventoryPress<'_, '_, '_>) -> bool,
+}
+
+static HOOK: OnceLock<SecondaryInventoryHook> = OnceLock::new();
+
+pub fn install(hook: SecondaryInventoryHook) -> bool {
+    HOOK.set(hook).is_ok()
+}
+
+fn inventory_slot(
+    player: &Player,
+    handler: &dyn ScreenHandler,
+    menu_slot: usize,
+    revision: i32,
+) -> Option<(usize, ItemStack)> {
+    // Player menu: 0 result; 1..4 crafting; 5..8 armour; 9..44 storage/hotbar.
+    // The matching native backing pointer and its own slot index are authoritative.
+    if !(9..=44).contains(&menu_slot)
+        || handler.sync_id() != 0
+        || !handler.can_use(player)
+        || handler.get_behaviour().revision.load(Ordering::Relaxed) as i32 != revision
+    {
+        return None;
+    }
+    let slot = handler.get_behaviour().slots.get(menu_slot)?;
+    let real: Arc<dyn Inventory> = player.inventory.clone();
+    let index = slot.get_index();
+    if index >= 36 || slot.is_recipe_result() || !Arc::ptr_eq(&slot.get_inventory(), &real) {
+        return None;
+    }
+    let stack = slot.get_cloned_stack();
+    if stack.is_empty() || !slot.can_take_items(player) || !slot.can_insert(&stack) {
+        return None;
+    }
+    Some((index, stack))
+}
+
+pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
+    let (Some(hook), Ok(raw)) = (HOOK.get(), usize::try_from(raw)) else {
+        return false;
+    };
+    if player.is_creative() || player.is_spectator() || !player.living_entity.is_alive() {
+        return false;
+    }
+    let base: Arc<std::sync::Mutex<dyn ScreenHandler>> = player.player_screen_handler.clone();
+    let Some((index, clicked, cursor)) = (|| {
+        let active = player.current_screen_handler.try_lock().ok()?.clone();
+        if !Arc::ptr_eq(&base, &active) {
+            return None;
+        }
+        let screen = active.try_lock().ok()?;
+        let (index, clicked) = inventory_slot(player, &*screen, raw, revision)?;
+        let cursor = screen.get_behaviour().cursor_stack.try_lock().ok()?.clone();
+        Some((index, clicked, cursor))
+    })() else {
+        return false;
+    };
+    if cursor.is_empty() || !(hook.interested)(&cursor, &clicked) {
+        return false;
+    }
+    let Some(server) = player.world().server.upgrade() else {
+        return true;
+    };
+    // Revalidate the original concrete screen, revision, slot and both stacks under the
+    // transition lock. A registered proposal whose participants changed is never retried.
+    let handled = server
+        .player_data_storage
+        .with_checked_transfer_cursor(
+            player,
+            |active, handler| {
+                Arc::ptr_eq(active, &base)
+                    && !player.is_creative()
+                    && !player.is_spectator()
+                    && player.living_entity.is_alive()
+                    && inventory_slot(player, handler, raw, revision)
+                        .is_some_and(|(i, live)| i == index && live.are_equal(&clicked))
+            },
+            |save, live, selection| {
+                if !live.are_equal(&cursor) {
+                    return Some(true);
+                }
+                Some((hook.settle)(
+                    player,
+                    SecondaryInventoryPress {
+                        physical_slot: index,
+                        clicked: &clicked,
+                        cursor: live,
+                        save,
+                        selection,
+                    },
+                ))
+            },
+        )
+        .unwrap_or(true);
+    if handled {
+        // Native clicks may already be predicted by the client. Send the actual result even on a
+        // no-spend refusal; never hold the current-screen pointer while acquiring its screen.
+        let active = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if Arc::ptr_eq(&base, &active) {
+            let actual = {
+                let mut screen = base
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                screen.update_to_client();
+                screen.get_behaviour().slots[raw].get_cloned_stack()
+            };
+            if !actual.are_equal(&clicked) {
+                player.sync_screen_slot_equipment(raw, &actual);
+            }
+        }
+    }
+    handled
+}
