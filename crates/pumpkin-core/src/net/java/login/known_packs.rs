@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_util::version::JavaMinecraftVersion;
 
 impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
