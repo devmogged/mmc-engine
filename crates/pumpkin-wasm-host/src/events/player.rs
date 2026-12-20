@@ -1036,14 +1036,6 @@ impl ToFromWasmEvent for PlayerInteractEntityEvent {
             cancelled: data.cancelled,
         }
     }
-
-    fn apply_wasm_event(&mut self, event: Self::Wit, state: &mut PluginHostState) {
-        let mut returned = Self::from_wasm_event(event, state);
-        // The WIT event does not carry these native packet fields.
-        returned.hand = self.hand;
-        returned.target_position = self.target_position;
-        *self = returned;
-    }
 }
 
 impl ToFromWasmEvent

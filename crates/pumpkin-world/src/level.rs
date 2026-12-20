@@ -695,6 +695,17 @@ impl Level {
         self.world_gen.store(Some(generator));
     }
 
+    /// Atomically replaces the generator with `update(current)`; `update` may run more than
+    /// once when another update races it.
+    pub fn update_world_gen(
+        &self,
+        mut update: impl FnMut(&Arc<WorldGenerator>) -> Arc<WorldGenerator>,
+    ) {
+        let initial = self.world_gen();
+        self.world_gen
+            .rcu(|current| Some(update(current.as_ref().unwrap_or(&initial))));
+    }
+
     #[must_use]
     pub(crate) fn world_gen_if_initialized(&self) -> Option<Arc<WorldGenerator>> {
         self.world_gen.load_full()

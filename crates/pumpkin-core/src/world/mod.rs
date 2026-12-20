@@ -3717,6 +3717,18 @@ impl World {
         volume: f32,
         pitch: f32,
     ) {
+        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, rand::rng().random::<i64>());
+    }
+
+    pub fn play_sound_raw_with_seed(
+        &self,
+        sound_id: u16,
+        category: SoundCategory,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) {
         // Vanilla `SoundEvent.getRange(volume)`: 16.0 * max(1.0, volume), 3D Euclidean radius.
         let radius = 16.0 * f64::from(volume.max(1.0));
         let radius_sq = radius * radius;
@@ -3739,7 +3751,6 @@ impl World {
             return;
         }
 
-        let seed = rand::rng().random::<i64>();
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
         let recipients = players

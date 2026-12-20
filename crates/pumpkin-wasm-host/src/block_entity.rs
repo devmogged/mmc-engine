@@ -1055,7 +1055,7 @@ impl HostCreakingHeartBlockEntity for PluginHostState {
         &mut self,
         res: Resource<CreakingHeartBlockEntity>,
     ) -> wasmtime::Result<Option<String>> {
-        Ok(self.get(&res)?.creaking_uuid().map(|u| u.to_string()))
+        Ok(self.get(&res)?.creaking_uuid.load().map(|u| u.to_string()))
     }
 
     fn drop(&mut self, rep: Resource<CreakingHeartBlockEntity>) -> wasmtime::Result<()> {
@@ -1262,10 +1262,11 @@ impl HostSculkShriekerBlockEntity for PluginHostState {
         &mut self,
         res: Resource<SculkShriekerBlockEntity>,
     ) -> wasmtime::Result<i32> {
-        Ok(self
+        Ok(*self
             .get(&res)?
             .warning_level
-            .load(std::sync::atomic::Ordering::Relaxed))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     fn drop(&mut self, rep: Resource<SculkShriekerBlockEntity>) -> wasmtime::Result<()> {

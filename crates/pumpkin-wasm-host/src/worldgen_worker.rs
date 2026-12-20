@@ -788,7 +788,7 @@ impl HostWorldgenChunkBuffer {
                     nbt.put_int("x", world_x);
                     nbt.put_int("y", target_y);
                     nbt.put_int("z", world_z);
-                    proto.add_block_entity(nbt);
+                    proto.add_block_entity(*nbt);
                 }
                 placed += 1;
             }

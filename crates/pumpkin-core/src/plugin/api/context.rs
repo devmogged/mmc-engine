@@ -338,17 +338,17 @@ impl Context {
 
         let owner = self.metadata.name.as_str();
         for world in self.server.worlds.load().iter() {
-            // shortcut: read-then-store, not an atomic rcu; overlay changes race only with
-            // another plugin load or unload on the same world.
-            let current = world.level.world_gen();
-            if let WorldGenerator::Hybrid(hybrid) = &*current
-                && let Some(next) =
-                    hybrid.without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
-            {
-                world
-                    .level
-                    .set_world_gen(Arc::new(WorldGenerator::Hybrid(Box::new(next))));
-            }
+            world.level.update_world_gen(|current| {
+                let WorldGenerator::Hybrid(hybrid) = &**current else {
+                    return Arc::clone(current);
+                };
+                hybrid
+                    .without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
+                    .map_or_else(
+                        || Arc::clone(current),
+                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                    )
+            });
         }
     }
 

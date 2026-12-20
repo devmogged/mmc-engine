@@ -1782,7 +1782,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 phases,
                 world.level.world_gen().vanilla().cloned(),
             )?;
-            world.level.world_gen.rcu(|current| {
+            world.level.update_world_gen(|current| {
                 let next = match &**current {
                     WorldGenerator::Hybrid(hybrid) => {
                         hybrid.with_base(vanilla.clone(), Some(worker.clone()), phases)
@@ -1839,7 +1839,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 );
             let phases = convert_overlay_phases(phases);
             let mut id = Err("flat worlds can't take worldgen overlays".to_string());
-            world.level.world_gen.rcu(|current| {
+            world.level.update_world_gen(|current| {
                 // Checked per attempt on this plugin instance's context, so an overlay can't land
                 // after the unload's last sweep even if the same plugin name reloads meanwhile.
                 if context.is_sealed() {
@@ -1860,7 +1860,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             if let Ok(overlay_id) = id
                 && context.is_sealed()
             {
-                world.level.world_gen.rcu(|current| match &**current {
+                world.level.update_world_gen(|current| match &**current {
                     WorldGenerator::Hybrid(hybrid) => hybrid
                         .without_overlays(|overlay| {
                             overlay.id == overlay_id && Arc::ptr_eq(&overlay.generator, &worker)
@@ -1895,7 +1895,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             )));
         };
         let mut removed = false;
-        world.level.world_gen.rcu(|current| {
+        world.level.update_world_gen(|current| {
             // A plugin can only remove its own overlays.
             let next = match &**current {
                 WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
@@ -1994,7 +1994,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         world: Resource<World>,
     ) -> wasmtime::Result<Result<(), String>> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
-        in_active_context(accessor, world.save()).await
+        in_active_context(accessor, world.save())
+            .await
+            .map(|()| Ok(()))
     }
 
     async fn set_block(
