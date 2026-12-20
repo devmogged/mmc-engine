@@ -4,6 +4,7 @@ pub mod client_push;
 pub mod connectionless_actor;
 pub mod mining_overflow;
 mod recipe_sync;
+pub mod secondary_inventory;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -9273,6 +9274,14 @@ impl Player {
                 cancel_screen();
                 return;
             }
+        }
+
+        if sync_id == 0
+            && packet.mode == SlotActionType::Pickup
+            && packet.button == SClickSlot::BUTTON_RIGHT
+            && secondary_inventory::handle(self, slot, packet.revision.0)
+        {
+            return;
         }
 
         let screen_handler_arc = self
