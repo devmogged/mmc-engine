@@ -508,7 +508,11 @@ impl EntityReach {
         }
         // Blast power and chained block effects can exceed the configured margins.
         reach.global = entity.get_mob().is_some_and(|mob| {
-            crate::entity::mob::has_global_target_veto_hook() || mob.has_global_tick_reach()
+            crate::entity::mob::has_global_target_veto_hook()
+                || (!mob
+                    .get_mob_entity()
+                    .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::TICK)
+                    && mob.has_global_tick_reach())
         }) || entity
             .cast_any()
             .downcast_ref::<TNTEntity>()
