@@ -2665,7 +2665,7 @@ impl Player {
         }
     }
 
-    /// Convenience wrapper â€“ damages the currently held (main-hand) item.
+    /// Convenience wrapper – damages the currently held (main-hand) item.
     pub fn damage_held_item(&self, amount: i32) -> bool {
         self.damage_item_in_slot(&EquipmentSlot::MAIN_HAND, amount)
     }

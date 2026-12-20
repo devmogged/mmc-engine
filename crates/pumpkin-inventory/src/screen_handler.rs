@@ -660,8 +660,15 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Adds a listener for slot and property changes.
     fn add_listener(&mut self, listener: Arc<dyn ScreenHandlerListener>) {
-        self.get_behaviour_mut().listeners.push(listener);
-        self.send_content_updates();
+        // Dimension transfer reuses the physical player menu and its same native listener.
+        let listeners = &mut self.get_behaviour_mut().listeners;
+        if !listeners
+            .iter()
+            .any(|existing| Arc::ptr_eq(existing, &listener))
+        {
+            listeners.push(listener);
+            self.send_content_updates();
+        }
     }
 
     /// Attaches a sync handler and performs initial sync.

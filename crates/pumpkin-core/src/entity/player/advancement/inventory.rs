@@ -94,9 +94,14 @@ impl InventoryListener {
     }
 
     pub(in crate::entity::player) fn publish(&self, player: &Player) {
-        if !self.dirty.swap(false, Ordering::Acquire) {
+        if !self.dirty.load(Ordering::Acquire) {
             return;
         }
+        let Ok(advancements) = player.advancements.try_lock() else {
+            // Don't drop a witnessed acquisition if a save or another award is still in progress.
+            return;
+        };
+        self.dirty.store(false, Ordering::Relaxed);
         let events =
             std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
         if player.is_connectionless_actor() || events.is_empty() {
@@ -104,7 +109,7 @@ impl InventoryListener {
         }
         // The individual layout and changed-stack witnesses stay paired, even for several
         // menu changes in one tick. Award only outside the menu and inventory locks.
-        player.trigger_criterion_event("minecraft:inventory_changed", |cond| {
+        Player::dispatch_criterion_event(advancements, "minecraft:inventory_changed", |cond| {
             events.iter().any(|change| change.matches(cond))
         });
     }
@@ -143,6 +148,33 @@ mod tests {
     use super::*;
     use crate::entity::player::advancement::predicate::InventoryChangedPredicate;
     use serde_json::json;
+
+    #[test]
+    fn slot_bounds_use_actual_item_caps_and_the_same_observed_broadcast() {
+        use pumpkin_data::item::Item as NativeItem;
+        let single = CriterionConditions::InventoryChanged(InventoryChangedPredicate::from_value(
+            &json!({"items":[{"items":"minecraft:diamond_pickaxe"}],"slots":{"full":2,"occupied":3,"empty":1}}),
+        ));
+        let pick = ItemStack::new(1, &NativeItem::DIAMOND_PICKAXE);
+        let mut contents = Contents::default();
+        for stack in [
+            &pick,
+            &ItemStack::new(16, &NativeItem::ENDER_PEARL),
+            &ItemStack::new(7, &NativeItem::STICK),
+        ] {
+            contents.record(Some(stack));
+        }
+        contents.record(None);
+        let mut event = Change {
+            changed: vec![item(&pick).unwrap()],
+            contents: Some(contents),
+        };
+        assert!(event.matches(&single));
+        event.changed = vec![("stick", 7, &[])];
+        assert!(!event.matches(&single));
+        event.contents = None;
+        assert!(!event.matches(&single));
+    }
 
     #[test]
     fn unrelated_pickup_does_not_earn_a_retained_item_but_multi_uses_inventory() {

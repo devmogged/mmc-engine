@@ -274,7 +274,7 @@ impl Player {
         Self::dispatch_criterion_event(advancements, trigger_type, predicate_matcher);
     }
 
-    fn dispatch_criterion_event(
+    pub(super) fn dispatch_criterion_event(
         mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
