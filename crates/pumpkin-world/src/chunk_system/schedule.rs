@@ -219,6 +219,18 @@ impl GenerationSchedule {
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(gen_threads)
                         .thread_name(|i| format!("ChunkGen-{i}"))
+                        .start_handler(|_| {
+                            #[cfg(target_os = "linux")]
+                            {
+                                unsafe extern "C" {
+                                    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                                }
+                                // PRIO_PROCESS = 0; yield CPU to the tick/simulation threads under load.
+                                unsafe {
+                                    let _ = setpriority(0, 0, 10);
+                                }
+                            }
+                        })
                         .build()
                         .expect("Failed to build Chunk Generation ThreadPool"),
                 )

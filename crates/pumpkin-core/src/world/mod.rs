@@ -3366,7 +3366,7 @@ impl World {
 
         let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
-        if players.len() < 4 {
+        if players.len() <= 16 {
             let _chunk_cache = self.enter_chunk_lookup_cache();
             for player in players.iter() {
                 player.tick(server);
@@ -3690,37 +3690,53 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                        .par_chunks(256)
-                        .map_init(
-                            || {
-                                (
-                                    self.enter_chunk_lookup_cache(),
-                                    entity_islands::ContactSectionCacheGuard::enter(),
-                                )
-                            },
-                            |_guards, chunk| {
-                                let mut reps = Vec::with_capacity(chunk.len());
-                                let mut checks = Vec::with_capacity(chunk.len());
-                                for entity in chunk {
-                                    let report = entity_islands::EntityReach::of(
-                                        entity.as_ref(),
-                                        islands_config,
-                                    );
-                                    let check = report.block_write_check(entity.as_ref());
-                                    reps.push(report);
-                                    checks.push(check);
-                                }
-                                (reps, checks)
-                            },
-                        )
-                        .collect();
-                    let mut reports = Vec::with_capacity(tickable.len());
-                    let mut block_write_checks = Vec::with_capacity(tickable.len());
-                    for (reps, checks) in chunk_pairs {
-                        reports.extend(reps);
-                        block_write_checks.extend(checks);
-                    }
+                    let (mut reports, mut block_write_checks) = if tickable.len() >= 1_024 {
+                        let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                            .par_chunks(256)
+                            .map_init(
+                                || {
+                                    (
+                                        self.enter_chunk_lookup_cache(),
+                                        entity_islands::ContactSectionCacheGuard::enter(),
+                                    )
+                                },
+                                |_guards, chunk| {
+                                    let mut reps = Vec::with_capacity(chunk.len());
+                                    let mut checks = Vec::with_capacity(chunk.len());
+                                    for entity in chunk {
+                                        let report = entity_islands::EntityReach::of(
+                                            entity.as_ref(),
+                                            islands_config,
+                                        );
+                                        let check = report.block_write_check(entity.as_ref());
+                                        reps.push(report);
+                                        checks.push(check);
+                                    }
+                                    (reps, checks)
+                                },
+                            )
+                            .collect();
+                        let mut reps = Vec::with_capacity(tickable.len());
+                        let mut checks = Vec::with_capacity(tickable.len());
+                        for (r, c) in chunk_pairs {
+                            reps.extend(r);
+                            checks.extend(c);
+                        }
+                        (reps, checks)
+                    } else {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        let mut reps = Vec::with_capacity(tickable.len());
+                        let mut checks = Vec::with_capacity(tickable.len());
+                        for entity in &tickable {
+                            let report =
+                                entity_islands::EntityReach::of(entity.as_ref(), islands_config);
+                            let check = report.block_write_check(entity.as_ref());
+                            reps.push(report);
+                            checks.push(check);
+                        }
+                        (reps, checks)
+                    };
                     let (mut reaches, mut flags) =
                         entity_islands::resolve_with_flags(reports, islands_config)?;
                     if flags.has_block_writes {
@@ -3765,7 +3781,7 @@ impl World {
                         &player_bodies,
                         flags,
                     )?;
-                    islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
+                    islands.coalesce((rayon::current_num_threads() * 2).clamp(8, 32));
                     // Start the largest islands first when island count is small enough to matter.
                     if islands.len() <= 512 {
                         islands.sort_by_len_desc();
@@ -3895,7 +3911,12 @@ impl World {
                         entity_islands::leave();
                     };
                     let island_count = islands.len();
-                    if island_count <= 256 {
+                    if island_count <= 1 || tickable.len() <= 128 {
+                        let _cache = self.enter_chunk_lookup_cache();
+                        for i in 0..island_count {
+                            run_island(islands.island(i));
+                        }
+                    } else if island_count <= 256 {
                         (0..island_count)
                             .into_par_iter()
                             .with_max_len(1)
