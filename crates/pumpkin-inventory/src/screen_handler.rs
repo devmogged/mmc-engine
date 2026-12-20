@@ -660,8 +660,15 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Adds a listener for slot and property changes.
     fn add_listener(&mut self, listener: Arc<dyn ScreenHandlerListener>) {
-        self.get_behaviour_mut().listeners.push(listener);
-        self.send_content_updates();
+        // Dimension transfer reuses the physical player menu and its same native listener.
+        let listeners = &mut self.get_behaviour_mut().listeners;
+        if !listeners
+            .iter()
+            .any(|existing| Arc::ptr_eq(existing, &listener))
+        {
+            listeners.push(listener);
+            self.send_content_updates();
+        }
     }
 
     /// Attaches a sync handler and performs initial sync.
@@ -675,12 +682,14 @@ pub trait ScreenHandler: Send + Sync {
     ///
     /// Updates tracked slots and properties.
     fn update_to_client(&mut self) {
+        let mut changed = Vec::new();
         for i in 0..self.get_behaviour().slots.len() {
-            let behaviour = self.get_behaviour_mut();
-            let slot = behaviour.slots[i].clone();
-            let stack = slot.get_cloned_stack();
-            self.update_tracked_slot(i, stack);
+            let slot = self.get_behaviour().slots[i].clone();
+            if self.update_tracked_slot(i, slot.get_cloned_stack()) {
+                changed.push(i);
+            }
         }
+        self.notify_changed_slots(&changed);
 
         let behaviour = self.get_behaviour_mut();
         let mut prop_vec = vec![];
@@ -729,7 +738,7 @@ pub trait ScreenHandler: Send + Sync {
     }
 
     /// Updates the tracked state of a slot.
-    fn update_tracked_slot(&mut self, slot: usize, stack: ItemStack) {
+    fn update_tracked_slot(&mut self, slot: usize, stack: ItemStack) -> bool {
         let behaviour = self.get_behaviour_mut();
         let other_stack = &behaviour.tracked_stacks[slot];
         if !other_stack.are_equal(&stack) {
@@ -737,6 +746,17 @@ pub trait ScreenHandler: Send + Sync {
 
             for listener in &behaviour.listeners {
                 listener.on_slot_update(behaviour, slot as u8, stack.clone());
+            }
+            return true;
+        }
+        false
+    }
+
+    fn notify_changed_slots(&self, changed: &[usize]) {
+        if !changed.is_empty() {
+            let behaviour = self.get_behaviour();
+            for listener in &behaviour.listeners {
+                listener.on_slots_changed(behaviour, changed);
             }
         }
     }
@@ -779,14 +799,18 @@ pub trait ScreenHandler: Send + Sync {
     /// Sends all content updates to listeners and sync handler.
     fn send_content_updates(&mut self) {
         let slots_len = self.get_behaviour().slots.len();
+        let mut changed = Vec::new();
 
         for i in 0..slots_len {
             let slot = self.get_behaviour().slots[i].clone();
             let stack = slot.get_cloned_stack();
 
-            self.update_tracked_slot(i, stack.clone());
+            if self.update_tracked_slot(i, stack.clone()) {
+                changed.push(i);
+            }
             self.check_slot_updates(i, stack);
         }
+        self.notify_changed_slots(&changed);
 
         self.check_cursor_stack_updates();
 
@@ -1618,6 +1642,9 @@ pub trait ScreenHandler: Send + Sync {
 }
 
 pub trait ScreenHandlerListener: Send + Sync {
+    /// One native broadcast of actual changes. Full indices address the exact tracked slot images.
+    fn on_slots_changed(&self, _handler: &ScreenHandlerBehaviour, _changed: &[usize]) {}
+
     fn on_slot_update(
         &self,
         _screen_handler: &ScreenHandlerBehaviour,

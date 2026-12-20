@@ -389,8 +389,8 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
-    ScreenHandlerListener, SharedScreenHandler,
+    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener,
+    SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_nbt::compound::NbtCompound;
@@ -931,7 +931,7 @@ pub struct Player {
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
-    pub inventory_changed: Arc<AtomicBool>,
+    inventory_changes: Arc<advancement::inventory::InventoryListener>,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -1144,7 +1144,7 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines)]
     fn new_inner(
         client: Arc<ClientPlatform>,
         gameprofile: GameProfile,
@@ -1153,21 +1153,6 @@ impl Player {
         gamemode: GameMode,
         listen_chunks: bool,
     ) -> Self {
-        let inventory_changed = Arc::new(AtomicBool::new(true));
-
-        struct ScreenListener(Arc<AtomicBool>);
-
-        impl ScreenHandlerListener for ScreenListener {
-            fn on_slot_update(
-                &self,
-                _screen_handler: &ScreenHandlerBehaviour,
-                _slot: u8,
-                _stack: ItemStack,
-            ) {
-                self.0.store(true, Ordering::Relaxed);
-            }
-        }
-
         let server = world.server.upgrade().unwrap_or_else(|| {
             tracing::error!("server inactive");
             std::process::exit(1);
@@ -1212,6 +1197,9 @@ impl Player {
             )),
         );
 
+        let inventory_changes = Arc::new(advancement::inventory::InventoryListener::new(
+            inventory.clone(),
+        ));
         let ender_chest_inventory = Arc::new(EnderChestInventory::new());
 
         let player_screen_handler = Arc::new(std::sync::Mutex::new(PlayerScreenHandler::new(
@@ -1363,8 +1351,8 @@ impl Player {
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
-            screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
-            inventory_changed,
+            screen_handler_listener: inventory_changes.clone(),
+            inventory_changes,
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -9672,13 +9660,7 @@ impl Player {
     }
 
     pub fn check_inventory_advancements(&self) {
-        if self.inventory_changed.swap(false, Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            p.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-            );
-        }
+        self.inventory_changes.publish(self);
     }
 }
 
@@ -11596,9 +11578,6 @@ impl InventoryPlayer for Player {
             crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
                 recipe_id: key.into_owned(),
             },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
         );
     }
 
