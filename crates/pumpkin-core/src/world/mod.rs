@@ -3690,9 +3690,9 @@ impl World {
                     })
             } else {
                 let islands = (|| {
-                    let (reports, block_write_checks) = if tickable.len() >= 1_024 {
+                    let (reports, block_write_checks) = if tickable.len() >= 256 {
                         let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
-                            .par_chunks(256)
+                            .par_chunks(128)
                             .map_init(
                                 || {
                                     (
@@ -4907,8 +4907,8 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) -> Vec<(BlockPos, BlockStateId)> {
-        const PARALLEL_TICK_THRESHOLD: usize = 512;
-        const PARALLEL_TICK_BATCH_SIZE: usize = 128;
+        const PARALLEL_TICK_THRESHOLD: usize = 64;
+        const PARALLEL_TICK_BATCH_SIZE: usize = 32;
         const INHABITED_TIME_BATCH_SIZE: usize = 32_768;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
