@@ -1875,6 +1875,7 @@ impl GenerationSchedule {
                             ChunkPos::new(i32::MAX, i32::MAX),
                             StagedChunkEnum::None,
                         ));
+                        let mut occupy_targets: rustc_hash::FxHashSet<NodeKey> = rustc_hash::FxHashSet::default();
 
                         for dx in -write_radius..=write_radius {
                             for dy in -write_radius..=write_radius {
@@ -1908,7 +1909,9 @@ impl GenerationSchedule {
                                     if self.graph.nodes.contains_key(edge.to) {
                                         prev_edge = cur_edge;
                                         cur_edge = edge.next;
-                                        self.graph.add_edge(occupy, edge.to);
+                                        if occupy_targets.insert(edge.to) {
+                                            self.graph.add_edge(occupy, edge.to);
+                                        }
                                     } else {
                                         let next = edge.next;
                                         self.graph.edges.remove(cur_edge);
