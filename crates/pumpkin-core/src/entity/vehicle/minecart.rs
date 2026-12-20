@@ -4,6 +4,7 @@ pub mod command_block;
 pub(crate) mod container;
 mod furnace;
 mod hopper;
+pub mod mounted;
 mod new_behavior;
 mod old_behavior;
 mod rideable;
