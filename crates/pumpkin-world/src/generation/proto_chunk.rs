@@ -1346,7 +1346,13 @@ impl ProtoChunk {
         }
         // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
         // (older builds wrote them transposed), and the light pass reads them as column tops.
-        proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+        if saved_stage >= StagedChunkEnum::Carvers {
+            proto_chunk.heightmaps = None;
+            proto_chunk.prime_heightmaps();
+            proto_chunk.snapshot_wg_heightmaps();
+        } else {
+            proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+        }
         proto_chunk.stage = saved_stage;
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // Structure starts and references are currently transient proto-chunk data.
@@ -2060,8 +2066,22 @@ impl ProtoChunk {
             }
             self.reserve_block_section(local_y);
         }
+        let previous = self.flat_block_map.get(index);
         if !self.flat_block_map.set_if_changed(index, block_state.id) {
             return;
+        }
+        // A later feature or template can replace a generated sculk growth.
+        if !self.pending_block_entities.is_empty()
+            && let Some(previous) = previous.map(BlockStateId::to_block_id)
+            && matches!(
+                previous,
+                BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER | BlockId::SCULK_CATALYST
+            )
+            && previous != block_state.id.to_block_id()
+        {
+            let pos = BlockPos::new((self.x << 4) + local_x, y, (self.z << 4) + local_z);
+            self.pending_block_entities
+                .retain(|nbt| !Self::entity_at(nbt, pos));
         }
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);

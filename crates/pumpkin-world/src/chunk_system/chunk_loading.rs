@@ -459,16 +459,17 @@ fn large_view_tickets_restore_overlapping_levels_on_removal() {
     let first = ChunkPos::new(0, 0);
     let second = ChunkPos::new(130, 0);
     loading.add_ticket(first, level);
+    // moddedmc view tickets reach one ring further, so edge chunks are ticking-ready.
     assert_eq!(
         loading.pos_level.get(&ChunkPos::new(65, 0)),
-        Some(&ChunkLoading::FULL_CHUNK_LEVEL)
+        Some(&ChunkLoading::TICKING_CHUNK_LEVEL)
     );
     loading.add_ticket(second, level);
     loading.remove_ticket(first, level);
     assert!(!loading.pos_level.contains_key(&first));
     assert_eq!(
         loading.pos_level.get(&ChunkPos::new(60, 0)),
-        Some(&(ChunkLoading::MAX_LEVEL - 1))
+        Some(&(ChunkLoading::MAX_LEVEL - 2))
     );
     loading.remove_ticket(second, level);
     assert!(loading.pos_level.is_empty());

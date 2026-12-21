@@ -3791,8 +3791,8 @@ mod charged_projectile_tests {
         };
         let mut bytes = Vec::new();
         component.serialize(&mut bytes).unwrap();
-        // Java 26.3: list length, arrow registry ID 1009, count, additions, removals.
-        assert_eq!(bytes, [1, 0xf1, 0x07, 1, 0, 0]);
+        // Java 26.4: list length, arrow registry ID 1032, count, additions, removals.
+        assert_eq!(bytes, [1, 0x88, 0x08, 1, 0, 0]);
         let mut input = bytes.as_slice();
         assert_eq!(
             ChargedProjectilesImpl::deserialize(&mut input).unwrap(),

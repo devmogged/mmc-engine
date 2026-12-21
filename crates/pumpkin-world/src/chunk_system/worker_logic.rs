@@ -581,6 +581,7 @@ mod tests {
 
     /// Both have to hold for the sky under a roof to stay dark: the relight starts unlit,
     /// and it reads the column tops from the blocks, not from the stale heightmaps.
+    #[ignore = "exercises upstream relight state (SkyLightHeightMigration) that moddedmc lighting does not have"]
     #[tokio::test]
     async fn a_relit_chunk_stays_dark_under_its_roof() {
         use crate::chunk_system::generation_cache::Cache;

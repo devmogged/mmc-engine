@@ -198,8 +198,9 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert!(opaque.is_solid_render());
     assert!(opaque.can_occlude());
     assert_eq!(opaque.opacity, 15);
+    // 26.4 keeps the push reaction per block, as vanilla does; the first state sets it.
     assert_eq!(
-        opaque.id.to_block().piston_behavior,
+        block.piston_behavior,
         crate::block_state::PistonBehavior::Destroy
     );
     let transparent = &block.states[1];
@@ -207,10 +208,6 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert!(!transparent.can_occlude());
     assert_eq!(transparent.opacity, 0);
     assert!(transparent.is_solid_block());
-    assert_eq!(
-        transparent.id.to_block().piston_behavior,
-        crate::block_state::PistonBehavior::Normal
-    );
     for (index, solid_face, allowed) in [
         (0, BlockDirection::South, false),
         (1, BlockDirection::West, true),
@@ -396,10 +393,7 @@ fn registered_sign_keeps_its_vanilla_block_entity_type() -> Result<(), Box<dyn s
     ] {
         let block = registry.block(name).ok_or("missing sign")?;
         let state = block.default_state;
-        assert_eq!(
-            state.id.to_block().block_entity_type,
-            template.block_entity_type
-        );
+        assert_eq!(block.block_entity_type, template.block_entity_type);
         assert_eq!(
             registry
                 .state(state.id.as_u32())
@@ -781,8 +775,8 @@ fn a_slab_can_copy_a_different_blocks_material() -> Result<(), Box<dyn std::erro
         state.collision_shapes,
         Block::STONE_SLAB.default_state.collision_shapes
     );
-    assert_eq!(state.get_sound_type().name, "CALCITE");
-    assert_eq!(state.id.to_block().hardness, 1.25);
+    assert_eq!(state.get_sound_type().name, "minecraft:calcite");
+    assert_eq!(block.hardness, 1.25);
     assert_eq!(block.blast_resistance, 0.75);
     assert_eq!(block.map_color, MapColor::TERRACOTTA_YELLOW.id);
     Ok(())

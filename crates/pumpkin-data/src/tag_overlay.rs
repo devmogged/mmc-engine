@@ -395,8 +395,14 @@ mod tests {
         assert!(!rule.admits("example:custom", true, || false, |_| false));
     }
 
+    // These tests replace the process-wide overlay, so they must not interleave.
+    static OVERLAY_WRITERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn overlay_additions_removals_members_and_epoch_advance() {
+        let _serial = OVERLAY_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = epoch();
         let mut added = HashMap::new();
         added.insert(
@@ -429,6 +435,9 @@ mod tests {
 
     #[test]
     fn overlay_index_and_epoch_refresh_are_exact() {
+        let _serial = OVERLAY_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut added = HashMap::new();
         added.insert(
             (RegistryKey::Block, 7),
