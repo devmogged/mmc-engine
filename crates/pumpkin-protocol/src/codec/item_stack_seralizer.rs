@@ -75,18 +75,59 @@ pub(super) fn vanilla_stack(stack: &ItemStack) -> Cow<'_, ItemStack> {
     view.set_data_component(ItemModelImpl {
         id: Cow::Borrowed(entry.item.registry_key),
     });
-    // Check the merged view so a synthetic custom name cannot mask either
-    // a registered item name or a name supplied by this particular stack.
-    let has_item_name_override = view
-        .patch
-        .iter()
-        .any(|(id, value)| *id == DataComponent::ItemName && value.is_some());
-    if !has_item_name_override && view.get_data_component::<CustomNameImpl>().is_none() {
+    if let Some(name) = wire_label_for_entry(stack, entry) {
         view.set_data_component(CustomNameImpl {
-            name: TextComponent::text(entry.display_name.to_owned()),
+            name: TextComponent::text(name.to_owned()),
         });
     }
     Cow::Owned(view)
+}
+
+/// Literal custom name synthesized for a registered item's vanilla carrier on the wire.
+/// It is presentation, not a player-authored name on the logical stack.
+#[must_use]
+pub fn implicit_wire_name(stack: &ItemStack) -> Option<&'static str> {
+    if stack.is_empty() || stack.item.id < Item::VANILLA_COUNT {
+        return None;
+    }
+    wire_label_for_entry(stack, pumpkin_data::content::item(stack.item.id)?)
+}
+
+fn wire_label_for_entry(
+    stack: &ItemStack,
+    entry: &pumpkin_data::content::ItemEntry,
+) -> Option<&'static str> {
+    // Match the writer's overlay order without projecting/copying any other component.
+    // An explicit removal is distinct from an absent patch and wins over defaults.
+    let patched = |id| {
+        stack
+            .patch
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, v)| v.is_some())
+            .or_else(|| {
+                entry
+                    .wire_defaults
+                    .iter()
+                    .any(|(key, _)| *key == id)
+                    .then_some(true)
+            })
+            .or_else(|| entry.wire_removals.contains(&id).then_some(false))
+    };
+    if patched(DataComponent::ItemName) == Some(true) {
+        return None;
+    }
+    let custom_name = patched(DataComponent::CustomName).unwrap_or_else(|| {
+        // Use the real vanilla carrier defaults, including startup overrides.
+        let base = ItemStack {
+            item: entry.carrier,
+            item_count: stack.item_count,
+            patch: Vec::new(),
+            uid: stack.uid,
+        };
+        base.has_custom_name()
+    });
+    (!custom_name).then_some(entry.display_name)
 }
 
 /// Encode an embedded Java packet stack with the same carrier as inventory packets.
@@ -1055,5 +1096,53 @@ impl From<Option<ItemStack>> for ItemStackOptionalTemplateSerializer<'_> {
             || ItemStackOptionalTemplateSerializer(Cow::Borrowed(ItemStack::EMPTY)),
             ItemStackOptionalTemplateSerializer::from,
         )
+    }
+}
+
+#[cfg(test)]
+mod implicit_name_tests {
+    use super::*;
+    use pumpkin_data::content::ItemEntry;
+
+    #[test]
+    fn anvil_echo_only_matches_a_real_synthesized_registered_name() {
+        static ITEM_NAME: ItemNameImpl = ItemNameImpl {
+            name: Cow::Borrowed("test.item"),
+        };
+        static WIRE_NAMES: [(DataComponent, &dyn DataComponentImpl); 1] =
+            [(DataComponent::ItemName, &ITEM_NAME)];
+        let mut entry = ItemEntry {
+            item: &Item::LEATHER_HELMET,
+            carrier: &Item::LEATHER_HELMET,
+            block: None,
+            display_name: "Registered helmet",
+            wire_defaults: &[],
+            wire_removals: &[],
+        };
+        let mut input = ItemStack::new(1, entry.item);
+        assert_eq!(implicit_wire_name(&input), None, "ordinary vanilla");
+        assert_eq!(
+            wire_label_for_entry(&input, &entry),
+            Some("Registered helmet")
+        );
+        input.set_custom_name("Keepsake".to_owned());
+        assert_eq!(
+            wire_label_for_entry(&input, &entry),
+            None,
+            "physically named"
+        );
+        input.remove_custom_name();
+        entry.wire_defaults = &WIRE_NAMES;
+        assert_eq!(
+            wire_label_for_entry(&input, &entry),
+            None,
+            "registered item-name override"
+        );
+        input.patch.push((DataComponent::ItemName, None));
+        assert_eq!(
+            wire_label_for_entry(&input, &entry),
+            Some("Registered helmet"),
+            "physical removal wins"
+        );
     }
 }

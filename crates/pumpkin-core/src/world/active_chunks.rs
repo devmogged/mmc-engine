@@ -14,6 +14,7 @@ pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
     pub loaded_active_chunks: FxHashSet<Vector2<i32>>,
     pub pending_post_processing: FxHashSet<Vector2<i32>>,
+    pub deferred_block_entity_migrations: FxHashSet<Vector2<i32>>,
     post_processing_neighbors: FxHashSet<Vector2<i32>>,
     pub unloaded_forced_entity_chunks: FxHashSet<Vector2<i32>>,
     pub dragon_arena_center: Option<Vector2<i32>>,

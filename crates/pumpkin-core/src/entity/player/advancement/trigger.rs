@@ -81,7 +81,6 @@ use std::sync::atomic::Ordering;
 
 #[derive(Clone)]
 pub enum AdvancementTrigger {
-    InventoryChanged,
     PlayerKilledEntity {
         entity_type_resource: String,
         horizontal_distance: f64,
@@ -286,7 +285,7 @@ impl Player {
         Self::dispatch_criterion_event(advancements, trigger_type, predicate_matcher);
     }
 
-    fn dispatch_criterion_event(
+    pub(super) fn dispatch_criterion_event(
         mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
@@ -508,50 +507,6 @@ impl Player {
             return;
         }
         match trigger {
-            AdvancementTrigger::InventoryChanged => {
-                let mut inventory_items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
-                let mut slots_full = 0;
-                let mut slots_empty = 0;
-                let mut slots_occupied = 0;
-
-                if let Ok(main_inv) = self.inventory.main_inventory.try_read() {
-                    for stack in main_inv.iter() {
-                        if stack.is_empty() {
-                            slots_empty += 1;
-                        } else {
-                            slots_occupied += 1;
-                            if stack.item_count >= 64 {
-                                slots_full += 1;
-                            }
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
-                        }
-                    }
-                }
-                if let Ok(equipment) = self.inventory.entity_equipment.try_lock() {
-                    for stack in equipment.equipment.values() {
-                        if !stack.is_empty() {
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
-                        }
-                    }
-                }
-
-                self.trigger_criterion_event("minecraft:inventory_changed", |cond| match cond {
-                    CriterionConditions::InventoryChanged(pred) => {
-                        pred.matches(&inventory_items, slots_full, slots_empty, slots_occupied)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
-            }
-
             AdvancementTrigger::Location => {
                 let pos = self.position();
                 let block_pos = BlockPos::new(
@@ -586,8 +541,11 @@ impl Player {
                             .map(|stack| stack.item.registry_key.to_string())
                     });
 
+                // Resolve the loaded piece list lazily, at most once for this player's
+                // event. Normal location criteria do not read any structure data.
+                let pieces = std::cell::OnceCell::new();
                 self.trigger_criterion_event("minecraft:location", |cond| match cond {
-                    CriterionConditions::Location(pred) => pred.matches(
+                    CriterionConditions::Location(pred) => pred.matches_here(
                         (pos.x, pos.y, pos.z),
                         Some(biome),
                         Some(dimension),
@@ -596,6 +554,21 @@ impl Player {
                         None,
                         stepping_block,
                         feet_item.as_deref(),
+                        |wanted| {
+                            pieces
+                                .get_or_init(|| {
+                                    let chunk = world
+                                        .level
+                                        .loaded_chunks
+                                        .get(&block_pos.chunk_position())
+                                        .map(|entry| entry.value().clone());
+                                    chunk.map_or_else(Vec::new, |chunk| {
+                                        chunk.structures_at_block(&block_pos)
+                                    })
+                                })
+                                .iter()
+                                .any(|id| wanted.matches_structure_id(id))
+                        },
                     ),
                     CriterionConditions::Custom { .. } => true,
                     _ => false,

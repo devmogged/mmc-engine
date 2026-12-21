@@ -9,6 +9,10 @@ use super::{
     LevelChannel,
 };
 use crate::chunk::io::Dirtiable;
+use crate::generation::structure::native::{
+    prepared::{Footprint, PreparedInput, read_decisions},
+    prepared_floors_enabled,
+};
 use crate::level::{Level, LoadedChunkChange, SnapshotEpochs, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
@@ -75,6 +79,7 @@ pub struct GenerationSchedule {
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
+    loaded_chunk_deltas: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     loaded_chunks_gen: Arc<std::sync::atomic::AtomicU64>,
     snapshot_epochs: Arc<SnapshotEpochs>,
     before_chunk_unload: Arc<std::sync::OnceLock<Box<crate::level::BeforeChunkUnload>>>,
@@ -140,6 +145,8 @@ impl GenerationSchedule {
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunk_deltas
+                .push(LoadedChunkChange::Loaded(pos));
             self.loaded_chunks_gen
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
         }
@@ -165,6 +172,8 @@ impl GenerationSchedule {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
             self.loaded_chunk_changes
+                .push(LoadedChunkChange::Unloaded(pos));
+            self.loaded_chunk_deltas
                 .push(LoadedChunkChange::Unloaded(pos));
             self.loaded_chunks_gen
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -217,6 +226,18 @@ impl GenerationSchedule {
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(gen_threads)
                         .thread_name(|i| format!("ChunkGen-{i}"))
+                        .start_handler(|_| {
+                            #[cfg(target_os = "linux")]
+                            {
+                                unsafe extern "C" {
+                                    fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                                }
+                                // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
+                                unsafe {
+                                    let _ = setpriority(0, 0, 10);
+                                }
+                            }
+                        })
                         .build()
                         .expect("Failed to build Chunk Generation ThreadPool"),
                 )
@@ -237,6 +258,7 @@ impl GenerationSchedule {
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
+                    loaded_chunk_deltas: level_sched.loaded_chunk_deltas.clone(),
                     loaded_chunks_gen: level_sched.loaded_chunks_gen.clone(),
                     snapshot_epochs: level_sched.snapshot_epochs.clone(),
                     before_chunk_unload: level_sched.before_chunk_unload.clone(),
@@ -865,6 +887,15 @@ impl GenerationSchedule {
             self.chunk_map.insert(pos, holder);
         }
 
+        self.extend_generation_dependencies(worklist);
+        self.queue_dirty = true;
+        true
+    }
+
+    fn extend_generation_dependencies(
+        &mut self,
+        mut worklist: std::collections::VecDeque<(ChunkPos, StagedChunkEnum, NodeKey)>,
+    ) {
         while let Some((pos, req_stage, dep_task)) = worklist.pop_front() {
             self.unload_chunks.remove(&pos);
             let mut holder = self.chunk_map.remove(&pos).unwrap_or_default();
@@ -895,9 +926,82 @@ impl GenerationSchedule {
             }
             self.chunk_map.insert(pos, holder);
         }
+    }
 
-        self.queue_dirty = true;
+    fn prepared_reads(&self, pos: ChunkPos) -> impl Iterator<Item = &Arc<Footprint>> {
+        self.chunk_map
+            .get(&pos)
+            .and_then(|holder| holder.chunk.as_ref())
+            .and_then(|chunk| match chunk {
+                Chunk::Proto(chunk) if chunk.stage == StagedChunkEnum::Carvers => {
+                    chunk.prepared_terrain.as_deref()
+                }
+                _ => None,
+            })
+            .into_iter()
+            .flat_map(|terrain| terrain.entries.values().map(|(footprint, _)| footprint))
+    }
+
+    fn wait_for_prepared_reads(&mut self, pos: ChunkPos, task: NodeKey) -> bool {
+        let mut missing: HashSetType<ChunkPos> = self
+            .prepared_reads(pos)
+            .flat_map(|f| f.chunks())
+            .filter(|p| {
+                self.chunk_map
+                    .get(p)
+                    .is_none_or(|h| h.current_stage < StagedChunkEnum::Carvers || h.chunk.is_none())
+            })
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        if let Some(node) = self.graph.nodes.get_mut(task) {
+            node.in_flight = false;
+        }
+        self.extend_generation_dependencies(
+            missing
+                .drain()
+                .map(|position| (position, StagedChunkEnum::Carvers, task))
+                .collect(),
+        );
         true
+    }
+
+    fn fill_prepared_reads(&self, pos: ChunkPos, cache: &mut Cache) {
+        for footprint in self.prepared_reads(pos) {
+            let input = PreparedInput::gather(footprint, |source| {
+                match self.chunk_map.get(&source).and_then(|h| h.chunk.as_ref()) {
+                    Some(Chunk::Proto(chunk)) => (
+                        chunk
+                            .prepared_decisions
+                            .iter()
+                            .find_map(|d| d.matching(footprint)),
+                        chunk
+                            .prepared_terrain
+                            .as_ref()
+                            .and_then(|map| map.fragment(footprint)),
+                    ),
+                    Some(Chunk::Level(chunk)) => (
+                        read_decisions(
+                            &chunk
+                                .preserved_tags
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        )
+                        .iter()
+                        .find_map(|d| d.matching(footprint)),
+                        None,
+                    ),
+                    None => (None, None),
+                }
+            });
+            if let Some(input) = input {
+                cache
+                    .prepared_floors
+                    .get_or_insert_with(Default::default)
+                    .insert(footprint.id, input);
+            }
+        }
     }
 
     fn recompute_dependency_stages(&mut self) {
@@ -916,6 +1020,17 @@ impl GenerationSchedule {
             }
             let start = *entry as u8 + 1;
             *entry = req;
+            if prepared_floors_enabled()
+                && start <= StagedChunkEnum::Features as u8
+                && req >= StagedChunkEnum::Features
+            {
+                worklist.extend(
+                    self.prepared_reads(pos)
+                        .flat_map(|f| f.chunks())
+                        .filter(|&read| read != pos)
+                        .map(|read| (read, StagedChunkEnum::Carvers)),
+                );
+            }
 
             // Only expand the stages that were not already accounted for.
             for i in start..=(req as u8) {
@@ -1970,12 +2085,20 @@ impl GenerationSchedule {
                             continue;
                         }
 
+                        let prepared =
+                            node.stage == StagedChunkEnum::Features && prepared_floors_enabled();
+                        if prepared && self.wait_for_prepared_reads(node.pos, task.1) {
+                            continue;
+                        }
                         let mut cache = Cache::new(
                             node.pos.x - write_radius,
                             node.pos.y - write_radius,
                             write_radius << 1 | 1,
                         );
 
+                        if prepared {
+                            self.fill_prepared_reads(node.pos, &mut cache);
+                        }
                         if node.stage == StagedChunkEnum::Surface {
                             let mut neighborhood =
                                 SurfaceBiomeNeighborhood::new(node.pos.x, node.pos.y);
@@ -2002,6 +2125,8 @@ impl GenerationSchedule {
                             ChunkPos::new(i32::MAX, i32::MAX),
                             StagedChunkEnum::None,
                         ));
+                        let mut occupy_targets: rustc_hash::FxHashSet<NodeKey> =
+                            rustc_hash::FxHashSet::default();
 
                         for dx in -write_radius..=write_radius {
                             for dy in -write_radius..=write_radius {
@@ -2035,7 +2160,9 @@ impl GenerationSchedule {
                                     if self.graph.nodes.contains_key(edge.to) {
                                         prev_edge = cur_edge;
                                         cur_edge = edge.next;
-                                        self.graph.add_edge(occupy, edge.to);
+                                        if occupy_targets.insert(edge.to) {
+                                            self.graph.add_edge(occupy, edge.to);
+                                        }
                                     } else {
                                         let next = edge.next;
                                         self.graph.edges.remove(cur_edge);

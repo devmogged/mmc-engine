@@ -290,6 +290,28 @@ pub fn is_nested_function_call() -> bool {
     FUNCTION_CHAIN_DEPTH.with(Cell::get) > 0
 }
 
+fn effect_tag_contains(
+    tags: &HashMap<String, tag_loader::DynamicTagEntry>,
+    tag: &str,
+    effect: &pumpkin_data::effect::StatusEffect,
+    depth: u8,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    let name = (!tag.contains(':')).then(|| format!("minecraft:{tag}"));
+    let Some(tag) = tags.get(name.as_deref().unwrap_or(tag)) else {
+        return false;
+    };
+    tag.operations().fold(false, |present, (value, remove)| {
+        let matches = value.strip_prefix('#').map_or_else(
+            || crate::entity::effect::resolve_status_effect(value) == Some(effect),
+            |nested| effect_tag_contains(tags, nested, effect, depth + 1),
+        );
+        if matches { !remove } else { present }
+    })
+}
+
 impl Default for DatapackManager {
     fn default() -> Self {
         Self::new()
@@ -680,27 +702,6 @@ impl DatapackManager {
         tag: &str,
         effect: &pumpkin_data::effect::StatusEffect,
     ) -> bool {
-        fn contains(
-            tags: &HashMap<String, tag_loader::DynamicTagEntry>,
-            tag: &str,
-            effect: &pumpkin_data::effect::StatusEffect,
-            depth: u8,
-        ) -> bool {
-            if depth > 32 {
-                return false;
-            }
-            let name = (!tag.contains(':')).then(|| format!("minecraft:{tag}"));
-            let Some(tag) = tags.get(name.as_deref().unwrap_or(tag)) else {
-                return false;
-            };
-            tag.operations().fold(false, |present, (value, remove)| {
-                let matches = value.strip_prefix('#').map_or_else(
-                    || crate::entity::effect::resolve_status_effect(value) == Some(effect),
-                    |nested| contains(tags, nested, effect, depth + 1),
-                );
-                if matches { !remove } else { present }
-            })
-        }
         let tags = self
             .tags
             .read()
@@ -708,7 +709,39 @@ impl DatapackManager {
         let Some(tags) = tags.get("mob_effect") else {
             return false;
         };
-        contains(tags, tag, effect, 0)
+        effect_tag_contains(tags, tag, effect, 0)
+    }
+
+    /// Stock 26.3 only knows the built-in effect registry. Keep empty tag names;
+    /// never send internal IDs for a server-only registered effect.
+    pub(crate) fn network_mob_effect_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
+        use pumpkin_data::effect::StatusEffect;
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tags) = tags.get("mob_effect") else {
+            return std::collections::BTreeMap::new();
+        };
+        let holders: std::collections::BTreeMap<_, _> = tags
+            .values()
+            .flat_map(|tag| &tag.values)
+            .filter_map(|name| {
+                StatusEffect::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+            })
+            .map(|effect| (u16::from(effect.id), effect))
+            .collect();
+        tags.keys()
+            .map(|name| {
+                let ids = holders
+                    .iter()
+                    .filter_map(|(&id, &effect)| {
+                        effect_tag_contains(tags, name, effect, 0).then_some(id)
+                    })
+                    .collect();
+                (name.clone(), ids)
+            })
+            .collect()
     }
 
     #[must_use]
@@ -3899,6 +3932,46 @@ fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
+
+    #[test]
+    fn client_effect_tags_project_registered_vanilla_holders_and_keep_empty_names() {
+        use pumpkin_data::effect::StatusEffect;
+        let manager = DatapackManager::default();
+        assert!(manager.network_mob_effect_tags().is_empty());
+        {
+            let mut all = manager
+                .tags
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let category = all.entry("mob_effect".into()).or_default();
+            for (name, json) in [
+                (
+                    "camp:base",
+                    r#"{"values":["minecraft:poison","slowness",{"id":"camp:missing","required":false}]}"#,
+                ),
+                (
+                    "camp:parent",
+                    r##"{"values":["#camp:base","minecraft:weakness"],"remove":["minecraft:weakness"]}"##,
+                ),
+                (
+                    "camp:empty",
+                    r#"{"values":[{"id":"camp:none","required":false}]}"#,
+                ),
+            ] {
+                tag_loader::insert_tag_json(name.into(), json, category);
+            }
+        }
+        let sets = manager.network_mob_effect_tags();
+        let mut held = vec![
+            u16::from(StatusEffect::POISON.id),
+            u16::from(StatusEffect::SLOWNESS.id),
+        ];
+        held.sort_unstable();
+        assert_eq!(sets["camp:parent"], held);
+        assert_eq!(sets["camp:base"], held);
+        assert!(sets["camp:empty"].is_empty());
+        assert!(!sets.contains_key("camp:unknown"));
+    }
 
     #[test]
     fn pack_json_bundle_round_trip_and_corrupt_rejection() {

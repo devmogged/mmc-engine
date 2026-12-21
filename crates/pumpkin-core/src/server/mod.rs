@@ -483,6 +483,18 @@ impl Server {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(compute_threads)
                 .thread_name(|i| format!("Compute-{i}"))
+                .start_handler(|_| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        unsafe extern "C" {
+                            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                        }
+                        // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
+                        unsafe {
+                            let _ = setpriority(0, 0, 10);
+                        }
+                    }
+                })
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
@@ -1449,12 +1461,25 @@ impl Server {
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
 
+        let players = self.get_all_players();
+        let mut effect_tags = None;
+        for player in &players {
+            if let Some(client) = player.client.java()
+                && client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
+            {
+                let sets = effect_tags
+                    .get_or_insert_with(|| self.datapack_manager.network_mob_effect_tags());
+                let _ = client.try_send_packet(
+                    &pumpkin_protocol::java::client::play::CUpdateTagsPlay::mob_effects(sets),
+                );
+            }
+        }
+        // A load function may grant an item that references a newly declared tag.
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
 
-        let players = self.get_all_players();
         for player in &players {
             player.reload_recipe_inputs(self);
         }

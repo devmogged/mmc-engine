@@ -180,6 +180,7 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) loaded_chunk_deltas: Arc<SegQueue<LoadedChunkChange>>,
     pub loaded_chunks_gen: Arc<AtomicU64>,
     pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
     pub(crate) block_io_lock: IOLock,
@@ -607,6 +608,7 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunk_deltas: Arc::new(SegQueue::new()),
             loaded_chunks_gen: Arc::new(AtomicU64::new(0)),
             snapshot_epochs: Arc::default(),
             block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
@@ -1084,6 +1086,44 @@ impl Level {
 
         for i in ticking_sections {
             let y_base = min_y + (i as i32 * 16);
+            if let crate::chunk::palette::PalettedContainer::Homogeneous(block_state_id) =
+                sections[i]
+            {
+                let tick_block =
+                    block_state_id != BlockStateId::AIR && has_random_ticks(block_state_id);
+                let tick_fluid =
+                    block_state_id != BlockStateId::AIR && has_random_ticking_fluid(block_state_id);
+                if !(tick_block || tick_fluid) {
+                    for _ in 0..samples_per_section {
+                        *lcg = lcg.wrapping_mul(3).wrapping_add(1_013_904_223);
+                    }
+                    continue;
+                }
+                let custom_block = tick_block && !block_state_id.is_vanilla();
+                let vanilla_tick_block = tick_block && !custom_block;
+                sections[i].sample_random_ticks(
+                    lcg,
+                    samples_per_section,
+                    |x_off, y_in, z_off, _| {
+                        let position = BlockPos::new(
+                            chunk_x_base + x_off as i32,
+                            y_base + y_in as i32,
+                            chunk_z_base + z_off as i32,
+                        );
+                        if custom_block {
+                            ticks.content_random_ticks.push((position, block_state_id));
+                        }
+                        if vanilla_tick_block || tick_fluid {
+                            ticks.random_ticks.push(RandomTickSample {
+                                position,
+                                tick_block: vanilla_tick_block,
+                                tick_fluid,
+                            });
+                        }
+                    },
+                );
+                continue;
+            }
             sections[i].sample_random_ticks(
                 lcg,
                 samples_per_section,
@@ -1158,7 +1198,7 @@ impl Level {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             random_ticks: if samples_per_section > 0 {
-                Vec::with_capacity(active_chunks.len() * 3)
+                Vec::with_capacity((active_chunks.len() / 16).max(64))
             } else {
                 Vec::new()
             },
@@ -1166,12 +1206,12 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            if active_chunks.len() >= 1024 {
+            if active_chunks.len() >= 256 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
                 let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
                 let batches: Vec<RandomTickBatch> = active_chunks
-                    .par_chunks(128)
+                    .par_chunks(64)
                     .enumerate()
                     .map(|(chunk_idx, slice)| {
                         let mut local = TickData {
@@ -1222,10 +1262,10 @@ impl Level {
                 .iter()
                 .map(|p| *p)
                 .collect();
-            if scheduled_chunk_pos.len() >= 128 {
+            if scheduled_chunk_pos.len() >= 2_048 {
                 use rayon::prelude::{ParallelIterator, ParallelSlice};
                 let batches: Vec<_> = scheduled_chunk_pos
-                    .par_chunks(64)
+                    .par_chunks(256)
                     .map(|slice| {
                         let mut local_block = Vec::new();
                         let mut local_fluid = Vec::new();
@@ -1367,6 +1407,8 @@ impl Level {
         {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunk_deltas
+                .push(LoadedChunkChange::Loaded(pos));
             self.loaded_chunks_gen.fetch_add(1, Ordering::Release);
         }
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
@@ -1506,6 +1548,10 @@ impl Level {
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+    }
+
+    pub fn drain_loaded_chunk_deltas(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
+        std::iter::from_fn(|| self.loaded_chunk_deltas.pop())
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {

@@ -1,4 +1,5 @@
 mod disk;
+pub(super) mod inventory;
 pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;

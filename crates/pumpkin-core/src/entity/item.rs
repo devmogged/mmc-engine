@@ -1513,8 +1513,6 @@ impl EntityBase for ItemEntity {
         };
 
         if inserted || player.is_creative() {
-            player.inventory_changed.store(true, Ordering::Relaxed);
-
             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when
             // only part fit, so the rest is counted again on the next touch. Here only the removed part counts.
             // A creative stack that fit nowhere is voided, so `count_after` is already 0.

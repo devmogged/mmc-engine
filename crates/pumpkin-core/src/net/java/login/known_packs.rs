@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_util::version::JavaMinecraftVersion;
 
 impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
@@ -25,6 +26,11 @@ impl PendingConnection {
         let item_tags = server.datapack_manager.network_item_tags();
         let enchantment_tags = server.datapack_manager.network_enchantment_tags();
         let banner_pattern_tags = server.datapack_manager.network_banner_pattern_tags();
+        let mob_effect_tags = if self.version.load() == JavaMinecraftVersion::V_26_3 {
+            server.datapack_manager.network_mob_effect_tags()
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let damage_type_tags = server.datapack_manager.network_damage_type_tags();
         self.send_packet_now(
             &CUpdateTags::new(&tags)
@@ -32,6 +38,7 @@ impl PendingConnection {
                 .with_item_tags(&item_tags)
                 .with_enchantment_tags(&enchantment_tags)
                 .with_banner_pattern_tags(&banner_pattern_tags)
+                .with_mob_effect_tags(&mob_effect_tags)
                 .with_damage_type_tags(&damage_type_tags),
         )
         .await;

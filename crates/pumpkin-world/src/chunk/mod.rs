@@ -81,6 +81,7 @@ pub enum CompressionError {
 }
 
 pub mod post_processing;
+mod structure_locations;
 
 /// Persisted snapshot of generated structure starts referenced by a chunk.
 pub const STRUCTURE_BOUNDS_TAG: &str = "PumpkinStructureBounds";
@@ -122,6 +123,23 @@ pub(crate) fn encode_structure_bounds<'a>(
         }
         let mut entry = NbtCompound::new();
         entry.put_string("id", key.to_name().to_owned());
+        if matches!(key, StructureKeys::Custom(_)) {
+            // Old custom rows contain scheduling geometry only. Unchanged static pieces
+            // can reuse the existing array; shifted or declined native pieces cannot.
+            entry.put_bool("location_resolved", true);
+            let locations = || {
+                guard.pieces.iter().map(|piece| {
+                    crate::generation::structure::native::location_bounds(piece.as_ref())
+                })
+            };
+            if !locations()
+                .zip(&guard.pieces)
+                .all(|(actual, piece)| actual == Some(piece.bounding_box()))
+            {
+                let actual = locations().flatten().flat_map(coordinates).collect();
+                entry.put("location_pieces", NbtTag::IntArray(actual));
+            }
+        }
         entry.put("boxes", NbtTag::IntArray(boxes));
         entries.push(NbtTag::Compound(entry));
     }
@@ -367,6 +385,8 @@ pub struct ChunkSections {
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     randomly_ticking_mask: RandomTickMask,
+    pub(crate) contact_hazard_known: AtomicU64,
+    pub(crate) contact_hazard_bits: AtomicU64,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -748,6 +768,57 @@ impl ChunkSections {
         self.randomly_ticking_mask.update(section_index, ticking);
     }
 
+    #[inline]
+    fn invalidate_contact_hazard_section(&self, section_index: usize) {
+        if section_index < 64 {
+            let bit = 1u64 << section_index;
+            if (self.contact_hazard_known.load(Ordering::Relaxed) & bit) != 0 {
+                self.contact_hazard_known.fetch_and(!bit, Ordering::Release);
+            }
+        }
+    }
+
+    /// Returns whether `section_index` contains any block matching `predicate`,
+    /// caching the result per section until a block write invalidates that section.
+    /// Callers must pass a consistent predicate over the chunk's lifetime.
+    pub fn section_has_contact_hazard(
+        &self,
+        section_index: usize,
+        predicate: impl Fn(BlockStateId) -> bool,
+    ) -> bool {
+        if section_index < 64 {
+            let bit = 1u64 << section_index;
+            if (self.contact_hazard_known.load(Ordering::Acquire) & bit) != 0 {
+                return (self.contact_hazard_bits.load(Ordering::Acquire) & bit) != 0;
+            }
+            let blocks = self
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let has = blocks
+                .get(section_index)
+                .is_none_or(|palette| palette.contains_matching(predicate));
+            // Keep `blocks` read guard held while publishing so writers holding
+            // `block_sections.write()` cannot race with invalidation.
+            if has {
+                self.contact_hazard_bits.fetch_or(bit, Ordering::Release);
+            } else {
+                self.contact_hazard_bits.fetch_and(!bit, Ordering::Release);
+            }
+            self.contact_hazard_known.fetch_or(bit, Ordering::Release);
+            drop(blocks);
+            has
+        } else {
+            let blocks = self
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            blocks
+                .get(section_index)
+                .is_none_or(|palette| palette.contains_matching(predicate))
+        }
+    }
+
     #[must_use]
     pub fn new(num_sections: usize, min_y: i32) -> Self {
         let block_sections = vec![BlockPalette::default(); num_sections].into_boxed_slice();
@@ -760,6 +831,8 @@ impl ChunkSections {
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: AtomicU64::new(0),
+            contact_hazard_bits: AtomicU64::new(0),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -785,6 +858,8 @@ impl ChunkSections {
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: AtomicU64::new(0),
+            contact_hazard_bits: AtomicU64::new(0),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -804,6 +879,110 @@ impl ChunkSections {
             let relative_y = y as usize;
             self.get_relative_block(relative_x, relative_y, relative_z)
         }
+    }
+
+    /// Reads multiple `(relative_x, absolute_y, relative_z)` positions under a single
+    /// `block_sections` read lock.
+    pub fn get_blocks_absolute_y(
+        &self,
+        coords: &[(usize, i32, usize)],
+        out: &mut [Option<BlockStateId>],
+    ) {
+        debug_assert_eq!(coords.len(), out.len());
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let min_y = self.min_y;
+        for (&(rx, y, rz), slot) in coords.iter().zip(out.iter_mut()) {
+            let rel = y - min_y;
+            *slot = if rel < 0 {
+                None
+            } else {
+                let rel_y = rel as usize;
+                let idx = rel_y >> 4;
+                sections.get(idx).map(|s| s.get(rx, rel_y & 15, rz))
+            };
+        }
+    }
+
+    /// Reads `(y - 1, y, y + 1)` under a single `block_sections` read lock.
+    #[must_use]
+    pub fn get_block_column_3_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> (
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+        Option<BlockStateId>,
+    ) {
+        let rel = y - self.min_y;
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rel > 0 {
+            let u = rel as usize;
+            let sec = u >> 4;
+            let in_sec = u & 15;
+            if in_sec > 0 && in_sec < 15 && sec < sections.len() {
+                let palette = &sections[sec];
+                return (
+                    Some(palette.get(relative_x, in_sec - 1, relative_z)),
+                    Some(palette.get(relative_x, in_sec, relative_z)),
+                    Some(palette.get(relative_x, in_sec + 1, relative_z)),
+                );
+            }
+        }
+        let read_at = |ry: i32| -> Option<BlockStateId> {
+            if ry < 0 {
+                return None;
+            }
+            let u = ry as usize;
+            sections
+                .get(u >> 4)
+                .map(|palette| palette.get(relative_x, u & 15, relative_z))
+        };
+        (read_at(rel - 1), read_at(rel), read_at(rel + 1))
+    }
+
+    /// Reads `(y, y + 1)` under a single `block_sections` read lock.
+    #[must_use]
+    pub fn get_block_pair_up_absolute_y(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+    ) -> (Option<BlockStateId>, Option<BlockStateId>) {
+        let rel = y - self.min_y;
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if rel >= 0 {
+            let u = rel as usize;
+            let sec = u >> 4;
+            let in_sec = u & 15;
+            if in_sec < 15 && sec < sections.len() {
+                let palette = &sections[sec];
+                return (
+                    Some(palette.get(relative_x, in_sec, relative_z)),
+                    Some(palette.get(relative_x, in_sec + 1, relative_z)),
+                );
+            }
+        }
+        let read_at = |ry: i32| -> Option<BlockStateId> {
+            if ry < 0 {
+                return None;
+            }
+            let u = ry as usize;
+            sections
+                .get(u >> 4)
+                .map(|palette| palette.get(relative_x, u & 15, relative_z))
+        };
+        (read_at(rel), read_at(rel + 1))
     }
 
     /// Visit every block in a chunk-local `[min_rx..=max_rx, min_y..=max_y, min_rz..=max_rz]`
@@ -1100,6 +1279,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.invalidate_contact_hazard_section(section_index);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1394,6 +1574,8 @@ impl ChunkData {
             if let Some(section) = sections.get_mut(section_index) {
                 let replaced_id = section.set(rel_x, sub_y, rel_z, new_state_id);
                 if replaced_id != new_state_id {
+                    self.section
+                        .invalidate_contact_hazard_section(section_index);
                     modified = true;
                     changed_columns.insert((rel_x, rel_z));
                     if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))

@@ -472,7 +472,7 @@ impl AttributeRegistry {
     }
 }
 
-use std::sync::{LockResult, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{LockResult, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Lazy, lock-free-on-unmodified-reads attribute storage for `LivingEntity`.
 pub struct LazyAttributes {
@@ -480,6 +480,9 @@ pub struct LazyAttributes {
     default_mask: u64,
     initialized: AtomicBool,
     dirty: AtomicBool,
+    write_gen: AtomicU64,
+    cache_gen: AtomicU64,
+    cached_values: OnceLock<Box<[AtomicU64; 64]>>,
     inner: RwLock<FxHashMap<u8, AttributeInstance>>,
 }
 
@@ -497,8 +500,34 @@ impl LazyAttributes {
             default_mask,
             initialized: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
+            write_gen: AtomicU64::new(1),
+            cache_gen: AtomicU64::new(0),
+            cached_values: OnceLock::new(),
             inner: RwLock::new(FxHashMap::default()),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refresh_cache_and_get(&self, attribute: &Attributes) -> f64 {
+        let map = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        let epoch = self.write_gen.load(Ordering::Acquire);
+        let cache = self
+            .cached_values
+            .get_or_init(|| Box::new(std::array::from_fn(|_| AtomicU64::new(0))));
+        for attr in Attributes::ALL {
+            let val = map.get(&attr.id).map_or(attr.default_value, |instance| {
+                instance.sanitized_value(attr)
+            });
+            if usize::from(attr.id) < 64 {
+                cache[usize::from(attr.id)].store(val.to_bits(), Ordering::Relaxed);
+            }
+        }
+        self.cache_gen.store(epoch, Ordering::Release);
+        map.get(&attribute.id)
+            .map_or(attribute.default_value, |instance| {
+                instance.sanitized_value(attribute)
+            })
     }
 
     #[inline]
@@ -592,6 +621,7 @@ impl LazyAttributes {
     pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>>> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         self.ensure_initialized_locked(&mut guard);
+        self.write_gen.fetch_add(1, Ordering::Release);
         self.dirty.store(true, Ordering::Release);
         Ok(guard)
     }
@@ -599,6 +629,7 @@ impl LazyAttributes {
     pub fn write_ignore_poison(&self) -> RwLockWriteGuard<'_, FxHashMap<u8, AttributeInstance>> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         self.ensure_initialized_locked(&mut guard);
+        self.write_gen.fetch_add(1, Ordering::Release);
         self.dirty.store(true, Ordering::Release);
         guard
     }
@@ -613,6 +644,16 @@ impl LazyAttributes {
     pub fn get_value(&self, attribute: &Attributes) -> f64 {
         if !self.initialized.load(Ordering::Acquire) {
             return attribute.sanitize_value(self.default_base(attribute));
+        }
+        let id = usize::from(attribute.id);
+        if id < 64 {
+            let epoch = self.write_gen.load(Ordering::Acquire);
+            if self.cache_gen.load(Ordering::Acquire) == epoch
+                && let Some(cache) = self.cached_values.get()
+            {
+                return f64::from_bits(cache[id].load(Ordering::Relaxed));
+            }
+            return self.refresh_cache_and_get(attribute);
         }
         let map = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         map.get(&attribute.id)

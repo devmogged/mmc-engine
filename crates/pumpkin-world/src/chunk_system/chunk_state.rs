@@ -350,6 +350,7 @@ impl Chunk {
         let mut proto_chunk = *proto_chunk_box;
         proto_chunk.store_generation_metadata();
 
+        let early_raw = proto_chunk.save_early_raw();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
         let sections = Self::build_level_sections(&proto_chunk, dimension);
         proto_chunk.ensure_light_initialized();
@@ -371,6 +372,20 @@ impl Chunk {
 
         // Generation metadata and data carried from a demoted chunk survive the upgrade.
         let mut preserved_tags = std::mem::take(&mut proto_chunk.preserved_tags);
+        // Rewrite our generation tags so stale copies from the load do not outlive their stage.
+        preserved_tags
+            .child_tags
+            .remove(crate::generation::structure::native::raw::TAG);
+        preserved_tags
+            .child_tags
+            .remove(crate::generation::structure::native::prepared::DECISIONS_TAG);
+        if let Some(early_raw) = early_raw {
+            preserved_tags.put_compound(crate::generation::structure::native::raw::TAG, early_raw);
+        }
+        crate::generation::structure::native::prepared::write_decisions(
+            &mut preserved_tags,
+            &proto_chunk.prepared_decisions,
+        );
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
             let collectors = || {
                 proto_chunk

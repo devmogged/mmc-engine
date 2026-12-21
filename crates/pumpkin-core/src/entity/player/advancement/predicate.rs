@@ -148,6 +148,18 @@ pub struct TagOrIdMatcher {
 }
 
 impl TagOrIdMatcher {
+    /// A baked tag table cannot prove membership after a data pack replaces a
+    /// worldgen structure tag. Only literal identifiers have authoritative matches here.
+    #[must_use]
+    pub(super) fn matches_structure_id(&self, actual: &str) -> bool {
+        fn parts(id: &str) -> (&str, &str) {
+            id.split_once(':').unwrap_or(("minecraft", id))
+        }
+        self.patterns
+            .iter()
+            .any(|id| !id.starts_with('#') && parts(id) == parts(actual))
+    }
+
     #[must_use]
     pub fn matches(&self, registry_key: RegistryKey, actual: &str) -> bool {
         if self.patterns.is_empty() {
@@ -173,6 +185,45 @@ impl TagOrIdMatcher {
             }
             _ => None,
         }
+    }
+}
+
+#[test]
+fn structure_location_requires_an_exact_direct_id() {
+    let match_id = |value: serde_json::Value, actual: &str| {
+        let pred = LocationPredicate::from_value(&serde_json::json!({
+            "location": {"structures": value}
+        }));
+        pred.matches_here(
+            (0., 0., 0.),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            |wanted| wanted.matches_structure_id(actual),
+        )
+    };
+    assert!(match_id(
+        serde_json::json!(["other:cabin", "ac:cabin"]),
+        "ac:cabin"
+    ));
+    assert!(match_id(
+        serde_json::json!("fortress"),
+        "minecraft:fortress"
+    ));
+    for value in [
+        serde_json::json!("other:cabin"),
+        serde_json::json!("cabin"),
+        serde_json::json!("minecraft:ac:cabin"),
+        serde_json::json!("#ac:cabin"),
+        serde_json::json!([]),
+        serde_json::json!(null),
+        serde_json::json!(["ac:cabin", 3]),
+    ] {
+        assert!(!match_id(value, "ac:cabin"));
     }
 }
 
@@ -284,6 +335,7 @@ impl InventoryChangedPredicate {
     pub fn matches(
         &self,
         inventory: &[InventoryItemSnapshot<'_>],
+        changed: &[InventoryItemSnapshot<'_>],
         slots_full: usize,
         slots_empty: usize,
         slots_occupied: usize,
@@ -306,8 +358,15 @@ impl InventoryChangedPredicate {
             }
         }
 
+        // A single predicate is about the actual changed nonempty stack, not an unrelated
+        // matching stack still in the bag. Multiple predicates describe the whole inventory.
+        let candidates = if self.items.len() == 1 {
+            changed
+        } else {
+            inventory
+        };
         for item_pred in &self.items {
-            let matched = inventory
+            let matched = candidates
                 .iter()
                 .any(|(key, count, enchants)| item_pred.matches(key, *count, enchants));
             if !matched {
@@ -354,7 +413,7 @@ pub struct LocationPredicate {
     pub block: Option<TagOrIdMatcher>,
     pub can_see_sky: Option<bool>,
     pub smokey: Option<bool>,
-    pub structure: Option<String>,
+    pub structure: Option<TagOrIdMatcher>,
     pub stepping_on: Option<TagOrIdMatcher>,
     pub feet_item: Option<TagOrIdMatcher>,
 }
@@ -372,6 +431,32 @@ impl LocationPredicate {
         smokey: Option<bool>,
         stepping_block: Option<&str>,
         feet_item: Option<&str>,
+    ) -> bool {
+        self.matches_here(
+            pos,
+            biome,
+            dimension,
+            step_block,
+            can_see_sky,
+            smokey,
+            stepping_block,
+            feet_item,
+            |_| false,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn matches_here(
+        &self,
+        pos: (f64, f64, f64),
+        biome: Option<&str>,
+        dimension: Option<&str>,
+        step_block: Option<&str>,
+        can_see_sky: Option<bool>,
+        smokey: Option<bool>,
+        stepping_block: Option<&str>,
+        feet_item: Option<&str>,
+        in_structure: impl FnOnce(&TagOrIdMatcher) -> bool,
     ) -> bool {
         if let Some(x) = &self.x
             && !x.matches(pos.0)
@@ -438,7 +523,9 @@ impl LocationPredicate {
         {
             return false;
         }
-        self.structure.is_none()
+        self.structure
+            .as_ref()
+            .is_none_or(|wanted| !wanted.patterns.is_empty() && in_structure(wanted))
     }
 
     #[must_use]
@@ -491,9 +578,12 @@ impl LocationPredicate {
         let structure = loc_map
             .get("structures")
             .or_else(|| loc_map.get("structure"))
-            .map(|v| {
-                v.as_str()
-                    .map_or_else(|| v.to_string(), ToString::to_string)
+            .map(|v| match v {
+                Value::String(_) => TagOrIdMatcher::from_value(v).unwrap_or_default(),
+                Value::Array(ids) if ids.iter().all(Value::is_string) => {
+                    TagOrIdMatcher::from_value(v).unwrap_or_default()
+                }
+                _ => TagOrIdMatcher::default(),
             });
 
         let player_pred = map.get("player").and_then(|p| p.get("predicate"));
@@ -2170,7 +2260,9 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
                 }),
                 can_see_sky: l.can_see_sky,
                 smokey: l.smokey,
-                structure: l.structure.map(ToString::to_string),
+                structure: l.structure.map(|id| TagOrIdMatcher {
+                    patterns: vec![id.to_string()],
+                }),
                 stepping_on: l.stepping_on.map(|b| TagOrIdMatcher {
                     patterns: vec![b.to_string()],
                 }),
@@ -2864,12 +2956,14 @@ pub fn matches_item(
 pub fn matches_inventory_condition(
     cond: &Value,
     inventory: &[InventoryItemSnapshot<'_>],
+    changed: &[InventoryItemSnapshot<'_>],
     slots_full: usize,
     slots_empty: usize,
     slots_occupied: usize,
 ) -> bool {
     InventoryChangedPredicate::from_value(cond).matches(
         inventory,
+        changed,
         slots_full,
         slots_empty,
         slots_occupied,
@@ -2887,13 +2981,13 @@ pub fn matches_location_condition(
     pos: (f64, f64, f64),
     biome: Option<&str>,
     dimension: Option<&str>,
-    _features: &[&str],
+    structures: &[&str],
     can_see_sky: Option<bool>,
     step_block: Option<&str>,
     feet_item: Option<&str>,
     _is_sneaking: bool,
 ) -> bool {
-    LocationPredicate::from_value(cond).matches(
+    LocationPredicate::from_value(cond).matches_here(
         pos,
         biome,
         dimension,
@@ -2902,6 +2996,7 @@ pub fn matches_location_condition(
         None,
         step_block,
         feet_item,
+        |wanted| structures.iter().any(|id| wanted.matches_structure_id(id)),
     )
 }
 

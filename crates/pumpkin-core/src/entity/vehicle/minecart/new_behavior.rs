@@ -249,6 +249,7 @@ impl AbstractMinecart {
             has_halted: false,
             has_boosted: false,
         };
+        let mut native_visited = Vec::new();
         while iteration.should_iterate() && entity.is_alive() {
             let initial = entity.velocity.load();
             let (pos, rail) = self.current_rail(world);
@@ -271,8 +272,15 @@ impl AbstractMinecart {
                         velocity.horizontal_length() - initial.horizontal_length();
                 }
                 entity.velocity.store(velocity);
+                let from = rail.native_axis.map(|_| entity.pos.load());
                 iteration.movement_left =
                     self.step_along_track(caller, world, rail, iteration.movement_left);
+                if let Some(from) = from
+                    && !native_visited.contains(&rail.pos)
+                {
+                    native_visited.push(rail.pos);
+                    self.native_rail_pass(world, rail, from);
+                }
             } else {
                 self.come_off_track(caller);
                 iteration.movement_left = 0.0;
@@ -484,6 +492,7 @@ impl AbstractMinecart {
         if in_hill {
             let (block, state) = world.get_block_and_state_id(&BlockPos::floored_v(new_position));
             if let Some(new_shape) = crate::block::blocks::redstone::rails::rail_shape(block, state)
+                .or_else(|| super::registered_rail_axis(state).map(super::NativeRailAxis::shape))
                 && self.rest_at_v_shape(rail.shape, new_shape)
             {
                 return 0.0;

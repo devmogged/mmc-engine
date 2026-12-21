@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::Ordering},
 };
 
 use crossbeam::atomic::AtomicCell;
@@ -11,10 +11,11 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     particle::Particle,
-    potion::Potion,
+    potion::{Effect, Potion},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList;
+use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 
 use crate::{
     entity::{Entity, EntityBase, projectile::owner::EntityReference},
@@ -68,9 +69,230 @@ pub struct AreaEffectCloudEntity {
     pub owner: EntityReference,
     potion_duration_scale: AtomicCell<f32>,
     particle_power: AtomicCell<f32>,
+    registered: OnceLock<RegisteredCloudEffect>,
+}
+
+/// Explicit read-only input to the native registered-effect cloud actor.
+pub struct RegisteredCloudSpec {
+    /// Flags are fixed for this actor and reload: non-ambient, particles and
+    /// icon visible, no blend. Other flag combinations are not admitted.
+    pub effect: Effect,
+    pub effect_id: String,
+    pub color: u32,
+    pub lifetime: i32,
+    pub radius: f32,
+    pub wait: i32,
+    pub reapply: i32,
+}
+
+struct RegisteredCloudEffect {
+    effect: Effect,
+    id: String,
+    color: u32,
+}
+
+impl RegisteredCloudSpec {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        !self.effect.effect_type.instantaneous
+            && !self.effect.ambient
+            && self.effect.show_particles
+            && self.effect.show_icon
+            && !self.effect.blend
+            && self.effect.effect_type.minecraft_name == self.effect_id
+            && !self.effect_id.is_empty()
+            && self.effect_id.len() <= 256
+            && self.color <= 0x00ff_ffff
+            && (1..=72_000).contains(&self.effect.duration)
+            && (1..=72_000).contains(&self.lifetime)
+            && (0..self.lifetime).contains(&self.wait)
+            && (1..=1200).contains(&self.reapply)
+            && (0.5..=32.0).contains(&self.radius)
+    }
+}
+
+fn cloud_tracker_is_waiting(wait: i32, saved_age: Option<i32>) -> bool {
+    saved_age.unwrap_or_default() < wait
 }
 
 impl AreaEffectCloudEntity {
+    /// Create a managed cloud without publishing it to the world.
+    pub fn create_registered(
+        entity: Entity,
+        spec: RegisteredCloudSpec,
+    ) -> Option<Arc<dyn EntityBase>> {
+        if !spec.valid() {
+            return None;
+        }
+        let cloud = Self::create(
+            entity,
+            ItemStack::EMPTY.clone(),
+            Vec::new(),
+            spec.lifetime,
+            spec.radius,
+            spec.reapply,
+            spec.wait,
+            0.0,
+            0,
+        );
+        let cloud_data = cloud.cast_any().downcast_ref::<Self>()?;
+        cloud_data
+            .registered
+            .set(RegisteredCloudEffect {
+                effect: spec.effect,
+                id: spec.effect_id,
+                color: spec.color,
+            })
+            .ok()?;
+        Some(cloud)
+    }
+
+    fn apply_registered(&self, registered: &RegisteredCloudEffect, radius: f64) {
+        let pos = self.entity.pos.load();
+        let aabb = BoundingBox::new(
+            Vector3::new(pos.x - radius, pos.y, pos.z - radius),
+            Vector3::new(pos.x + radius, pos.y + 0.5, pos.z + radius),
+        );
+        let world = self.entity.world.load();
+        let reapply = *self
+            .reapplication_delay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for candidate in world.get_all_at_box(&aabb) {
+            if candidate.is_spectator() || !candidate.get_entity().is_alive() {
+                continue;
+            }
+            let Some(living) = candidate.get_living_entity() else {
+                continue;
+            };
+            let id = candidate.get_entity().entity_id;
+            let nearby = candidate.get_entity().pos.load();
+            if (nearby.x - pos.x).powi(2) + (nearby.z - pos.z).powi(2) > radius * radius {
+                continue;
+            }
+            {
+                let mut victims = self
+                    .reapplication_map
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if victims.contains_key(&id) {
+                    continue;
+                }
+                victims.insert(id, reapply)
+            };
+            living.add_effect_with_source(registered.effect.clone(), Some(self));
+        }
+    }
+
+    fn write_registered_nbt(&self, nbt: &mut NbtCompound) {
+        let Some(registered) = self.registered.get() else {
+            return;
+        };
+        let mut data = NbtCompound::new();
+        data.put_string("Effect", registered.id.clone());
+        data.put_int("EffectDuration", registered.effect.duration);
+        data.put_int("Amplifier", i32::from(registered.effect.amplifier));
+        data.put_int(
+            "Age",
+            *self.age.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        data.put_int(
+            "Lifetime",
+            *self.duration.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        data.put_int(
+            "Wait",
+            *self
+                .wait_time
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        data.put_int(
+            "Reapply",
+            *self
+                .reapplication_delay
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        data.put_int("Color", registered.color as i32);
+        data.put_float(
+            "Radius",
+            *self.radius.lock().unwrap_or_else(PoisonError::into_inner),
+        );
+        data.put_float(
+            "RadiusPerTick",
+            *self
+                .radius_on_tick
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        nbt.put_compound("moddedmc:registered_cloud", data);
+    }
+
+    fn read_registered_nbt(&self, nbt: &NbtCompound) {
+        let Some(data) = nbt.get_compound("moddedmc:registered_cloud") else {
+            return;
+        };
+        let parsed = (|| {
+            let id = data.get_string("Effect")?;
+            let effect_type = super::effect::resolve_status_effect(id)?;
+            let age = data.get_int("Age")?;
+            let delta = data.get_float("RadiusPerTick")?;
+            let spec = RegisteredCloudSpec {
+                effect: Effect {
+                    effect_type,
+                    duration: data.get_int("EffectDuration")?,
+                    amplifier: u8::try_from(data.get_int("Amplifier")?).ok()?,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                effect_id: id.to_owned(),
+                color: u32::try_from(data.get_int("Color")?).ok()?,
+                lifetime: data.get_int("Lifetime")?,
+                radius: data.get_float("Radius")?,
+                wait: data.get_int("Wait")?,
+                reapply: data.get_int("Reapply")?,
+            };
+            (spec.valid()
+                && (0..spec.lifetime.saturating_add(spec.wait)).contains(&age)
+                && (-32.0..=0.0).contains(&delta))
+            .then_some((spec, age, delta))
+        })();
+        let Some((spec, age, delta)) = parsed else {
+            // Do not silently resurrect invalid registered data as a stock cloud.
+            *self.duration.lock().unwrap_or_else(PoisonError::into_inner) = 0;
+            return;
+        };
+        if self
+            .registered
+            .set(RegisteredCloudEffect {
+                effect: spec.effect,
+                id: spec.effect_id,
+                color: spec.color,
+            })
+            .is_err()
+        {
+            return;
+        }
+        *self.radius.lock().unwrap_or_else(PoisonError::into_inner) = spec.radius;
+        *self.duration.lock().unwrap_or_else(PoisonError::into_inner) = spec.lifetime;
+        *self.age.lock().unwrap_or_else(PoisonError::into_inner) = age;
+        *self
+            .wait_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = spec.wait;
+        *self
+            .reapplication_delay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = spec.reapply;
+        *self
+            .radius_on_tick
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = delta;
+    }
+
     fn effect_color(effects: &[EffectEntry]) -> i32 {
         let mut rgb = [0i64; 3];
         let mut total = 0i64;
@@ -120,6 +342,7 @@ impl AreaEffectCloudEntity {
             potion_duration_scale: AtomicCell::new(1.0),
             particle_power: AtomicCell::new(1.0),
             owner: EntityReference::none(),
+            registered: OnceLock::new(),
         }
     }
 
@@ -322,6 +545,7 @@ impl EntityBase for AreaEffectCloudEntity {
                 nbt.put_compound("potion_contents", potion);
             }
         }
+        self.write_registered_nbt(nbt);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -391,6 +615,7 @@ impl EntityBase for AreaEffectCloudEntity {
             .item_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = stack;
+        self.read_registered_nbt(nbt);
         self.init_data_tracker();
     }
 
@@ -412,11 +637,15 @@ impl EntityBase for AreaEffectCloudEntity {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
 
-        let color = stack
-            .get_data_component::<PotionContentsImpl>()
-            .and_then(|pc| pc.custom_color)
-            .unwrap_or_else(|| Self::effect_color(&effects))
-            | (0xFFi32 << 24);
+        let color = self.registered.get().map_or_else(
+            || {
+                stack
+                    .get_data_component::<PotionContentsImpl>()
+                    .and_then(|pc| pc.custom_color)
+                    .unwrap_or_else(|| Self::effect_color(&effects))
+            },
+            |registered| registered.color as i32,
+        ) | (0xFFi32 << 24);
 
         let meta = if stack.item.id == Item::DRAGON_BREATH.id {
             ParticleMeta {
@@ -448,7 +677,10 @@ impl EntityBase for AreaEffectCloudEntity {
             .wait_time
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let is_waiting = *self.age.lock().unwrap_or_else(PoisonError::into_inner) < wait_time;
+        let is_waiting = cloud_tracker_is_waiting(
+            wait_time,
+            Some(*self.age.lock().unwrap_or_else(PoisonError::into_inner)),
+        );
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::area_effect_cloud::WAITING,
             is_waiting,
@@ -508,6 +740,11 @@ impl EntityBase for AreaEffectCloudEntity {
         }
 
         if age % 5 != 0 {
+            return;
+        }
+        if let Some(registered) = self.registered.get() {
+            let radius = *self.radius.lock().unwrap_or_else(PoisonError::into_inner);
+            self.apply_registered(registered, f64::from(radius));
             return;
         }
         let effects = self
@@ -647,4 +884,62 @@ impl EntityBase for AreaEffectCloudEntity {
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+#[test]
+fn registered_cloud_accepts_exact_timed_effect_and_rejects_invalid_config() {
+    let mut definition = StatusEffect::POISON.clone();
+    definition.minecraft_name = "test:precise_cloud";
+    let custom = super::effect::register_custom_effect(definition).unwrap();
+    let mut spec = RegisteredCloudSpec {
+        effect: Effect {
+            effect_type: custom,
+            duration: 9600,
+            amplifier: 1,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        },
+        effect_id: "test:precise_cloud".into(),
+        color: 7_853_582,
+        lifetime: 12_000,
+        radius: 2.0,
+        wait: 0,
+        reapply: 20,
+    };
+    assert!(spec.valid());
+    spec.effect.ambient = true;
+    assert!(!spec.valid());
+    spec.effect.ambient = false;
+    spec.effect.show_particles = false;
+    assert!(!spec.valid());
+    spec.effect.show_particles = true;
+    spec.effect.show_icon = false;
+    assert!(!spec.valid());
+    spec.effect.show_icon = true;
+    spec.effect.blend = true;
+    assert!(!spec.valid());
+    spec.effect.blend = false;
+    assert!(std::ptr::eq(
+        super::effect::resolve_status_effect(&spec.effect_id).unwrap(),
+        custom
+    ));
+    spec.radius = f32::NAN;
+    assert!(!spec.valid());
+    spec.radius = 2.0;
+    spec.effect_id = "test:wrong_effect".into();
+    assert!(!spec.valid());
+    spec.effect_id = "test:precise_cloud".into();
+    spec.effect.effect_type = &StatusEffect::INSTANT_DAMAGE;
+    assert!(!spec.valid());
+}
+
+#[test]
+fn registered_cloud_tracker_resumes_full_radius_after_elapsed_wait() {
+    assert!(cloud_tracker_is_waiting(10, None));
+    assert!(cloud_tracker_is_waiting(10, Some(9)));
+    assert!(!cloud_tracker_is_waiting(10, Some(10)));
+    assert!(!cloud_tracker_is_waiting(10, Some(11)));
+    assert!(!cloud_tracker_is_waiting(0, Some(0)));
 }

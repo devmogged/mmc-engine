@@ -197,6 +197,15 @@ impl Animal for FrogEntity {
 }
 
 impl Mob for FrogEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        self.mob_entity
+            .brain_has_memory_value(crate::entity::ai::brain::memory::types::IS_PREGNANT.id())
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(3.0)
+    }
+
     fn make_brain(&self, packed: &PackedMemories) -> Brain {
         ai::make_brain(self, packed)
     }

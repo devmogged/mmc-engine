@@ -175,12 +175,28 @@ impl ServerPlayerData {
             &pumpkin_inventory::player::player_inventory::SelectionGuard<'_>,
         ) -> Option<T>,
     ) -> Option<T> {
+        self.with_checked_transfer_cursor(player, |_, _| true, operation)
+    }
+
+    pub(crate) fn with_checked_transfer_cursor<T>(
+        &self,
+        player: &Player,
+        admits: impl FnOnce(&Arc<std::sync::Mutex<dyn ScreenHandler>>, &dyn ScreenHandler) -> bool,
+        operation: impl FnOnce(
+            &MenuSave<'_>,
+            &mut ItemStack,
+            &pumpkin_inventory::player::player_inventory::SelectionGuard<'_>,
+        ) -> Option<T>,
+    ) -> Option<T> {
         if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return None;
         }
         let _transition = player.menu_cursor_transition.try_lock().ok()?;
-        let screen = player.current_screen_handler.try_lock().ok()?.clone();
-        let mut screen = screen.try_lock().ok()?;
+        let active = player.current_screen_handler.try_lock().ok()?.clone();
+        let mut screen = active.try_lock().ok()?;
+        if !admits(&active, &*screen) {
+            return None;
+        }
         let gate = player.menu_save_lock.try_lock().ok()?;
         let cursor_lock = screen.get_behaviour().cursor_stack.clone();
         let mut cursor = cursor_lock.try_lock().ok()?;
