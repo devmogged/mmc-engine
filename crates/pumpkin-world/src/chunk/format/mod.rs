@@ -517,8 +517,8 @@ fn decode_sections(
                 }
 
                 if let Some(b_compound) = section_compound
-                    .get_compound("biomes")
-                    .or_else(|| section_compound.get_compound("noise_biomes"))
+                    .get_compound("noise_biomes")
+                    .or_else(|| section_compound.get_compound("biomes"))
                 {
                     let data = b_compound
                         .get_long_array("data")

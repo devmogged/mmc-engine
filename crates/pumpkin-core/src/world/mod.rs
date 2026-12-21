@@ -1976,11 +1976,10 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // An active position can unload and reload between drains. Deduplicate only
-        // within this pass so the replacement chunk gets its own migration.
-        for change in self.level.loaded_chunk_changes() {
-            if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
-                newly_active.push(pos);
+        for pos in newly_active {
+            loaded_for_poi.insert(pos);
+            if self.level.is_chunk_loaded(&pos) && tracker.loaded_active_chunks.insert(pos) {
+                migrations.push(pos);
             }
         }
         let mut content_chunk_changes = Vec::new();
@@ -2020,8 +2019,9 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                    // Even when it is loaded again: the replacement chunk needs its own migration.
+                    tracker.loaded_active_chunks.remove(&pos);
                     if !self.level.is_chunk_loaded(&pos) {
-                        tracker.loaded_active_chunks.remove(&pos);
                         tracker.deferred_block_entity_migrations.remove(&pos);
                         if tracker.is_forced(pos) {
                             tracker.unloaded_forced_entity_chunks.insert(pos);
@@ -12450,8 +12450,17 @@ impl World {
             broken_state_id,
             new_state_id,
             cause,
-            WorldEvent::ParticlesDestroyBlock,
+            Self::destroy_particles_event(Block::from_state_id(broken_state_id)),
         );
+    }
+
+    /// Vanilla `Block.spawnDestroyParticles`: a straw bed breaks silently.
+    fn destroy_particles_event(block: &Block) -> WorldEvent {
+        if block == &Block::STRAW_BED {
+            WorldEvent::ParticlesDestroyBlock
+        } else {
+            WorldEvent::ParticlesAndSoundDestroyBlock
+        }
     }
 
     fn broadcast_block_break_feedback(
@@ -12684,6 +12693,7 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
+            let mut event = Self::destroy_particles_event(broken_block);
             if let Some(profile) = broken_state_id.to_state().custom_sound_profile()
                 && let Some(break_sound) = profile.break_sound
             {
@@ -12694,9 +12704,10 @@ impl World {
                     profile.volume.midpoint(1.0),
                     profile.pitch * 0.8,
                 );
+                event = WorldEvent::ParticlesDestroyBlock;
             }
             let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+                event as i32,
                 *position,
                 broken_state_id.vanilla_view().as_u16().into(),
                 false,

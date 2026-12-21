@@ -1798,6 +1798,14 @@ impl Level {
         self.biome_zoom_seed
     }
 
+    #[must_use]
+    pub fn biome_zoom(&self) -> crate::biome::cached_chunk_resolver::BiomeZoom {
+        crate::biome::cached_chunk_resolver::BiomeZoom {
+            loaded_chunks: Arc::clone(&self.loaded_chunks),
+            seed: self.biome_zoom_seed,
+        }
+    }
+
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         let id = self

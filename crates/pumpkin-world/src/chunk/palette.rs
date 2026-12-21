@@ -1354,19 +1354,28 @@ impl BiomePalette {
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
+        let data = nbt.data.unwrap_or_default();
 
-        Self::from_palette_and_packed_data(
-            &palette,
-            nbt.data.as_ref().unwrap_or(&Box::default()),
-            BIOME_DISK_MIN_BITS,
-        )
+        // Java 26.4 saves a biome per block. At this offset in a noise cell, the zoom reads the
+        // cell itself.
+        if data.len() >= SectionBiomePalette::VOLUME / 64 {
+            let blocks = SectionBiomePalette::from_palette_and_packed_data(
+                &palette,
+                &data,
+                BIOME_DISK_MIN_BITS,
+            );
+            return Self::from_fn(|x, y, z| blocks.get(x * 4 + 2, y * 4 + 2, z * 4 + 2));
+        }
+        Self::from_palette_and_packed_data(&palette, &data, BIOME_DISK_MIN_BITS)
     }
 
     #[must_use]
     pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
+        // Java 26.4 reads a biome per block here and drops smaller data.
+        let blocks = SectionBiomePalette::from_fn(|x, y, z| self.get(x / 4, y / 4, z / 4));
         #[expect(clippy::unnecessary_min_or_max)]
-        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
-        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+        let bits_per_entry = blocks.bits_per_entry().max(BIOME_DISK_MIN_BITS);
+        let (palette, packed_data) = blocks.to_palette_and_packed_data(bits_per_entry);
         ChunkSectionBiomes {
             data: if packed_data.is_empty() {
                 None
@@ -2088,7 +2097,6 @@ impl BiomePalette {
                 "Unexpected EOF reading biome palette mode".into(),
             ));
         }
-        let resolve = |id: u8| id;
         match buf.get_u8() {
             0 => {
                 if !buf.has_remaining() {
@@ -2096,7 +2104,7 @@ impl BiomePalette {
                         "Unexpected EOF reading homogeneous biome palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(resolve(buf.get_u8())))
+                Ok(Self::Homogeneous(buf.get_u8()))
             }
             1 => {
                 if !buf.has_remaining() {
@@ -2125,12 +2133,6 @@ impl BiomePalette {
                     .as_flattened_mut()
                     .copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
-                if false {
-                    for id in cube.as_flattened_mut().as_flattened_mut() {
-                        *id = resolve(*id);
-                    }
-                    return Ok(Self::from_cube(cube));
-                }
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(entries[0].0));
                 }
@@ -2231,12 +2233,63 @@ const BLOCK_NETWORK_MAX_MAP_BITS: u8 = 8;
 pub(crate) const BLOCK_NETWORK_MAX_BITS: u8 = 16;
 
 pub type BiomePalette = PalettedContainer<u8, 4>;
-pub type SectionBiomePalette = BiomePalette;
 /// Bits of a direct biome palette while only vanilla biomes are registered.
 pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
+
+pub type SectionBiomePalette = PalettedContainer<u8, 16>;
+
+impl SectionBiomePalette {
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        match self {
+            Self::Homogeneous(registry_id) => NetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(*registry_id),
+                packed_data: Box::new([]),
+            },
+            Self::Heterogeneous(data) => {
+                let bits_per_entry = encompassing_bits(data.entries.len());
+                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+                NetworkSerialization {
+                    bits_per_entry,
+                    palette: NetworkPalette::Indirect(palette),
+                    packed_data,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod section_biome_tests {
+    use super::{BiomePalette, NetworkPalette, SectionBiomePalette};
+
+    #[test]
+    fn section_biomes_use_per_block_network_layout() {
+        let network = SectionBiomePalette::from_fn(|x, _, _| (x % 9) as u8).convert_network();
+        assert_eq!(network.bits_per_entry, 4);
+        assert_eq!(network.packed_data.len(), 4096 / 16);
+        assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 9));
+    }
+
+    #[test]
+    fn saved_biomes_are_per_block_and_round_trip() {
+        for biomes in [2usize, 5, 40] {
+            let cells = BiomePalette::from_fn(|x, y, z| ((y * 16 + z * 4 + x) % biomes) as u8);
+            let saved = cells.to_disk_nbt();
+            let data = saved.data.as_ref().unwrap();
+            let bits = biomes.next_power_of_two().ilog2() as usize;
+            assert_eq!(data.len(), 4096usize.div_ceil(64 / bits));
+            let loaded = BiomePalette::from_disk_nbt(saved);
+            for (x, y, z) in [(0, 0, 0), (3, 1, 2), (1, 3, 3)] {
+                assert_eq!(loaded.get(x, y, z), cells.get(x, y, z));
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod random_tick_fluid_tests {

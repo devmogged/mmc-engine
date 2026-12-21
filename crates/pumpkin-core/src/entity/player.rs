@@ -4394,6 +4394,7 @@ impl Player {
                                         chunks: stale_chunks,
                                         epoch_snapshot: ready.batch.epoch_snapshot,
                                         target_version: ready.batch.target_version,
+                                        biome_zoom: ready.batch.biome_zoom.clone(),
                                     };
                                     ready
                                         .world

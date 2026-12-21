@@ -18,6 +18,7 @@ use pumpkin_util::{
     math::{position::get_local_cord, vector3::Vector3},
     version::JavaMinecraftVersion,
 };
+use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::{ChunkData, format::LightContainer, palette::NetworkPalette};
 use rustc_hash::FxHashMap;
 
@@ -1734,12 +1735,13 @@ thread_local! {
 /// Encodes a batch of chunks into one `moddedmc:compact_chunk` v5 custom-payload body.
 pub fn encode_compact_chunk_batch_payload_v5(
     chunks: &[&ChunkData],
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
     V5_SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
-        encode_compact_chunk_batch_payload_v5_with_scratch(&mut s, chunks, version, shapes)
+        encode_compact_chunk_batch_payload_v5_with_scratch(&mut s, chunks, zoom, version, shapes)
     })
 }
 
@@ -1747,6 +1749,7 @@ pub fn encode_compact_chunk_batch_payload_v5(
 fn encode_compact_chunk_batch_payload_v5_with_scratch(
     s: &mut V5Scratch,
     chunks: &[&ChunkData],
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     mut shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
@@ -1764,227 +1767,225 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
         s.chunk_headers.write_i32_be(chunk.x)?;
         s.chunk_headers.write_i32_be(chunk.z)?;
 
-        let decoded_sections: Vec<SectionLightProps> =
-            {
-                let block_sections = chunk.section.block_sections.read().map_err(|_| {
+        let decoded_sections: Vec<SectionLightProps> = {
+            let block_sections =
+                chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
                 })?;
-                let biome_sections = chunk.section.biome_sections.read().map_err(|_| {
-                    WritingError::Message("biome_sections read lock poisoned".into())
-                })?;
+            let biome_sections = zoom.sections(chunk);
 
-                let mut sec_props = Vec::with_capacity(block_sections.len());
-                s.prev_biome_wire.clear();
-                let mut prev_top = [-1i16; 256];
-                s.chunk_headers.write_u8(block_sections.len() as u8)?;
-                for (section_index, (block_palette, biome_palette)) in
-                    block_sections.iter().zip(biome_sections.iter()).enumerate()
+            let mut sec_props = Vec::with_capacity(block_sections.len());
+            s.prev_biome_wire.clear();
+            let mut prev_top = [-1i16; 256];
+            s.chunk_headers.write_u8(block_sections.len() as u8)?;
+            for (section_index, (block_palette, biome_palette)) in
+                block_sections.iter().zip(biome_sections.iter()).enumerate()
+            {
+                if let Some(sidecar) = shapes.as_deref_mut()
+                    && let Some(snapshot) = logical_shapes::snapshot(
+                        Vector3::new(
+                            chunk.x,
+                            chunk.section.min_y.div_euclid(16) + section_index as i32,
+                            chunk.z,
+                        ),
+                        block_palette,
+                    )
                 {
-                    if let Some(sidecar) = shapes.as_deref_mut()
-                        && let Some(snapshot) = logical_shapes::snapshot(
-                            Vector3::new(
-                                chunk.x,
-                                chunk.section.min_y.div_euclid(16) + section_index as i32,
-                                chunk.z,
-                            ),
-                            block_palette,
-                        )
-                    {
-                        sidecar.push(snapshot);
-                    }
+                    sidecar.push(snapshot);
+                }
 
-                    let block_net = block_palette.convert_network();
-                    match block_net.palette {
-                        NetworkPalette::Single(registry_id) => {
-                            let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
+                let block_net = block_palette.convert_network();
+                match block_net.palette {
+                    NetworkPalette::Single(registry_id) => {
+                        let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
+                        s.chunk_headers.write_u8(0)?;
+                        s.chunk_headers.write_var_int(&VarInt(d))?;
+                        prev_top.fill(d as i16);
+                        let (op, em) = state_opacity_and_emission(registry_id);
+                        sec_props.push(SectionLightProps::Uniform { op, em });
+                    }
+                    NetworkPalette::Indirect(palette)
+                        if palette.len() > 1
+                            && palette.len() <= 256
+                            && block_net.bits_per_entry >= 4 =>
+                    {
+                        unpack_longs_i64_into(
+                            &block_net.packed_data,
+                            block_net.bits_per_entry,
+                            &mut s.vals,
+                        );
+                        deduplicate_palette(
+                            &palette,
+                            &mut s.vals,
+                            &mut s.dedup_seen,
+                            &mut s.dedup_remap,
+                            &mut s.unique_pal,
+                        );
+                        if s.unique_pal.len() == 1 {
+                            let id = s.unique_pal[0];
+                            let d = intern_state(&mut s.dict, &mut s.dict_map, id);
                             s.chunk_headers.write_u8(0)?;
                             s.chunk_headers.write_var_int(&VarInt(d))?;
                             prev_top.fill(d as i16);
-                            let (op, em) = state_opacity_and_emission(registry_id);
+                            let (op, em) = state_opacity_and_emission(id);
                             sec_props.push(SectionLightProps::Uniform { op, em });
-                        }
-                        NetworkPalette::Indirect(palette)
-                            if palette.len() > 1
-                                && palette.len() <= 256
-                                && block_net.bits_per_entry >= 4 =>
-                        {
-                            unpack_longs_i64_into(
-                                &block_net.packed_data,
-                                block_net.bits_per_entry,
-                                &mut s.vals,
-                            );
-                            deduplicate_palette(
-                                &palette,
-                                &mut s.vals,
-                                &mut s.dedup_seen,
-                                &mut s.dedup_remap,
-                                &mut s.unique_pal,
-                            );
-                            if s.unique_pal.len() == 1 {
-                                let id = s.unique_pal[0];
+                        } else {
+                            let bits = ((s.unique_pal.len() - 1).ilog2() as u8 + 1).max(4);
+                            s.chunk_headers.write_u8(1)?;
+                            s.chunk_headers.write_u8(bits)?;
+                            s.chunk_headers
+                                .write_var_int(&VarInt(s.unique_pal.len() as i32))?;
+                            s.sec_dict_ids.clear();
+                            let mut pal_oe = [0u8; 256];
+                            let mut any_em = false;
+                            for (pi, &id) in s.unique_pal.iter().enumerate() {
                                 let d = intern_state(&mut s.dict, &mut s.dict_map, id);
-                                s.chunk_headers.write_u8(0)?;
                                 s.chunk_headers.write_var_int(&VarInt(d))?;
-                                prev_top.fill(d as i16);
-                                let (op, em) = state_opacity_and_emission(id);
-                                sec_props.push(SectionLightProps::Uniform { op, em });
+                                s.sec_dict_ids.push(d as usize);
+                                let (o, e) = state_opacity_and_emission(id);
+                                pal_oe[pi] = o | (e << 4);
+                                if e != 0 {
+                                    any_em = true;
+                                }
+                            }
+                            if s.above_of.len() < s.dict.len() {
+                                s.above_of.resize(s.dict.len(), -1);
+                                s.dict_to_local.resize(s.dict.len(), -1);
+                            }
+                            encode_block_section_v5(
+                                &s.vals,
+                                &s.sec_dict_ids,
+                                &mut prev_top,
+                                &mut s.above_of,
+                                &mut s.dict_to_local,
+                                &mut s.grid,
+                                &mut s.lit_rows,
+                                &mut s.block_models,
+                                &mut s.enc,
+                                &mut s.literal_escapes,
+                                &mut s.mtf,
+                            );
+                            let first_oe = pal_oe[0];
+                            if pal_oe[..s.unique_pal.len()].iter().all(|&x| x == first_oe) {
+                                sec_props.push(SectionLightProps::Uniform {
+                                    op: first_oe & 0x0F,
+                                    em: first_oe >> 4,
+                                });
                             } else {
-                                let bits = ((s.unique_pal.len() - 1).ilog2() as u8 + 1).max(4);
-                                s.chunk_headers.write_u8(1)?;
-                                s.chunk_headers.write_u8(bits)?;
-                                s.chunk_headers
-                                    .write_var_int(&VarInt(s.unique_pal.len() as i32))?;
-                                s.sec_dict_ids.clear();
-                                let mut pal_oe = [0u8; 256];
-                                let mut any_em = false;
-                                for (pi, &id) in s.unique_pal.iter().enumerate() {
-                                    let d = intern_state(&mut s.dict, &mut s.dict_map, id);
-                                    s.chunk_headers.write_var_int(&VarInt(d))?;
-                                    s.sec_dict_ids.push(d as usize);
-                                    let (o, e) = state_opacity_and_emission(id);
-                                    pal_oe[pi] = o | (e << 4);
-                                    if e != 0 {
-                                        any_em = true;
-                                    }
+                                let offset = s.op_em_slab.len();
+                                s.op_em_slab.reserve(4096);
+                                for &v in &*s.vals {
+                                    s.op_em_slab.push(pal_oe[usize::from(v)]);
                                 }
-                                if s.above_of.len() < s.dict.len() {
-                                    s.above_of.resize(s.dict.len(), -1);
-                                    s.dict_to_local.resize(s.dict.len(), -1);
-                                }
-                                encode_block_section_v5(
-                                    &s.vals,
-                                    &s.sec_dict_ids,
-                                    &mut prev_top,
-                                    &mut s.above_of,
-                                    &mut s.dict_to_local,
-                                    &mut s.grid,
-                                    &mut s.lit_rows,
-                                    &mut s.block_models,
-                                    &mut s.enc,
-                                    &mut s.literal_escapes,
-                                    &mut s.mtf,
-                                );
-                                let first_oe = pal_oe[0];
-                                if pal_oe[..s.unique_pal.len()].iter().all(|&x| x == first_oe) {
-                                    sec_props.push(SectionLightProps::Uniform {
-                                        op: first_oe & 0x0F,
-                                        em: first_oe >> 4,
-                                    });
-                                } else {
-                                    let offset = s.op_em_slab.len();
-                                    s.op_em_slab.reserve(4096);
-                                    for &v in &*s.vals {
-                                        s.op_em_slab.push(pal_oe[usize::from(v)]);
-                                    }
-                                    sec_props.push(SectionLightProps::Slab {
-                                        offset,
-                                        any_emissive: any_em,
-                                    });
-                                }
-                            }
-                        }
-                        NetworkPalette::Indirect(palette) => {
-                            s.chunk_headers.write_u8(2)?;
-                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
-                            s.chunk_headers
-                                .write_var_int(&VarInt(palette.len() as i32))?;
-                            for &id in &palette {
-                                s.chunk_headers.write_var_int(&id.into())?;
-                            }
-                            s.chunk_headers
-                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                            for packed in &block_net.packed_data {
-                                s.chunk_headers.write_i64_be(*packed)?;
-                            }
-                            unpack_longs_i64_into(
-                                &block_net.packed_data,
-                                block_net.bits_per_entry,
-                                &mut s.vals,
-                            );
-                            prev_top.fill(-1);
-                            let offset = s.op_em_slab.len();
-                            s.op_em_slab.reserve(4096);
-                            let mut any_em = false;
-                            for &v in &*s.vals {
-                                let id = palette.get(usize::from(v)).copied().unwrap_or(0);
-                                let (o, e) = state_opacity_and_emission(id);
-                                if e != 0 {
-                                    any_em = true;
-                                }
-                                s.op_em_slab.push(o | (e << 4));
-                            }
-                            sec_props.push(SectionLightProps::Slab {
-                                offset,
-                                any_emissive: any_em,
-                            });
-                        }
-                        NetworkPalette::Direct => {
-                            s.chunk_headers.write_u8(2)?;
-                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
-                            s.chunk_headers.write_var_int(&VarInt(0))?;
-                            s.chunk_headers
-                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                            for packed in &block_net.packed_data {
-                                s.chunk_headers.write_i64_be(*packed)?;
-                            }
-                            unpack_longs_i64_into(
-                                &block_net.packed_data,
-                                block_net.bits_per_entry,
-                                &mut s.vals,
-                            );
-                            prev_top.fill(-1);
-                            let offset = s.op_em_slab.len();
-                            s.op_em_slab.reserve(4096);
-                            let mut any_em = false;
-                            for &id in &*s.vals {
-                                let (o, e) = state_opacity_and_emission(id);
-                                if e != 0 {
-                                    any_em = true;
-                                }
-                                s.op_em_slab.push(o | (e << 4));
-                            }
-                            sec_props.push(SectionLightProps::Slab {
-                                offset,
-                                any_emissive: any_em,
-                            });
-                        }
-                    }
-
-                    s.cur_biome_wire.clear();
-                    let biome_net = biome_palette.convert_network();
-                    s.cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
-                    match biome_net.palette {
-                        NetworkPalette::Single(id) => s.cur_biome_wire.write_var_int(&id.into())?,
-                        NetworkPalette::Indirect(palette) => {
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(palette.len() as i32))?;
-                            for id in palette {
-                                s.cur_biome_wire.write_var_int(&id.into())?;
-                            }
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                s.cur_biome_wire.write_i64_be(*packed)?;
-                            }
-                        }
-                        NetworkPalette::Direct => {
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                s.cur_biome_wire.write_i64_be(*packed)?;
+                                sec_props.push(SectionLightProps::Slab {
+                                    offset,
+                                    any_emissive: any_em,
+                                });
                             }
                         }
                     }
-                    if section_index > 0 && s.cur_biome_wire == s.prev_biome_wire {
-                        s.chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
-                    } else {
-                        s.chunk_headers.write_slice(&s.cur_biome_wire)?;
-                        s.prev_biome_wire.clear();
-                        s.prev_biome_wire.extend_from_slice(&s.cur_biome_wire);
+                    NetworkPalette::Indirect(palette) => {
+                        s.chunk_headers.write_u8(2)?;
+                        s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                        s.chunk_headers
+                            .write_var_int(&VarInt(palette.len() as i32))?;
+                        for &id in &palette {
+                            s.chunk_headers.write_var_int(&id.into())?;
+                        }
+                        s.chunk_headers
+                            .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                        for packed in &block_net.packed_data {
+                            s.chunk_headers.write_i64_be(*packed)?;
+                        }
+                        unpack_longs_i64_into(
+                            &block_net.packed_data,
+                            block_net.bits_per_entry,
+                            &mut s.vals,
+                        );
+                        prev_top.fill(-1);
+                        let offset = s.op_em_slab.len();
+                        s.op_em_slab.reserve(4096);
+                        let mut any_em = false;
+                        for &v in &*s.vals {
+                            let id = palette.get(usize::from(v)).copied().unwrap_or(0);
+                            let (o, e) = state_opacity_and_emission(id);
+                            if e != 0 {
+                                any_em = true;
+                            }
+                            s.op_em_slab.push(o | (e << 4));
+                        }
+                        sec_props.push(SectionLightProps::Slab {
+                            offset,
+                            any_emissive: any_em,
+                        });
+                    }
+                    NetworkPalette::Direct => {
+                        s.chunk_headers.write_u8(2)?;
+                        s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                        s.chunk_headers.write_var_int(&VarInt(0))?;
+                        s.chunk_headers
+                            .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                        for packed in &block_net.packed_data {
+                            s.chunk_headers.write_i64_be(*packed)?;
+                        }
+                        unpack_longs_i64_into(
+                            &block_net.packed_data,
+                            block_net.bits_per_entry,
+                            &mut s.vals,
+                        );
+                        prev_top.fill(-1);
+                        let offset = s.op_em_slab.len();
+                        s.op_em_slab.reserve(4096);
+                        let mut any_em = false;
+                        for &id in &*s.vals {
+                            let (o, e) = state_opacity_and_emission(id);
+                            if e != 0 {
+                                any_em = true;
+                            }
+                            s.op_em_slab.push(o | (e << 4));
+                        }
+                        sec_props.push(SectionLightProps::Slab {
+                            offset,
+                            any_emissive: any_em,
+                        });
                     }
                 }
-                sec_props
-            };
+
+                s.cur_biome_wire.clear();
+                let biome_net = biome_palette.convert_network();
+                s.cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
+                match biome_net.palette {
+                    NetworkPalette::Single(id) => s.cur_biome_wire.write_var_int(&id.into())?,
+                    NetworkPalette::Indirect(palette) => {
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(palette.len() as i32))?;
+                        for id in palette {
+                            s.cur_biome_wire.write_var_int(&id.into())?;
+                        }
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            s.cur_biome_wire.write_i64_be(*packed)?;
+                        }
+                    }
+                    NetworkPalette::Direct => {
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            s.cur_biome_wire.write_i64_be(*packed)?;
+                        }
+                    }
+                }
+                if section_index > 0 && s.cur_biome_wire == s.prev_biome_wire {
+                    s.chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
+                } else {
+                    s.chunk_headers.write_slice(&s.cur_biome_wire)?;
+                    s.prev_biome_wire.clear();
+                    s.prev_biome_wire.extend_from_slice(&s.cur_biome_wire);
+                }
+            }
+            sec_props
+        };
         s.all_decoded.push(decoded_sections);
 
         let block_entities = chunk
@@ -2188,11 +2189,12 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
 /// (with packet id prefix) for `moddedmc:compact_chunk` v5.
 pub fn serialize_compact_chunk_batch_packet_v5(
     chunks: &[&ChunkData],
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
     use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
-    let payload = encode_compact_chunk_batch_payload_v5(chunks, version, shapes)?;
+    let payload = encode_compact_chunk_batch_payload_v5(chunks, zoom, version, shapes)?;
     let packet = CCustomPayload::new(CHANNEL, &payload);
     let mut framed = Vec::with_capacity(32 + payload.len());
     framed.write_var_int(&VarInt(CCustomPayload::to_id(version)))?;
@@ -2203,10 +2205,11 @@ pub fn serialize_compact_chunk_batch_packet_v5(
 /// Serializes a single chunk as a clientbound `CCustomPayload` packet for `moddedmc:compact_chunk` v5.
 pub fn serialize_compact_chunk_packet_v5(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
-    serialize_compact_chunk_batch_packet_v5(&[chunk], version, shapes)
+    serialize_compact_chunk_batch_packet_v5(&[chunk], zoom, version, shapes)
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUn
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
@@ -86,6 +87,7 @@ pub struct PreparedBatch {
     pub epoch_snapshot: u32,
     /// Client protocol, only for batch flow -> chunks are always encoded as `CURRENT_MC_VERSION`.
     pub target_version: JavaMinecraftVersion,
+    pub biome_zoom: BiomeZoom,
 }
 
 #[derive(Clone)]
@@ -496,6 +498,7 @@ impl ChunkSender {
             chunks: candidates,
             epoch_snapshot: epoch,
             target_version: version,
+            biome_zoom: level.biome_zoom(),
         })
     }
 
@@ -525,6 +528,7 @@ impl ChunkSender {
             let mut logical_shapes = Vec::new();
             if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
                 chunk,
+                &batch.biome_zoom,
                 &mut chunk_buf,
                 CURRENT_MC_VERSION,
                 Some(&mut logical_shapes),
@@ -587,6 +591,7 @@ impl ChunkSender {
             let mut logical_shapes = Vec::new();
             if crate::net::java::chunk_data::v1_18::write_chunk_data_with_shapes(
                 chunk,
+                &batch.biome_zoom,
                 &mut chunk_buf,
                 CURRENT_MC_VERSION,
                 Some(&mut logical_shapes),
@@ -625,12 +630,14 @@ impl ChunkSender {
         let payload = if v5 {
             crate::net::java::compact_chunk_v5::serialize_compact_chunk_batch_packet_v5(
                 &chunk_refs,
+                &batch.biome_zoom,
                 CURRENT_MC_VERSION,
                 Some(&mut logical_shapes),
             )
         } else {
             crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
                 &chunk_refs,
+                &batch.biome_zoom,
                 CURRENT_MC_VERSION,
                 Some(&mut logical_shapes),
             )
@@ -690,12 +697,14 @@ impl ChunkSender {
             let res = if v5 {
                 crate::net::java::compact_chunk_v5::serialize_compact_chunk_batch_packet_v5(
                     &kept,
+                    &batch.biome_zoom,
                     CURRENT_MC_VERSION,
                     Some(&mut shapes),
                 )
             } else {
                 crate::net::java::compact_chunk::serialize_compact_chunk_batch_packet(
                     &kept,
+                    &batch.biome_zoom,
                     CURRENT_MC_VERSION,
                     Some(&mut shapes),
                 )

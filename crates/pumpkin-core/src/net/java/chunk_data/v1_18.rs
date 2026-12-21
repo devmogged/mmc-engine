@@ -10,6 +10,7 @@ use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
 use pumpkin_world::chunk::palette::NetworkPalette;
@@ -18,16 +19,18 @@ use std::io::Write;
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
 pub fn write_chunk_data(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     write: impl Write,
     version: &JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    write_chunk_data_with_shapes(chunk, write, *version, None)
+    write_chunk_data_with_shapes(chunk, zoom, write, *version, None)
 }
 
 /// Collect the sidecar from the exact same locked block palettes as the wire chunk.
 #[expect(clippy::too_many_lines)]
 pub(crate) fn write_chunk_data_with_shapes(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     mut write: impl Write,
     version: JavaMinecraftVersion,
     mut shapes: Option<&mut Vec<SectionSnapshot>>,
@@ -86,6 +89,7 @@ pub(crate) fn write_chunk_data_with_shapes(
 
     {
         let mut blocks_and_biomes_buf = Vec::with_capacity(16 * 1024);
+        let block_biomes = (version >= JavaMinecraftVersion::V_26_4).then(|| zoom.sections(chunk));
         let block_sections = chunk
             .section
             .block_sections
@@ -155,7 +159,10 @@ pub(crate) fn write_chunk_data_with_shapes(
                 }
             }
 
-            let biome_network = biome_palette.convert_network();
+            let biome_network = block_biomes.as_ref().map_or_else(
+                || biome_palette.convert_network(),
+                |sections| sections[section_index].convert_network(),
+            );
             blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
 
             match biome_network.palette {

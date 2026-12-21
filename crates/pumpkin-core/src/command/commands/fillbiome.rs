@@ -121,7 +121,9 @@ impl CommandExecutor for FillBiomeExecutor {
 
             if let Some((count, Some(chunk))) = result {
                 changed_count += count;
-                world.broadcast_to_chunk_except(chunk_pos, &[], &CChunkData(&chunk));
+                let zoom = world.level.biome_zoom();
+                let packet = CChunkData::new(&chunk, &zoom);
+                world.broadcast_to_chunk_except(chunk_pos, &[], &packet);
             }
         }
 

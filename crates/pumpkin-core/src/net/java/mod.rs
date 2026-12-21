@@ -621,8 +621,7 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-        let _has_skylight = world.dimension.has_skylight;
-        let _level = world.level.clone();
+        let biome_zoom = world.level.biome_zoom();
         let (tx, rx) = oneshot::channel();
         let logical_shapes = self.logical_shapes;
         let compact_v5 = self.extension_flags & compact_chunk_v5::CAPABILITY_V5 != 0;
@@ -636,12 +635,14 @@ impl JavaClient {
                     let encoded = if compact_v5 {
                         compact_chunk_v5::serialize_compact_chunk_packet_v5(
                             &chunk,
+                            &biome_zoom,
                             CURRENT_MC_VERSION,
                             logical_shapes.then_some(&mut shapes),
                         )
                     } else {
                         compact_chunk::serialize_compact_chunk_packet(
                             &chunk,
+                            &biome_zoom,
                             CURRENT_MC_VERSION,
                             logical_shapes.then_some(&mut shapes),
                         )
@@ -664,6 +665,7 @@ impl JavaClient {
                 }
                 if let Err(err) = chunk_data::v1_18::write_chunk_data_with_shapes(
                     &chunk,
+                    &biome_zoom,
                     &mut buf,
                     CURRENT_MC_VERSION,
                     logical_shapes.then_some(&mut shapes),

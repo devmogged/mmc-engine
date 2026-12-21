@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use dashmap::DashMap;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
@@ -13,6 +13,21 @@ const QUART_PER_SECTION: usize = 4;
 const MARGIN: i32 = 1;
 const SIZE: usize = 6;
 const CELLS: usize = 5;
+
+/// What a chunk's per-block biomes depend on besides the chunk itself. The client has no zoom seed
+/// since Java 26.4, so the server resolves them when it sends a chunk.
+#[derive(Clone, Default)]
+pub struct BiomeZoom {
+    pub(crate) loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    pub(crate) seed: i64,
+}
+
+impl BiomeZoom {
+    #[must_use]
+    pub fn sections(&self, chunk: &ChunkData) -> Box<[SectionBiomePalette]> {
+        CachedChunkBiomeResolver::new(chunk, &self.loaded_chunks, self.seed).fill_sections()
+    }
+}
 
 pub struct CachedChunkBiomeResolver {
     noise_biomes: Box<[u8]>,
@@ -40,7 +55,6 @@ impl CachedChunkBiomeResolver {
         let y_size = chunk.section.count * QUART_PER_SECTION + 2 * MARGIN as usize;
         let len = SIZE * y_size * SIZE;
         let mut noise_biomes = vec![0u8; len].into_boxed_slice();
-        let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
         let own_pos = Vector2::new(chunk.x, chunk.z);
 
         for x in 0..SIZE {
@@ -83,10 +97,26 @@ impl CachedChunkBiomeResolver {
                                 (source_z & 3) as usize,
                             )
                         });
-                    fiddle[index] = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
                 }
             }
         }
+
+        // Most chunks have one biome, and never read the offsets.
+        let fiddle = if noise_biomes.iter().all(|&biome| biome == noise_biomes[0]) {
+            Box::default()
+        } else {
+            (0..len)
+                .map(|index| {
+                    let (column, y) = (index / y_size, index % y_size);
+                    corner_offset(
+                        biome_zoom_seed,
+                        min_quart_x + (column / SIZE) as i32,
+                        min_quart_y + y as i32,
+                        min_quart_z + (column % SIZE) as i32,
+                    )
+                })
+                .collect()
+        };
 
         Self {
             noise_biomes,
