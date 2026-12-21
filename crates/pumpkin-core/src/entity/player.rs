@@ -9398,10 +9398,16 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
-    /// Swing the hand of the player
+    /// Swing the hand of the player.
     pub fn swing_hand(&self, hand: Hand, all: bool) {
+        let _ = self.try_swing_hand(hand, all);
+    }
+
+    /// Request a native swing, returning false if there is no client or a policy suppresses it.
+    #[must_use]
+    pub fn try_swing_hand(&self, hand: Hand, all: bool) -> bool {
         if self.is_connectionless_actor() || !melee_admission::begin_swing(self, hand) {
-            return;
+            return false;
         }
         let world = self.world();
         let entity_id = self.entity_id();
@@ -9424,6 +9430,7 @@ impl Player {
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
         }
+        true
     }
 
     /// Start using an item (e.g. drawing a bow)
