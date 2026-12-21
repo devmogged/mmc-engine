@@ -2305,19 +2305,13 @@ impl PluginManager {
             .is_some_and(|handlers| handlers.iter().any(|handler| handler.source().is_some()))
     }
 
-    #[expect(
-        clippy::expect_used,
-        reason = "Only the typed dispatch wrapper takes the payload, after handlers finish."
-    )]
-    async fn dispatch_event<E: Payload + 'static>(
+    async fn dispatch_event_slot(
         server: &Arc<Server>,
-        event: E,
+        slot: Arc<RwLock<dyn EventSlot>>,
         handlers: &[Arc<dyn DynEventHandler>],
-    ) -> E {
-        let slot = Arc::new(RwLock::new(Some(event)));
-
+    ) {
         for handler in handlers.iter().filter(|handler| handler.is_blocking()) {
-            let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
+            let slot_clone = slot.clone();
 
             handler
                 .handle_dyn(
@@ -2332,8 +2326,8 @@ impl PluginManager {
                 .iter()
                 .filter(|handler| !handler.is_blocking())
                 .map(|handler| {
-                    let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
-                    async {
+                    let slot_clone = slot.clone();
+                    async move {
                         handler
                             .handle_dyn(
                                 server,
@@ -2346,11 +2340,24 @@ impl PluginManager {
                 }),
         )
         .await;
+    }
 
-        slot.write().await.take().expect("dispatch owns the event")
+    fn block_on_dispatch_slot(
+        server: &Arc<Server>,
+        slot: Arc<RwLock<dyn EventSlot>>,
+        handlers: &[Arc<dyn DynEventHandler>],
+    ) {
+        Self::block_on_dispatch(
+            server,
+            pin!(Self::dispatch_event_slot(server, slot, handlers)),
+        );
     }
 
     /// Returns the event after blocking handlers and notifications have finished.
+    #[expect(
+        clippy::expect_used,
+        reason = "dispatch_event_slot finishes all handlers before returning."
+    )]
     pub async fn fire<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
         if self.event_flags.load(Ordering::Relaxed) == 0 {
             return event;
@@ -2362,13 +2369,18 @@ impl PluginManager {
         else {
             return event;
         };
-        Self::dispatch_event(server, event, handlers).await
+        let slot = Arc::new(RwLock::new(Some(event)));
+        Self::dispatch_event_slot(server, slot.clone(), handlers).await;
+        slot.try_write()
+            .expect("dispatch owns the event")
+            .take()
+            .expect("dispatch owns the event")
     }
 
     /// Runs handlers synchronously, returning immediately when none are registered.
     #[expect(
         clippy::expect_used,
-        reason = "The pinned future stores the event before returning."
+        reason = "block_on_dispatch_slot finishes all handlers before returning."
     )]
     pub fn fire_blocking<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
         if self.event_flags.load(Ordering::Relaxed) == 0 {
@@ -2382,14 +2394,12 @@ impl PluginManager {
             return event;
         };
 
-        let mut result = None;
-        Self::block_on_dispatch(
-            server,
-            pin!(async {
-                result = Some(Self::dispatch_event(server, event, handlers).await);
-            }),
-        );
-        result.expect("blocking dispatch returned the event")
+        let slot = Arc::new(RwLock::new(Some(event)));
+        Self::block_on_dispatch_slot(server, slot.clone(), handlers);
+        slot.try_write()
+            .expect("dispatch owns the event")
+            .take()
+            .expect("blocking dispatch returned the event")
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {

@@ -2538,16 +2538,8 @@ pub trait Mob: EntityBase + Send + Sync {
         &self,
         steering_item: Option<&Item>,
     ) -> Option<Arc<dyn EntityBase>> {
-        let first = self.get_mob_entity().first_passenger()?;
-        let Some(player) = first.get_player() else {
-            return self.mob_rider_controller(first);
-        };
-        let steers = self.is_saddled()
-            && steering_item.is_none_or(|item| {
-                let inventory = player.inventory();
-                inventory.held_item().item == item || inventory.off_hand_item().item == item
-            });
-        steers.then_some(first)
+        self.get_mob()
+            .and_then(|m| mob_saddled_controlling_passenger(m, steering_item))
     }
 
     fn mob_rider_controller(&self, first: Arc<dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
@@ -2653,16 +2645,7 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn is_saddled(&self) -> bool {
-        self.get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .equipment
-            .get(&EquipmentSlot::SADDLE)
-            .is_some_and(|saddle| {
-                !saddle.is_empty() && self.is_equippable_in_slot(saddle, &EquipmentSlot::SADDLE)
-            })
+        self.get_mob().is_some_and(mob_is_saddled)
     }
 
     fn get_equip_sound(&self, _slot: &EquipmentSlot) -> Option<pumpkin_data::sound::Sound> {
@@ -2680,73 +2663,8 @@ pub trait Mob: EntityBase + Send + Sync {
         shears: &mut ItemStack,
         hand: pumpkin_util::Hand,
     ) -> Option<bool> {
-        let mob_entity = self.get_mob_entity();
-        let living = &mob_entity.living_entity;
-        let creative = player.gamemode.load() == pumpkin_util::GameMode::Creative;
-        let sheared = {
-            let equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            [
-                EquipmentSlot::MAIN_HAND,
-                EquipmentSlot::OFF_HAND,
-                EquipmentSlot::FEET,
-                EquipmentSlot::LEGS,
-                EquipmentSlot::CHEST,
-                EquipmentSlot::HEAD,
-                EquipmentSlot::BODY,
-                EquipmentSlot::SADDLE,
-            ]
-            .into_iter()
-            .find_map(|slot| {
-                let stack = equipment.equipment.get(&slot)?;
-                let shearing_sound = stack
-                    .get_data_component::<EquippableImpl>()
-                    .filter(|equippable| equippable.can_be_sheared)?
-                    .shearing_sound
-                    .clone();
-                (creative || !prevents_armor_change(stack))
-                    .then(|| (slot, stack.clone(), shearing_sound))
-            })
-        };
-        let (slot, stack, shearing_sound) = sheared?;
-
-        let entity = &living.entity;
-        let world = entity.world.load();
-        if let Some(server) = world.server.upgrade() {
-            let mut event = PlayerShearEntityEvent {
-                player: player.clone(),
-                entity_id: entity.entity_id,
-                hand: hand.packet_id(),
-                cancelled: false,
-            };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return Some(false);
-            }
-        }
-
-        let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
-        world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
-        world.emit_game_event_with_context(
-            GameEvent::Shear.name(),
-            entity.pos.load(),
-            &crate::world::game_event::GameEventContext {
-                source_entity: Some(player.as_ref()),
-            },
-        );
-        let item_id = stack.item.registry_key.to_string();
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
-                entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
-                item_id,
-            },
-        );
-        world.play_sound_event(&shearing_sound, SoundCategory::Neutral, &entity.pos.load());
-        Some(true)
+        self.get_mob()
+            .and_then(|m| mob_attempt_to_shear_equipment(m, player, shears, hand))
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
@@ -3178,45 +3096,8 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// The caller has validated the logical species' food.
     fn logical_breeding_interact(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
-        if !self.has_logical_breeding() || stack.is_empty() {
-            return false;
-        }
-        let mob = self.get_mob_entity();
-        let entity = self.get_entity();
-        let age = entity.age.load(Relaxed);
-        if age == 0 && mob.is_breeding_ready() && !mob.is_in_love() {
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            if let Some(ticks) = self.approve_love(Some(player.entity_id()), 600) {
-                mob.set_love_ticks(ticks, Some(player.gameprofile.id));
-                entity.world.load().send_entity_status(
-                    entity,
-                    pumpkin_data::entity::EntityStatus::InLoveHearts,
-                    pumpkin_protocol::bedrock::server::actor_event::ActorEventID::InLoveHearts,
-                );
-            }
-            return true;
-        }
-        if age < 0 {
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            let seconds =
-                crate::entity::ageable::get_speed_up_seconds_when_feeding(age.saturating_neg());
-            let next = age.saturating_add(seconds.saturating_mul(20)).min(0);
-            let forced = mob
-                .logical_forced_age
-                .load(Relaxed)
-                .saturating_add(next - age);
-            mob.logical_forced_age.store(forced, Relaxed);
-            entity.set_age(if next == 0 { forced } else { next });
-            entity.world.load().spawn_particle(
-                entity.pos.load() + Vector3::new(0.0, f64::from(entity.height()), 0.0),
-                Vector3::new(0.5, 0.5, 0.5),
-                1.0,
-                7,
-                pumpkin_data::particle::Particle::HappyVillager,
-            );
-            return true;
-        }
-        false
+        self.get_mob()
+            .is_some_and(|m| mob_logical_breeding_interact(m, player, stack))
     }
 
     /// turns the mob into a baby. False when it has no baby form.
@@ -3251,20 +3132,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn make_sound(&self, sound: pumpkin_data::sound::Sound) {
-        let custom_sound = self.as_custom_sound();
-        let living_entity = &self.get_mob_entity().living_entity;
-        living_entity.make_sound(
-            sound,
-            custom_sound.map_or_else(
-                || self.sound_source(),
-                crate::entity::custom_sound::CustomSound::sound_category,
-            ),
-            custom_sound.map_or(1.0, crate::entity::custom_sound::CustomSound::sound_volume),
-            custom_sound.map_or_else(
-                || living_entity.get_pitch(),
-                crate::entity::custom_sound::CustomSound::voice_pitch,
-            ),
-        );
+        if let Some(m) = self.get_mob() {
+            mob_make_sound(m, sound);
+        }
     }
 
     fn reset_ambient_sound_time(&self) {
@@ -3278,33 +3148,9 @@ pub trait Mob: EntityBase + Send + Sync {
         if mob.living_entity.is_alive()
             && self.get_random().random_range(0..1000)
                 < mob.ambient_sound_time.fetch_add(1, Relaxed)
+            && let Some(m) = self.get_mob()
         {
-            self.reset_ambient_sound_time();
-            let living = &mob.living_entity;
-            if let Some((ambient, volume)) = living.entity.mob_sounds().and_then(|sounds| {
-                let ambient = if let Some(alternate) = &sounds.alternate
-                    && (alternate.name_matches(&living.entity)
-                        || (alternate.ambient_frequency != 0
-                            && self
-                                .get_random()
-                                .random_range(0..alternate.ambient_frequency)
-                                == 0))
-                {
-                    Some(&alternate.ambient)
-                } else {
-                    sounds.ambient.as_ref()
-                };
-                ambient.map(|ambient| (ambient, sounds.voice_volume))
-            }) {
-                ambient.play(
-                    &living.entity,
-                    self.sound_source(),
-                    volume,
-                    living.get_pitch(),
-                );
-            } else {
-                self.play_ambient_sound();
-            }
+            mob_play_triggered_ambient_sound(m);
         }
     }
 
@@ -3460,18 +3306,11 @@ pub trait Mob: EntityBase + Send + Sync {
         world: &Arc<World>,
         group_data: Option<spawn::SpawnGroupData>,
     ) -> Option<spawn::SpawnGroupData> {
-        let entity = self.get_entity();
-        if equipment::EQUIPMENT_REGISTRY
-            .get(entity.entity_type.resource_name)
-            .is_some_and(|def| def.can_pick_up_loot)
-        {
-            let difficulty = equipment::RegionalDifficulty::at(world, entity.pos.load());
-            self.get_mob_entity().set_can_pick_up_loot(
-                rand::random::<f32>()
-                    < MobEntity::MAX_PICKUP_LOOT_CHANCE * difficulty.special_multiplier,
-            );
+        if let Some(m) = self.get_mob() {
+            mob_default_finalize_spawn(m, world, group_data)
+        } else {
+            group_data
         }
-        self.finalize_spawn_super(group_data)
     }
 
     fn finalize_spawn_super(
@@ -3494,42 +3333,7 @@ pub trait Mob: EntityBase + Send + Sync {
         _world: &Arc<World>,
         difficulty: &crate::entity::mob::equipment::RegionalDifficulty,
     ) {
-        if rand::random::<f32>()
-            < MobEntity::MAX_WEARING_ARMOR_CHANCE * difficulty.special_multiplier
-        {
-            let mut armor_type = rand::random_range(0..3);
-            for _ in 1..=3 {
-                if rand::random::<f32>() < MobEntity::WEARING_ARMOR_UPGRADE_MATERIAL_CHANCE {
-                    armor_type += 1;
-                }
-            }
-
-            let partial_chance = if difficulty.base_difficulty == Difficulty::Hard {
-                0.1f32
-            } else {
-                0.25f32
-            };
-
-            let living = &self.get_mob_entity().living_entity;
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut first = true;
-
-            for slot in &MobEntity::EQUIPMENT_POPULATION_ORDER {
-                let current = equipment.get(slot);
-                if !first && rand::random::<f32>() < partial_chance {
-                    break;
-                }
-                first = false;
-                if current.is_empty()
-                    && let Some(item) = MobEntity::get_equipment_for_slot(slot, armor_type)
-                {
-                    equipment.put(slot, ItemStack::new(1, item));
-                }
-            }
-        }
+        mob_populate_default_equipment_slots(self.get_mob_entity(), difficulty);
     }
 
     fn populate_default_equipment_enchantments(
@@ -3567,21 +3371,7 @@ pub trait Mob: EntityBase + Send + Sync {
         chance: f32,
         difficulty: &crate::entity::mob::equipment::RegionalDifficulty,
     ) {
-        let living = &self.get_mob_entity().living_entity;
-        let mut equipment = living
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(stack) = equipment.equipment.get_mut(slot)
-            && !stack.is_empty()
-            && rand::random::<f32>() < chance * difficulty.special_multiplier
-        {
-            crate::entity::mob::equipment::apply_vanilla_enchantments(
-                stack,
-                slot,
-                difficulty.special_multiplier,
-            );
-        }
+        mob_enchant_spawned_equipment(self.get_mob_entity(), slot, chance, difficulty);
     }
 
     /// Runs after navigation and before the movement controls, where vanilla ticks a mob's brain.
@@ -3661,16 +3451,7 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Fires `EntityTameEvent` for a successful taming roll. `false`: a plugin refused.
     fn approve_taming(&self, player: &Arc<Player>) -> bool {
-        let mob = self.get_mob_entity();
-        let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
-            return true;
-        };
-        let mut event = crate::plugin::api::events::entity::entity_tame::EntityTameEvent::new(
-            mob.living_entity.entity.entity_id,
-            player.clone(),
-        );
-        event = server.plugin_manager.fire_blocking(&server, event);
-        !event.cancelled
+        mob_approve_taming(self.get_mob_entity(), player)
     }
 
     /// Called on a newborn for each online player who fed its parents. Foxes trust them.
@@ -3679,18 +3460,7 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Fires `EntityBreedEvent` before the child spawns. `None`: a plugin cancelled,
     /// else the experience to drop.
     fn approve_breeding(&self, father_id: i32, child_id: i32, experience: i32) -> Option<i32> {
-        let mob = self.get_mob_entity();
-        let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
-            return Some(experience);
-        };
-        let mut event = crate::plugin::api::events::entity::entity_breed::EntityBreedEvent::new(
-            father_id,
-            mob.living_entity.entity.entity_id,
-            child_id,
-            experience,
-        );
-        event = server.plugin_manager.fire_blocking(&server, event);
-        (!event.cancelled).then_some(event.experience)
+        mob_approve_breeding(self.get_mob_entity(), father_id, child_id, experience)
     }
 
     fn dye(
@@ -3698,89 +3468,32 @@ pub trait Mob: EntityBase + Send + Sync {
         color: crate::plugin::api::events::entity::entity_dye::DyeColor,
         player: Option<&Arc<Player>>,
     ) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
-            mob.living_entity.entity.entity_id,
-            color,
-            player.cloned(),
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_dye(self.get_mob_entity(), color, player);
     }
 
     /// Fires `EntityEnterLoveModeEvent`. `None`: a plugin cancelled, else the love ticks.
     fn approve_love(&self, human_entity_id: Option<i32>, ticks_in_love: i32) -> Option<i32> {
-        let mob = self.get_mob_entity();
-        let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
-            return Some(ticks_in_love);
-        };
-        let mut event = crate::plugin::api::events::entity::entity_enter_love_mode::EntityEnterLoveModeEvent::new(
-            mob.living_entity.entity.entity_id,
-            human_entity_id,
-            ticks_in_love,
-        );
-        event = server.plugin_manager.fire_blocking(&server, event);
-        (!event.cancelled).then_some(event.ticks_in_love)
+        mob_approve_love(self.get_mob_entity(), human_entity_id, ticks_in_love)
     }
 
     fn transform(&self, new_entity_id: i32, transform_reason: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
-            mob.living_entity.entity.entity_id,
-            new_entity_id,
-            transform_reason,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_transform(self.get_mob_entity(), new_entity_id, transform_reason);
     }
 
     fn break_door(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event =
-            crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_break_door(self.get_mob_entity(), block_pos);
     }
 
     fn enter_block(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event =
-            crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_enter_block(self.get_mob_entity(), block_pos);
     }
 
     fn interact(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_interact_block(self.get_mob_entity(), block_pos);
     }
 
     fn place_block(&self, block_pos: BlockPos, block_name: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-            block_name,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
+        mob_place_block(self.get_mob_entity(), block_pos, block_name);
     }
 
     fn mob_player_collision(&self, _player: &Arc<Player>) {}
@@ -4186,25 +3899,8 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         cause: Option<&dyn EntityBase>,
         region: Option<usize>,
     ) -> bool {
-        if let Some(region) = region
-            && let Some(hurt) =
-                self.mob_hurt_region(region, amount, damage_type, position, source, cause)
-        {
-            return hurt;
-        }
-        if let Some(hurt) = self.mob_hurt_server(amount, damage_type, position, source, cause) {
-            if hurt && self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep(caller);
-            }
-            return hurt;
-        }
-        // pre_damage hook: allows mobs to dodge/cancel damage (e.g. enderman projectile dodge)
-        if !self.pre_damage_with_context(damage_type, source, cause) {
-            return false;
-        }
-        // Mob-specific damage modifier (e.g. shulker armor when closed).
-        let amount = self.modify_incoming_damage(amount, damage_type);
-        let damaged = self.get_mob_entity().living_entity.damage_with_region(
+        mob_damage_with_region(
+            self,
             caller,
             amount,
             damage_type,
@@ -4212,15 +3908,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             source,
             cause,
             region,
-        );
-        self.post_damage_with_context(damage_type, source, cause);
-        if damaged {
-            if self.get_mob_entity().is_forced_sleeping() {
-                self.get_mob_entity().stop_bed_sleep(caller);
-            }
-            return self.on_damage_with_context(damage_type, source, cause);
-        }
-        damaged
+        )
     }
 
     fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
@@ -4240,46 +3928,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         item_stack: &mut ItemStack,
         hand: pumpkin_util::Hand,
     ) -> Option<bool> {
-        let entity = self.get_entity();
-        if !self.get_mob_entity().living_entity.is_alive() {
-            return Some(false);
-        }
-        if item_stack.item == &Item::NAME_TAG
-            && entity.entity_type.saveable
-            && item_stack
-                .get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
-                .is_some()
-        {
-            let world = entity.world.load();
-            let server = world.server.upgrade()?;
-            let target = world.get_entity_by_id(entity.entity_id)?;
-            server
-                .item_registry
-                .get_pumpkin_item(item_stack.item.id)?
-                .use_on_entity(item_stack, player, target);
-            emit_entity_interact(entity, player);
-            return Some(true);
-        }
-        if self
-            .get_mob_entity()
-            .transfer_player_leashes(player, self.can_be_leashed())
-        {
-            return Some(true);
-        }
-        if let Some(handled) = super::interact_with_shears(self, player, item_stack, hand) {
-            return Some(handled);
-        }
-        if let Some(handled) =
-            self.get_mob_entity()
-                .interact_leash(player, item_stack, self.can_be_leashed())
-        {
-            return Some(handled);
-        }
-        let interacted = self.mob_interact_with_hand(player, item_stack, hand)?;
-        if interacted {
-            emit_entity_interact(entity, player);
-        }
-        Some(interacted)
+        mob_interact_with_hand_impl(self, player, item_stack, hand)
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
@@ -4333,70 +3982,11 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        self.get_mob_entity().write_mob_nbt(self, nbt);
-        if let Some(ageable) = self.as_ageable() {
-            ageable.write_ageable_nbt(nbt);
-        }
-        if let Some(animal) = self.as_animal() {
-            animal.write_animal_nbt(nbt);
-        }
-        if self.has_logical_breeding() {
-            let mob = self.get_mob_entity();
-            nbt.put_int("Age", self.get_entity().age.load(Relaxed));
-            nbt.put_int("ForcedAge", mob.logical_forced_age.load(Relaxed));
-            nbt.put_int("BreedingCooldown", mob.breeding_cooldown.load(Relaxed));
-            nbt.put_int("InLove", mob.love_ticks.load(Relaxed));
-            if let Some(uuid) = mob.breeder() {
-                nbt.put_uuid("LoveCause", uuid);
-            }
-        }
-        if let Some(tamable) = self.as_tamable() {
-            tamable.write_tamable_nbt(nbt);
-        }
-        if let Some(neutral) = self.as_neutral() {
-            neutral.write_anger_nbt(nbt);
-        }
-        self.mob_write_nbt(nbt);
+        mob_write_custom_nbt(self, nbt);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        if let Some(profile) = embedded_profile(self.get_entity()) {
-            self.get_mob_entity()
-                .set_carrier_overrides(profile.carrier_overrides);
-        }
-        self.get_mob_entity().read_mob_nbt(nbt);
-        if let Some(brain) = nbt.get_compound("Brain") {
-            let rebuilt = self.make_brain(&PackedMemories::from_nbt(brain));
-            self.get_mob_entity().set_brain(rebuilt);
-        }
-        if let Some(ageable) = self.as_ageable() {
-            ageable.read_ageable_nbt(nbt);
-        }
-        if let Some(animal) = self.as_animal() {
-            animal.read_animal_nbt(nbt);
-        }
-        if crate::entity::ai::goal::breed::logical_breeding_enabled(self) {
-            self.enable_logical_breeding();
-        }
-        if self.has_logical_breeding() {
-            let mob = self.get_mob_entity();
-            self.get_entity().set_age(nbt.get_int("Age").unwrap_or(0));
-            mob.logical_forced_age
-                .store(nbt.get_int("ForcedAge").unwrap_or(0).max(0), Relaxed);
-            mob.breeding_cooldown
-                .store(nbt.get_int("BreedingCooldown").unwrap_or(0).max(0), Relaxed);
-            mob.set_love_ticks(
-                nbt.get_int("InLove").unwrap_or(0).max(0),
-                nbt.get_uuid("LoveCause"),
-            );
-        }
-        if let Some(tamable) = self.as_tamable() {
-            tamable.read_tamable_nbt(nbt);
-        }
-        if let Some(neutral) = self.as_neutral() {
-            neutral.read_anger_nbt(nbt);
-        }
-        self.mob_read_nbt(nbt);
+        mob_read_custom_nbt(self, nbt);
     }
 
     fn remove_custom_nbt(&self, removed: &[Box<str>]) {
@@ -4544,6 +4134,573 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
             source_entity: Some(player.as_ref()),
         },
     );
+}
+
+fn mob_populate_default_equipment_slots(
+    this: &MobEntity,
+    difficulty: &crate::entity::mob::equipment::RegionalDifficulty,
+) {
+    if rand::random::<f32>() < MobEntity::MAX_WEARING_ARMOR_CHANCE * difficulty.special_multiplier {
+        let mut armor_type = rand::random_range(0..3);
+        for _ in 1..=3 {
+            if rand::random::<f32>() < MobEntity::WEARING_ARMOR_UPGRADE_MATERIAL_CHANCE {
+                armor_type += 1;
+            }
+        }
+
+        let partial_chance = if difficulty.base_difficulty == Difficulty::Hard {
+            0.1f32
+        } else {
+            0.25f32
+        };
+
+        let living = &this.living_entity;
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut first = true;
+
+        for slot in &MobEntity::EQUIPMENT_POPULATION_ORDER {
+            let current = equipment.get(slot);
+            if !first && rand::random::<f32>() < partial_chance {
+                break;
+            }
+            first = false;
+            if current.is_empty()
+                && let Some(item) = MobEntity::get_equipment_for_slot(slot, armor_type)
+            {
+                equipment.put(slot, ItemStack::new(1, item));
+            }
+        }
+    }
+}
+
+fn mob_enchant_spawned_equipment(
+    this: &MobEntity,
+    slot: &EquipmentSlot,
+    chance: f32,
+    difficulty: &crate::entity::mob::equipment::RegionalDifficulty,
+) {
+    let living = &this.living_entity;
+    let mut equipment = living
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(stack) = equipment.equipment.get_mut(slot)
+        && !stack.is_empty()
+        && rand::random::<f32>() < chance * difficulty.special_multiplier
+    {
+        crate::entity::mob::equipment::apply_vanilla_enchantments(
+            stack,
+            slot,
+            difficulty.special_multiplier,
+        );
+    }
+}
+
+fn mob_approve_taming(this: &MobEntity, player: &Arc<Player>) -> bool {
+    let mob = this;
+    let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
+        return true;
+    };
+    let mut event = crate::plugin::api::events::entity::entity_tame::EntityTameEvent::new(
+        mob.living_entity.entity.entity_id,
+        player.clone(),
+    );
+    event = server.plugin_manager.fire_blocking(&server, event);
+    !event.cancelled
+}
+
+fn mob_approve_breeding(
+    this: &MobEntity,
+    father_id: i32,
+    child_id: i32,
+    experience: i32,
+) -> Option<i32> {
+    let mob = this;
+    let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
+        return Some(experience);
+    };
+    let mut event = crate::plugin::api::events::entity::entity_breed::EntityBreedEvent::new(
+        father_id,
+        mob.living_entity.entity.entity_id,
+        child_id,
+        experience,
+    );
+    event = server.plugin_manager.fire_blocking(&server, event);
+    (!event.cancelled).then_some(event.experience)
+}
+
+fn mob_dye(
+    this: &MobEntity,
+    color: crate::plugin::api::events::entity::entity_dye::DyeColor,
+    player: Option<&Arc<Player>>,
+) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
+        mob.living_entity.entity.entity_id,
+        color,
+        player.cloned(),
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_approve_love(
+    this: &MobEntity,
+    human_entity_id: Option<i32>,
+    ticks_in_love: i32,
+) -> Option<i32> {
+    let mob = this;
+    let Some(server) = mob.living_entity.entity.world.load().server.upgrade() else {
+        return Some(ticks_in_love);
+    };
+    let mut event =
+        crate::plugin::api::events::entity::entity_enter_love_mode::EntityEnterLoveModeEvent::new(
+            mob.living_entity.entity.entity_id,
+            human_entity_id,
+            ticks_in_love,
+        );
+    event = server.plugin_manager.fire_blocking(&server, event);
+    (!event.cancelled).then_some(event.ticks_in_love)
+}
+
+fn mob_transform(this: &MobEntity, new_entity_id: i32, transform_reason: String) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
+        mob.living_entity.entity.entity_id,
+        new_entity_id,
+        transform_reason,
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_break_door(this: &MobEntity, block_pos: BlockPos) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
+        mob.living_entity.entity.entity_id,
+        block_pos,
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_enter_block(this: &MobEntity, block_pos: BlockPos) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
+        mob.living_entity.entity.entity_id,
+        block_pos,
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_interact_block(this: &MobEntity, block_pos: BlockPos) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
+        mob.living_entity.entity.entity_id,
+        block_pos,
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_place_block(this: &MobEntity, block_pos: BlockPos, block_name: String) {
+    let mob = this;
+    let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
+        mob.living_entity.entity.entity_id,
+        block_pos,
+        block_name,
+    );
+    if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
+        server.plugin_manager.fire_blocking(&server, event);
+    }
+}
+
+fn mob_saddled_controlling_passenger(
+    this: &dyn Mob,
+    steering_item: Option<&Item>,
+) -> Option<Arc<dyn EntityBase>> {
+    let first = this.get_mob_entity().first_passenger()?;
+    let Some(player) = first.get_player() else {
+        return this.mob_rider_controller(first);
+    };
+    let steers = this.is_saddled()
+        && steering_item.is_none_or(|item| {
+            let inventory = player.inventory();
+            inventory.held_item().item == item || inventory.off_hand_item().item == item
+        });
+    steers.then_some(first)
+}
+
+fn mob_is_saddled(this: &dyn Mob) -> bool {
+    this.get_mob_entity()
+        .living_entity
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .equipment
+        .get(&EquipmentSlot::SADDLE)
+        .is_some_and(|saddle| {
+            !saddle.is_empty() && this.is_equippable_in_slot(saddle, &EquipmentSlot::SADDLE)
+        })
+}
+
+fn mob_attempt_to_shear_equipment(
+    this: &dyn Mob,
+    player: &Arc<Player>,
+    shears: &mut ItemStack,
+    hand: pumpkin_util::Hand,
+) -> Option<bool> {
+    let mob_entity = this.get_mob_entity();
+    let living = &mob_entity.living_entity;
+    let creative = player.gamemode.load() == pumpkin_util::GameMode::Creative;
+    let sheared = {
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        [
+            EquipmentSlot::MAIN_HAND,
+            EquipmentSlot::OFF_HAND,
+            EquipmentSlot::FEET,
+            EquipmentSlot::LEGS,
+            EquipmentSlot::CHEST,
+            EquipmentSlot::HEAD,
+            EquipmentSlot::BODY,
+            EquipmentSlot::SADDLE,
+        ]
+        .into_iter()
+        .find_map(|slot| {
+            let stack = equipment.equipment.get(&slot)?;
+            let shearing_sound = stack
+                .get_data_component::<EquippableImpl>()
+                .filter(|equippable| equippable.can_be_sheared)?
+                .shearing_sound
+                .clone();
+            (creative || !prevents_armor_change(stack))
+                .then(|| (slot, stack.clone(), shearing_sound))
+        })
+    };
+    let (slot, stack, shearing_sound) = sheared?;
+
+    let entity = &living.entity;
+    let world = entity.world.load();
+    if let Some(server) = world.server.upgrade() {
+        let mut event = PlayerShearEntityEvent {
+            player: player.clone(),
+            entity_id: entity.entity_id,
+            hand: hand.packet_id(),
+            cancelled: false,
+        };
+        event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return Some(false);
+        }
+    }
+
+    let _ = player.damage_held_stack(shears, 1, hand);
+    mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
+    world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
+    world.emit_game_event_with_context(
+        GameEvent::Shear.name(),
+        entity.pos.load(),
+        &crate::world::game_event::GameEventContext {
+            source_entity: Some(player.as_ref()),
+        },
+    );
+    let item_id = stack.item.registry_key.to_string();
+    entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(this));
+    player.trigger_advancement(
+        crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
+            entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
+            item_id,
+        },
+    );
+    world.play_sound_event(&shearing_sound, SoundCategory::Neutral, &entity.pos.load());
+    Some(true)
+}
+
+fn mob_logical_breeding_interact(
+    this: &dyn Mob,
+    player: &Arc<Player>,
+    stack: &mut ItemStack,
+) -> bool {
+    if !this.has_logical_breeding() || stack.is_empty() {
+        return false;
+    }
+    let mob = this.get_mob_entity();
+    let entity = this.get_entity();
+    let age = entity.age.load(Relaxed);
+    if age == 0 && mob.is_breeding_ready() && !mob.is_in_love() {
+        stack.decrement_unless_creative(player.gamemode.load(), 1);
+        if let Some(ticks) = this.approve_love(Some(player.entity_id()), 600) {
+            mob.set_love_ticks(ticks, Some(player.gameprofile.id));
+            entity.world.load().send_entity_status(
+                entity,
+                pumpkin_data::entity::EntityStatus::InLoveHearts,
+                pumpkin_protocol::bedrock::server::actor_event::ActorEventID::InLoveHearts,
+            );
+        }
+        return true;
+    }
+    if age < 0 {
+        stack.decrement_unless_creative(player.gamemode.load(), 1);
+        let seconds =
+            crate::entity::ageable::get_speed_up_seconds_when_feeding(age.saturating_neg());
+        let next = age.saturating_add(seconds.saturating_mul(20)).min(0);
+        let forced = mob
+            .logical_forced_age
+            .load(Relaxed)
+            .saturating_add(next - age);
+        mob.logical_forced_age.store(forced, Relaxed);
+        entity.set_age(if next == 0 { forced } else { next });
+        entity.world.load().spawn_particle(
+            entity.pos.load() + Vector3::new(0.0, f64::from(entity.height()), 0.0),
+            Vector3::new(0.5, 0.5, 0.5),
+            1.0,
+            7,
+            pumpkin_data::particle::Particle::HappyVillager,
+        );
+        return true;
+    }
+    false
+}
+
+fn mob_make_sound(this: &dyn Mob, sound: pumpkin_data::sound::Sound) {
+    let custom_sound = this.as_custom_sound();
+    let living_entity = &this.get_mob_entity().living_entity;
+    living_entity.make_sound(
+        sound,
+        custom_sound.map_or_else(
+            || this.sound_source(),
+            crate::entity::custom_sound::CustomSound::sound_category,
+        ),
+        custom_sound.map_or(1.0, crate::entity::custom_sound::CustomSound::sound_volume),
+        custom_sound.map_or_else(
+            || living_entity.get_pitch(),
+            crate::entity::custom_sound::CustomSound::voice_pitch,
+        ),
+    );
+}
+
+fn mob_default_finalize_spawn(
+    this: &dyn Mob,
+    world: &Arc<World>,
+    group_data: Option<spawn::SpawnGroupData>,
+) -> Option<spawn::SpawnGroupData> {
+    let entity = this.get_entity();
+    if equipment::EQUIPMENT_REGISTRY
+        .get(entity.entity_type.resource_name)
+        .is_some_and(|def| def.can_pick_up_loot)
+    {
+        let difficulty = equipment::RegionalDifficulty::at(world, entity.pos.load());
+        this.get_mob_entity().set_can_pick_up_loot(
+            rand::random::<f32>()
+                < MobEntity::MAX_PICKUP_LOOT_CHANCE * difficulty.special_multiplier,
+        );
+    }
+    this.finalize_spawn_super(group_data)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn mob_damage_with_region(
+    this: &dyn Mob,
+    caller: &dyn EntityBase,
+    amount: f32,
+    damage_type: DamageType,
+    position: Option<Vector3<f64>>,
+    source: Option<&dyn EntityBase>,
+    cause: Option<&dyn EntityBase>,
+    region: Option<usize>,
+) -> bool {
+    if let Some(region) = region
+        && let Some(hurt) =
+            this.mob_hurt_region(region, amount, damage_type, position, source, cause)
+    {
+        return hurt;
+    }
+    if let Some(hurt) = this.mob_hurt_server(amount, damage_type, position, source, cause) {
+        if hurt && this.get_mob_entity().is_forced_sleeping() {
+            this.get_mob_entity().stop_bed_sleep(caller);
+        }
+        return hurt;
+    }
+    // pre_damage hook: allows mobs to dodge/cancel damage (e.g. enderman projectile dodge)
+    if !this.pre_damage_with_context(damage_type, source, cause) {
+        return false;
+    }
+    // Mob-specific damage modifier (e.g. shulker armor when closed).
+    let amount = this.modify_incoming_damage(amount, damage_type);
+    let damaged = this.get_mob_entity().living_entity.damage_with_region(
+        caller,
+        amount,
+        damage_type,
+        position,
+        source,
+        cause,
+        region,
+    );
+    this.post_damage_with_context(damage_type, source, cause);
+    if damaged {
+        if this.get_mob_entity().is_forced_sleeping() {
+            this.get_mob_entity().stop_bed_sleep(caller);
+        }
+        return this.on_damage_with_context(damage_type, source, cause);
+    }
+    damaged
+}
+
+fn mob_interact_with_hand_impl(
+    this: &dyn Mob,
+    player: &Arc<Player>,
+    item_stack: &mut ItemStack,
+    hand: pumpkin_util::Hand,
+) -> Option<bool> {
+    let entity = this.get_entity();
+    if !this.get_mob_entity().living_entity.is_alive() {
+        return Some(false);
+    }
+    if item_stack.item == &Item::NAME_TAG
+        && entity.entity_type.saveable
+        && item_stack
+            .get_data_component::<pumpkin_data::data_component_impl::CustomNameImpl>()
+            .is_some()
+    {
+        let world = entity.world.load();
+        let server = world.server.upgrade()?;
+        let target = world.get_entity_by_id(entity.entity_id)?;
+        server
+            .item_registry
+            .get_pumpkin_item(item_stack.item.id)?
+            .use_on_entity(item_stack, player, target);
+        emit_entity_interact(entity, player);
+        return Some(true);
+    }
+    if this
+        .get_mob_entity()
+        .transfer_player_leashes(player, this.can_be_leashed())
+    {
+        return Some(true);
+    }
+    if let Some(handled) = super::interact_with_shears(this, player, item_stack, hand) {
+        return Some(handled);
+    }
+    if let Some(handled) =
+        this.get_mob_entity()
+            .interact_leash(player, item_stack, this.can_be_leashed())
+    {
+        return Some(handled);
+    }
+    let interacted = this.mob_interact_with_hand(player, item_stack, hand)?;
+    if interacted {
+        emit_entity_interact(entity, player);
+    }
+    Some(interacted)
+}
+
+fn mob_write_custom_nbt(this: &dyn Mob, nbt: &mut NbtCompound) {
+    this.get_mob_entity().write_mob_nbt(this, nbt);
+    if let Some(ageable) = this.as_ageable() {
+        ageable.write_ageable_nbt(nbt);
+    }
+    if let Some(animal) = this.as_animal() {
+        animal.write_animal_nbt(nbt);
+    }
+    if this.has_logical_breeding() {
+        let mob = this.get_mob_entity();
+        nbt.put_int("Age", this.get_entity().age.load(Relaxed));
+        nbt.put_int("ForcedAge", mob.logical_forced_age.load(Relaxed));
+        nbt.put_int("BreedingCooldown", mob.breeding_cooldown.load(Relaxed));
+        nbt.put_int("InLove", mob.love_ticks.load(Relaxed));
+        if let Some(uuid) = mob.breeder() {
+            nbt.put_uuid("LoveCause", uuid);
+        }
+    }
+    if let Some(tamable) = this.as_tamable() {
+        tamable.write_tamable_nbt(nbt);
+    }
+    if let Some(neutral) = this.as_neutral() {
+        neutral.write_anger_nbt(nbt);
+    }
+    this.mob_write_nbt(nbt);
+}
+
+fn mob_read_custom_nbt(this: &dyn Mob, nbt: &NbtCompound) {
+    if let Some(profile) = embedded_profile(this.get_entity()) {
+        this.get_mob_entity()
+            .set_carrier_overrides(profile.carrier_overrides);
+    }
+    this.get_mob_entity().read_mob_nbt(nbt);
+    if let Some(brain) = nbt.get_compound("Brain") {
+        let rebuilt = this.make_brain(&PackedMemories::from_nbt(brain));
+        this.get_mob_entity().set_brain(rebuilt);
+    }
+    if let Some(ageable) = this.as_ageable() {
+        ageable.read_ageable_nbt(nbt);
+    }
+    if let Some(animal) = this.as_animal() {
+        animal.read_animal_nbt(nbt);
+    }
+    if crate::entity::ai::goal::breed::logical_breeding_enabled(this) {
+        this.enable_logical_breeding();
+    }
+    if this.has_logical_breeding() {
+        let mob = this.get_mob_entity();
+        this.get_entity().set_age(nbt.get_int("Age").unwrap_or(0));
+        mob.logical_forced_age
+            .store(nbt.get_int("ForcedAge").unwrap_or(0).max(0), Relaxed);
+        mob.breeding_cooldown
+            .store(nbt.get_int("BreedingCooldown").unwrap_or(0).max(0), Relaxed);
+        mob.set_love_ticks(
+            nbt.get_int("InLove").unwrap_or(0).max(0),
+            nbt.get_uuid("LoveCause"),
+        );
+    }
+    if let Some(tamable) = this.as_tamable() {
+        tamable.read_tamable_nbt(nbt);
+    }
+    if let Some(neutral) = this.as_neutral() {
+        neutral.read_anger_nbt(nbt);
+    }
+    this.mob_read_nbt(nbt);
+}
+
+#[cold]
+fn mob_play_triggered_ambient_sound(this: &dyn Mob) {
+    this.reset_ambient_sound_time();
+    let living = &this.get_mob_entity().living_entity;
+    if let Some((ambient, volume)) = living.entity.mob_sounds().and_then(|sounds| {
+        let ambient = if let Some(alternate) = &sounds.alternate
+            && (alternate.name_matches(&living.entity)
+                || (alternate.ambient_frequency != 0
+                    && this
+                        .get_random()
+                        .random_range(0..alternate.ambient_frequency)
+                        == 0))
+        {
+            Some(&alternate.ambient)
+        } else {
+            sounds.ambient.as_ref()
+        };
+        ambient.map(|ambient| (ambient, sounds.voice_volume))
+    }) {
+        ambient.play(
+            &living.entity,
+            this.sound_source(),
+            volume,
+            living.get_pitch(),
+        );
+    } else {
+        this.play_ambient_sound();
+    }
 }
 
 #[cfg(test)]
