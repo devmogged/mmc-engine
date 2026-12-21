@@ -185,7 +185,7 @@ fn initialize_runtime() {
         deprecated,
         reason = "ring is the only provider built here and has no post-quantum replacement"
     )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Initialize global Rayon thread pool with named worker threads
     let _ = rayon::ThreadPoolBuilder::new()
