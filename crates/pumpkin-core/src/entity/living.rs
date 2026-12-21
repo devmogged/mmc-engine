@@ -4462,25 +4462,23 @@ impl LivingEntity {
         amount: f32,
         position: Option<Vector3<f64>>,
         (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
-    ) -> f32 {
-        if amount <= 0.0 || !self.is_blocking() {
-            return 0.0;
+    ) -> Option<f32> {
+        if !self.is_blocking() {
+            return None;
         }
         if source.is_some_and(|src| {
             src.cast_any()
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
         }) {
-            return 0.0;
+            return None;
         }
 
         let active_hand = *self
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(hand) = active_hand else {
-            return 0.0;
-        };
+        let hand = active_hand?;
         let held = self.get_stack_in_hand(caller, hand);
         if held.is_empty()
             || !self
@@ -4490,18 +4488,16 @@ impl LivingEntity {
                 .as_ref()
                 .is_some_and(|active| held.are_items_and_components_equal(active))
         {
-            return 0.0;
+            return None;
         }
-        let Some(blocks_attacks) = held.get_data_component::<BlocksAttacksImpl>() else {
-            return 0.0;
-        };
+        let blocks_attacks = held.get_data_component::<BlocksAttacksImpl>()?;
 
         if blocks_attacks
             .bypassed_by
             .as_ref()
             .is_some_and(|bypassed| bypassed.contains(damage_type))
         {
-            return 0.0;
+            return None;
         }
 
         let player_pos = self.entity.pos.load();
@@ -4519,9 +4515,31 @@ impl LivingEntity {
             }
         });
 
+        let play_block_sound = || {
+            if let Some(ref block_sound) = blocks_attacks.block_sound {
+                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
+            }
+            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
+        };
+        // A hit without damage only counts when its weapon would still knock back.
+        if amount <= 0.0 {
+            let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
+                weapon
+                    .get_item()
+                    .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
+            });
+            if !knocks_back
+                || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
+            {
+                return None;
+            }
+            play_block_sound();
+            return Some(0.0);
+        }
+
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
         if damage_blocked <= 0.0 {
-            return 0.0;
+            return None;
         }
 
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
@@ -4557,10 +4575,7 @@ impl LivingEntity {
         // LivingEntity.hurtServer applies wear before the cooldown check, but
         // only calls BlocksAttacks.onBlocked for a full hit.
         if !self.damage_cooldown_applies(damage_type) {
-            if let Some(ref block_sound) = blocks_attacks.block_sound {
-                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
-            }
-            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
+            play_block_sound();
         }
 
         if let Some(player) = caller.get_player()
@@ -4649,7 +4664,7 @@ impl LivingEntity {
             caller.damage_with_context(caller, extra, damage_type, None, None, None);
         }
 
-        damage_blocked
+        Some(damage_blocked)
     }
 
     fn attacker_shield_disable_seconds(
@@ -5680,8 +5695,8 @@ impl LivingEntity {
             position,
             (source, cause),
         );
-        let was_blocked = damage_blocked > 0.0;
-        if was_blocked {
+        let was_blocked = damage_blocked.is_some();
+        if let Some(damage_blocked) = damage_blocked {
             amount = (amount - damage_blocked).max(0.0);
             if amount <= 0.0 {
                 if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
