@@ -620,7 +620,7 @@ pub struct Explosion<'a> {
     damage_type: Option<DamageType>,
     small_particle: Particle,
     large_particle: Particle,
-    sound: Sound,
+    sound: Option<Sound>,
     from_wind_charge: bool,
     fire: bool,
 }
@@ -641,7 +641,7 @@ impl<'a> Explosion<'a> {
             damage_type: None,
             small_particle: Particle::Explosion,
             large_particle: Particle::ExplosionEmitter,
-            sound: Sound::EntityGenericExplode,
+            sound: Some(Sound::EntityGenericExplode),
             from_wind_charge: false,
             fire: false,
         }
@@ -765,7 +765,14 @@ impl<'a> Explosion<'a> {
     ) -> Self {
         self.small_particle = small_particle;
         self.large_particle = large_particle;
-        self.sound = sound;
+        self.sound = Some(sound);
+        self
+    }
+
+    /// Leaves the sound to the caller; 26.4 has no registered empty sound to send.
+    #[must_use]
+    pub const fn without_sound(mut self) -> Self {
+        self.sound = None;
         self
     }
 
@@ -814,7 +821,7 @@ impl<'a> Explosion<'a> {
     }
 
     #[must_use]
-    pub const fn sound(&self) -> Sound {
+    pub const fn sound(&self) -> Option<Sound> {
         self.sound
     }
 

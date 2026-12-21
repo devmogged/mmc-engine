@@ -8660,7 +8660,16 @@ impl World {
         let position = explosion.center();
         let power = explosion.power();
         let particle = explosion.particle();
-        let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
+        let sound = explosion.sound().map_or_else(
+            || {
+                // A client plays nothing for a sound it doesn't know.
+                IdOr::Value(SoundEvent {
+                    sound_name: "minecraft:intentionally_empty".into(),
+                    range: None,
+                })
+            },
+            |sound| IdOr::Id(sound as u16),
+        );
         for player in self.players.load().iter() {
             if player.position().squared_distance_to_vec(&position) > 4096.0 {
                 continue;
