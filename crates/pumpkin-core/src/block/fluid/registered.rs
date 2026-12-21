@@ -1,4 +1,4 @@
-use super::{FluidBehaviour, flowing_trait::FlowingFluid};
+use super::{FluidBehaviour, flowing_trait::FlowingFluid, resident_reactions::Resident};
 use crate::world::World;
 use pumpkin_data::{
     BlockStateId,
@@ -36,9 +36,14 @@ impl FluidBehaviour for RegisteredBehaviour {
         pos: &BlockPos,
         _notify: bool,
     ) {
+        let resident = Resident::at(world, pos, fluid);
+        let reacted = resident.as_ref().is_some_and(|cell| cell.react(world));
         let flowing = fluid.to_flowing();
-        if !world.is_fluid_tick_scheduled(pos, flowing) {
+        if !reacted && !world.is_fluid_tick_scheduled(pos, flowing) {
             world.schedule_fluid_tick(flowing, *pos, flowing.flow.tick_delay, TickPriority::Normal);
+        }
+        if let Some(cell) = resident {
+            cell.after_update(world);
         }
     }
 

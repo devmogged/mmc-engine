@@ -1,5 +1,4 @@
-use super::flowing_trait::FlowingFluid;
-use super::form_from_fluid;
+use super::{flowing_trait::FlowingFluid, form_from_fluid, resident_reactions::Resident};
 use crate::{
     block::{
         FluidMetadata,
@@ -100,6 +99,7 @@ impl FlowingLava {
             .get_block(&block_pos.offset(BlockDirection::Down.to_offset()))
             == &Block::SOUL_SOIL;
         let is_still = world.get_block_state_id(block_pos) == Block::LAVA.default_state.id;
+        let resident = Resident::at(world, block_pos, &Fluid::LAVA);
 
         for dir in BlockDirection::all() {
             // Vanilla tests every direction but Down here. Lava landing in water
@@ -134,6 +134,12 @@ impl FlowingLava {
                     return keeps_flowing;
                 }
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
+                return false;
+            }
+            if resident
+                .as_ref()
+                .is_some_and(|cell| cell.react_with(world, &neighbor_pos))
+            {
                 return false;
             }
         }
