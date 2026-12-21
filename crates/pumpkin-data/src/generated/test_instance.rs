@@ -402,6 +402,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:mining_infested_stone_releases_silverfish" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_infested_stone_releases_silverfish.json"
         )),
+        "pumpkin:mining_snow_layers_drops_loot" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_snow_layers_drops_loot.json"
+        )),
         "pumpkin:new_item_merges_with_resting_item" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/new_item_merges_with_resting_item.json"
         )),
@@ -467,6 +470,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:piston_pushes_west_and_east" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_pushes_west_and_east.json"
+        )),
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_retracts_in_the_tick_its_repeater_turns_off.json"
         )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
@@ -1078,6 +1084,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:minecart_carries_chest_boat_to_hopper",
         "pumpkin:minecart_dismounts_beside_its_motion",
         "pumpkin:mining_infested_stone_releases_silverfish",
+        "pumpkin:mining_snow_layers_drops_loot",
         "pumpkin:new_item_merges_with_resting_item",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
@@ -1100,6 +1107,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_pushes_north_and_south",
         "pumpkin:piston_pushes_upward_and_retracts",
         "pumpkin:piston_pushes_west_and_east",
+        "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:powered_rail_bidirectional_boost_from_center",

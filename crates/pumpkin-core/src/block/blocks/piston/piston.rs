@@ -378,7 +378,7 @@ fn should_extend(world: &World, block_pos: &BlockPos, piston_dir: BlockDirection
     false
 }
 
-pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
+pub fn try_move(world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
     let state = world.get_block_state(block_pos);
     let props = PistonProps::from_state_id(state.id);
     let dir = props.facing.to_block_direction();
@@ -386,7 +386,7 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
 
     if should_extent && !props.extended {
         if PistonHandler::new(world, *block_pos, dir, true).calculate_push() {
-            world.add_synced_block_event(*block_pos, 0, dir.to_index());
+            world.add_synced_block_event(*block_pos, block, 0, dir.to_index());
         }
     } else if !should_extent && props.extended {
         let new_pos = block_pos.offset_dir(dir.to_offset(), 2);
@@ -411,7 +411,7 @@ pub fn try_move(world: &Arc<World>, _block: &Block, block_pos: &BlockPos) {
                 }
             }
         }
-        world.add_synced_block_event(*block_pos, r#type, dir.to_index());
+        world.add_synced_block_event(*block_pos, block, r#type, dir.to_index());
     }
 }
 
@@ -507,7 +507,7 @@ fn move_piston(
         world.set_block_state(
             &target_pos,
             moving_state,
-            BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
+            BlockFlags::FORCE_STATE | BlockFlags::MOVED,
         );
 
         let carried_entity = carried_entities.remove(&moved_block_pos).map(Box::new);
@@ -542,7 +542,7 @@ fn move_piston(
         world.set_block_state(
             &extended_pos,
             props.to_state_id(&Block::MOVING_PISTON),
-            BlockFlags::NOTIFY_LISTENERS | BlockFlags::MOVED,
+            BlockFlags::FORCE_STATE | BlockFlags::MOVED,
         );
         let mut props = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
         props.facing = dir.to_facing();

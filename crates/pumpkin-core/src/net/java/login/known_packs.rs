@@ -42,6 +42,7 @@ impl PendingConnection {
                 .with_damage_type_tags(&damage_type_tags),
         )
         .await;
+        self.finish_config_sent = true;
         self.send_packet_now(&CFinishConfig).await;
     }
 }

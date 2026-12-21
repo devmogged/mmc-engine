@@ -462,7 +462,8 @@ interface java-packets {
     clicked-item: inexpressible-host-type,
   }
   record game-rule-entry {
-    game-rule-key: string,
+    /// WARNING: Could not fully translate type `GameRule` to WIT
+    game-rule: inexpressible-host-type,
     value: string,
   }
   record s-set-game-rule {
@@ -606,6 +607,9 @@ interface java-packets {
   record config-c-feature-flags {
     features: list<string>,
   }
+  record config-c-config-keep-alive {
+    id: s64,
+  }
   record config-c-known-packs {
     /// WARNING: Could not fully translate type `& 'a [KnownPack < 'a >]` to WIT
     known-packs: list<inexpressible-host-type>,
@@ -658,6 +662,8 @@ interface java-packets {
     banner-pattern-tags: option<inexpressible-host-type>,
     /// WARNING: Could not fully translate type `Option < & 'a BTreeMap < String , Vec < u16 > > >` to WIT
     damage-type-tags: option<inexpressible-host-type>,
+    /// WARNING: Could not fully translate type `Option < & 'a BTreeMap < String , Vec < u16 > > >` to WIT
+    mob-effect-tags: option<inexpressible-host-type>,
     /// WARNING: Could not fully translate type `& 'a [pumpkin_data :: tag :: RegistryKey]` to WIT
     tags: list<inexpressible-host-type>,
   }
@@ -2328,7 +2334,7 @@ interface java-packets {
   record c-update-recipes {
     raw-data: list<u8>,
   }
-  /// The 26.3 client replaces both its station filters and all stonecutter choices on each update.
+  /// The client replaces both its station filters and all stonecutter choices on each update.
   record java-recipe-inputs {
     data: list<u8>,
     properties-len: s32,
@@ -2357,6 +2363,8 @@ interface java-packets {
   record c-update-tags-play {
     /// WARNING: Could not fully translate type `& 'a [pumpkin_data :: tag :: RegistryKey]` to WIT
     tags: list<inexpressible-host-type>,
+    /// WARNING: Could not fully translate type `Option < & 'a std :: collections :: BTreeMap < String , Vec < u16 > > >` to WIT
+    effect-update: option<inexpressible-host-type>,
   }
   enum waypoint-operation {
     track,
@@ -2560,6 +2568,7 @@ interface java-packets {
     config-c-config-custom-report-details(config-c-config-custom-report-details),
     config-c-feature-flags(config-c-feature-flags),
     config-c-finish-config,
+    config-c-config-keep-alive(config-c-config-keep-alive),
     config-c-known-packs(config-c-known-packs),
     config-c-config-ping(config-c-config-ping),
     config-c-plugin-message(config-c-plugin-message),

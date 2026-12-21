@@ -47,6 +47,15 @@ pub fn serialize_java_packet(
                 .unwrap();
             Some(buf.into())
         }
+        ClientboundPacket::ConfigCConfigKeepAlive(data) => {
+            let p = pumpkin_protocol::java::client::config::CConfigKeepAlive {
+                id: data.id.try_into().unwrap(),
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
         ClientboundPacket::ConfigCConfigPing(data) => {
             let p = pumpkin_protocol::java::client::config::CConfigPing {
                 id: data.id.try_into().unwrap(),
@@ -1874,6 +1883,16 @@ impl ToWitClientboundJava for pumpkin_protocol::java::client::config::CFeatureFl
     }
 }
 
+impl ToWitClientboundJava for pumpkin_protocol::java::client::config::CConfigKeepAlive {
+    fn to_wit(&self) -> ClientboundPacket {
+        ClientboundPacket::ConfigCConfigKeepAlive(
+            crate::pumpkin::plugin::java_packets::ConfigCConfigKeepAlive {
+                id: self.id.try_into().unwrap(),
+            },
+        )
+    }
+}
+
 impl ToWitClientboundJava for pumpkin_protocol::java::client::config::CConfigPing {
     fn to_wit(&self) -> ClientboundPacket {
         ClientboundPacket::ConfigCConfigPing(
@@ -2902,6 +2921,10 @@ pub fn clientbound_java_any_to_wit(any: &dyn Any) -> Option<ClientboundPacket> {
         return Some(p.to_wit());
     }
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::java::client::config::CFeatureFlags>() {
+        return Some(p.to_wit());
+    }
+    if let Some(p) = any.downcast_ref::<pumpkin_protocol::java::client::config::CConfigKeepAlive>()
+    {
         return Some(p.to_wit());
     }
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::java::client::config::CConfigPing>() {

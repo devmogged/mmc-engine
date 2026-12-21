@@ -166,8 +166,8 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
-    /// Obtain NBT data for `CBlockEntityData` updates after initial chunk send
-    /// (Vanilla `BlockEntity.getUpdatePacket()`). Defaults to [`Self::chunk_data_nbt`].
+    /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
+    /// entity without `getUpdatePacket`.
     fn update_packet_nbt(&self) -> Option<NbtCompound> {
         self.chunk_data_nbt()
     }

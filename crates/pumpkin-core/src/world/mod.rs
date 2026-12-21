@@ -581,6 +581,7 @@ fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &
     }
 }
 
+use ringmap::RingSet;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 impl PumpkinError for GetBlockError {
@@ -738,7 +739,9 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
     plugin_event_flags: std::sync::OnceLock<Arc<std::sync::atomic::AtomicU32>>,
-    synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
+    /// Vanilla's `ObjectLinkedOpenHashSet<BlockEventData>`: FIFO, and an event equal to one
+    /// still waiting is not queued twice.
+    synced_block_event_queue: std::sync::Mutex<RingSet<BlockEvent, FxBuildHasher>>,
     handling_tick: std::sync::atomic::AtomicBool,
     /// Block ticks drained for the current tick that have not yet run (vanilla `LevelTicks.toRunThisTickSet`).
     pending_block_ticks_this_tick: DashSet<(BlockPos, pumpkin_data::BlockId)>,
@@ -1394,7 +1397,7 @@ impl World {
             block_registry,
             sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
-            synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
+            synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             unsent_block_changes: UnsentBlockChanges::new(),
             native_light_changes: std::sync::Mutex::new(FxHashSet::default()),
             portal_poi: PoiLock::new(portal_poi),
@@ -2949,19 +2952,23 @@ impl World {
         self.publish_immediate_respawn(previous, |packet| player.try_send_client_packet(packet));
     }
 
-    /// Returns true while the world is inside its scheduled-tick / block-event phase,
+    /// Returns true while the world is between packet handling and the end of block events,
     /// matching vanilla `ServerLevel.isHandlingTick`.
     #[must_use]
     pub fn is_handling_tick(&self) -> bool {
         self.handling_tick.load(Ordering::Relaxed)
     }
 
-    pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
-        let mut queue = self
-            .synced_block_event_queue
+    pub fn add_synced_block_event(&self, pos: BlockPos, block: &Block, r#type: u8, data: u8) {
+        self.synced_block_event_queue
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        queue.push(BlockEvent { pos, r#type, data });
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(BlockEvent {
+                pos,
+                block: block.id,
+                r#type,
+                data,
+            });
     }
 
     fn enter_watched_sections_snapshot(&self) -> WatchedSectionsGuard<'_> {
@@ -3014,29 +3021,62 @@ impl World {
             .any(|p| matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)))
     }
 
+    /// Vanilla `ServerLevel.runBlockEvents`.
     pub fn flush_synced_block_events(self: &Arc<Self>) {
-        // THIS IS IMPORTANT
-        // it prevents deadlocks and also removes the need to wait for a lock when adding a new synced block
-        let events = {
-            let mut queue = self
-                .synced_block_event_queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *queue)
-        };
-
-        if events.is_empty() {
-            return;
+        let mut to_reschedule = Vec::new();
+        // Events queued by an event run in this same pass. The lock is only held to drain, so
+        // handlers can queue new events.
+        // shortcut: an event equal to one waiting in the drained batch is queued again, unlike
+        // vanilla. Drain one at a time if that ever shows.
+        loop {
+            let mut events: Vec<BlockEvent> = std::mem::take(
+                &mut *self
+                    .synced_block_event_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+            .into_iter()
+            .collect();
+            if events.is_empty() {
+                break;
+            }
+            {
+                let active_chunks = self
+                    .active_chunks
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                events.retain(|event| {
+                    let chunk_pos = event.pos.chunk_position();
+                    let runs = active_chunks.contains(&chunk_pos)
+                        && self.level.is_chunk_loaded(&chunk_pos);
+                    if !runs {
+                        to_reschedule.push(*event);
+                    }
+                    runs
+                });
+            };
+            self.run_synced_block_events(&events);
         }
+        if !to_reschedule.is_empty() {
+            self.synced_block_event_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(to_reschedule);
+        }
+    }
+
+    fn run_synced_block_events(self: &Arc<Self>, events: &[BlockEvent]) {
         let run_event = |event: &BlockEvent| {
             let block = self.get_block(&event.pos);
-            if !self.block_registry.on_synced_block_event(
-                block,
-                self,
-                &event.pos,
-                event.r#type,
-                event.data,
-            ) {
+            if block.id != event.block
+                || !self.block_registry.on_synced_block_event(
+                    block,
+                    self,
+                    &event.pos,
+                    event.r#type,
+                    event.data,
+                )
+            {
                 return;
             }
             let chunk_pos = event.pos.chunk_position();
@@ -3049,7 +3089,7 @@ impl World {
                     event.pos,
                     event.r#type,
                     event.data,
-                    VarInt(block.id.as_u16() as i32),
+                    VarInt(event.block.as_u16() as i32),
                 ),
                 &CBedrockBlockEvent {
                     block_position: event.pos,
@@ -3099,7 +3139,7 @@ impl World {
         } else {
             let _mutation_batch = self.enter_block_mutation_batch();
             let _chunk_cache = self.enter_chunk_lookup_cache();
-            for event in &events {
+            for event in events {
                 run_event(event);
             }
         }
@@ -4028,6 +4068,8 @@ impl World {
             });
         }
         let packet_elapsed = t_packets.elapsed();
+        // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
+        self.handling_tick.store(true, Ordering::Relaxed);
         let t_active = std::time::Instant::now();
         self.update_active_chunks();
         let active_elapsed = t_active.elapsed();
@@ -4036,14 +4078,15 @@ impl World {
         self.tick_raids();
 
         let t_chunks = std::time::Instant::now();
-        self.handling_tick.store(true, Ordering::Relaxed);
         let content_random_ticks = self.tick_chunks();
-        self.handling_tick.store(false, Ordering::Relaxed);
         let chunk_elapsed = t_chunks.elapsed();
 
-        // Vanilla runs block events after scheduled ticks, before entities and block entities.
+        // After player packets and scheduled ticks, before entities, like vanilla: a block
+        // placed by a packet is already there when an event queued last tick runs.
         let t_events = std::time::Instant::now();
+        self.flush_block_updates();
         self.flush_synced_block_events();
+        self.handling_tick.store(false, Ordering::Relaxed);
         let events_elapsed = t_events.elapsed();
 
         let players = self.players.load();
@@ -9007,6 +9050,10 @@ impl World {
                 .entity_tracker
                 .repair_respawned_player(player, &target_world);
         }
+
+        player
+            .living_entity
+            .send_current_equipment_attribute_modifiers(Some(player.inventory.held_item()));
 
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
@@ -15148,10 +15195,8 @@ impl World {
         {
             return;
         }
-        let block_entity_nbt = block_entity.update_packet_nbt();
-
-        if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
+        if let Some(nbt) = block_entity.update_packet_nbt() {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_to_chunk(
                 chunk_pos,
                 &CBlockEntityData::new(

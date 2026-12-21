@@ -37,6 +37,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
+use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
@@ -69,6 +70,8 @@ fn encode_entity_dimensions(id: i32, uuid: Uuid, size: EntityDimensions) -> [u8;
     writer.put_f32(size.eye_height);
     body
 }
+/// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
+const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -550,6 +553,7 @@ impl TrackedEntity {
         });
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
         if entity.internal_flag(
@@ -567,6 +571,11 @@ impl TrackedEntity {
         }
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
+        if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
+            && let Some(frame) = self.entity.cast_any().downcast_ref::<ItemFrameEntity>()
+        {
+            frame.send_map_data(world);
+        }
         let needs_sync = entity.velocity_dirty.load(Relaxed)
             && entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync uses vanilla update_interval.

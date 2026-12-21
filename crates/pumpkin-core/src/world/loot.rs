@@ -120,6 +120,7 @@ pub struct LootContextParameters<'a> {
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
+    pub enchantment_active: Option<bool>,
 }
 
 fn enchantment_level_chance(
@@ -242,6 +243,9 @@ fn check_dynamic_condition(
             raining,
             thundering,
         } => weather_matches(params, *raining, *thundering),
+        DynamicLootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(*active)
+        }
         DynamicLootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(*target, predicate, params)
         }
@@ -341,6 +345,9 @@ fn check_condition(
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
+        LootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(active)
+        }
         LootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(target, predicate.get(), params)
         }

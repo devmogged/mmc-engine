@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
-use pumpkin_data::{entity::EntityType, world::WorldEvent};
+use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use rand::RngExt;
@@ -489,7 +489,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
             observer(world, self.position);
         }
         tick_spawner(world, self.position, &self.delay, &self.params(), || {
-            world.add_synced_block_event(self.position, 1, 0);
+            world.add_synced_block_event(self.position, &Block::SPAWNER, 1, 0);
         });
     }
 

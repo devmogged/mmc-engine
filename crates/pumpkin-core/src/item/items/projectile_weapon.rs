@@ -229,6 +229,7 @@ impl ProjectileWeaponItem {
         uncertainty: f32,
         is_crit: bool,
         is_creative: bool,
+        shot_rotation: fn(f32, f32, f32) -> (f32, f32),
     ) {
         if projectiles.is_empty() {
             return;
@@ -252,6 +253,7 @@ impl ProjectileWeaponItem {
 
             let angle = angle_offset + direction * (i.div_ceil(2) as f32) * angle_step;
             direction = -direction;
+            let (shot_pitch, shot_yaw) = shot_rotation(pitch, yaw, angle);
 
             if projectile.item.id == Item::FIREWORK_ROCKET.id {
                 let shooter_pos = shooter.pos.load();
@@ -273,7 +275,7 @@ impl ProjectileWeaponItem {
                     );
                 rocket
                     .entity
-                    .set_velocity_from(pitch, yaw + angle, 0.0, power, uncertainty);
+                    .set_velocity_from(shot_pitch, shot_yaw, 0.0, power, uncertainty);
                 let rocket_arc: Arc<dyn EntityBase> = Arc::new(rocket);
                 world.spawn_entity(rocket_arc);
             } else {
@@ -285,7 +287,7 @@ impl ProjectileWeaponItem {
                     is_crit,
                     is_creative,
                 );
-                arrow.set_velocity_from_rotation(pitch, yaw + angle, 0.0, power, uncertainty);
+                arrow.set_velocity_from_rotation(shot_pitch, shot_yaw, 0.0, power, uncertainty);
                 let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
                 world.spawn_entity(arrow_arc);
             }
