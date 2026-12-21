@@ -12,7 +12,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::config::{CConfigDisconnect, CPluginMessage},
+        client::config::{CConfigDisconnect, CConfigKeepAlive, CPluginMessage},
         client::login::CLoginDisconnect,
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
@@ -71,6 +71,9 @@ pub struct JavaConfigurationExtension {
 /// server. The timer covers silence rather than the whole handshake: it is reset
 /// on every packet, so a slow but progressing login is never cut off.
 const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Vanilla's interval. A client that hears nothing for 30 seconds disconnects, and
+/// downloading and loading a server resource pack can take longer than that.
+const CONFIG_KEEP_ALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub struct PendingConnection {
     pub id: u64,
@@ -212,20 +215,50 @@ impl PendingConnection {
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
         let close_token = self.close_token.clone();
-        let packet_result = tokio::select! {
-            () = close_token.cancelled() => {
-                debug!("Canceling pending connection packet processing");
-                return None;
-            },
-            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
-                debug!(
-                    "Client {} sent nothing for {}s before finishing login, dropping it",
-                    self.id,
-                    HANDSHAKE_IDLE_TIMEOUT.as_secs()
-                );
-                return None;
-            },
-            res = self.network_reader.get_raw_packet() => res,
+        // Clients below 26.4 go through the packet events, which can't rewrite this one.
+        let keep_alive = self.connection_state.load() == ConnectionState::Config
+            && self.version.load() == CURRENT_MC_VERSION;
+        let mut keep_alive_at = tokio::time::Instant::now() + CONFIG_KEEP_ALIVE_INTERVAL;
+        let mut keep_alive_id = 0;
+        let packet_result = {
+            let idle = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT);
+            // Pinned, because dropping a half-read packet would lose its bytes.
+            let read = self.network_reader.get_raw_packet();
+            tokio::pin!(idle, read);
+            loop {
+                tokio::select! {
+                    () = close_token.cancelled() => {
+                        debug!("Canceling pending connection packet processing");
+                        return None;
+                    },
+                    res = &mut read => break res,
+                    () = &mut idle => {
+                        debug!(
+                            "Client {} sent nothing for {}s before finishing login, dropping it",
+                            self.id,
+                            HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                        );
+                        return None;
+                    },
+                    () = tokio::time::sleep_until(keep_alive_at), if keep_alive => {
+                        keep_alive_at += CONFIG_KEEP_ALIVE_INTERVAL;
+                        keep_alive_id += 1;
+                        let mut packet = Vec::new();
+                        if JavaClient::write_packet_for_version(
+                            &CConfigKeepAlive::new(keep_alive_id),
+                            CURRENT_MC_VERSION,
+                            &mut packet,
+                        )
+                        .is_err()
+                            || self.network_writer.write_packet(packet.into()).await.is_err()
+                            || self.network_writer.flush().await.is_err()
+                        {
+                            debug!("Failed to send a keep-alive to pending client {}", self.id);
+                            return None;
+                        }
+                    },
+                }
+            }
         };
 
         match packet_result {
@@ -818,5 +851,35 @@ impl PendingConnection {
             packet.key,
             packet.payload.as_ref().map(|p| p.len())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn configuring_clients_are_kept_alive_while_they_load_the_pack() {
+        let (server_side, client_side) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(server_side);
+        let mut pending = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            ([127, 0, 0, 1], 0).into(),
+            1,
+            PacketRateLimiter::new(false, 1.0, 1.0),
+            Weak::new(),
+        );
+        pending.connection_state.store(ConnectionState::Config);
+        let started = tokio::time::Instant::now();
+        let server = tokio::spawn(async move { pending.get_packet().await });
+
+        let mut client = TCPNetworkDecoder::new(BufReader::new(client_side));
+        let packet = client.get_raw_packet().await.unwrap();
+        assert_eq!(packet.id, CConfigKeepAlive::to_id(CURRENT_MC_VERSION));
+        assert_eq!(started.elapsed(), CONFIG_KEEP_ALIVE_INTERVAL);
+        // A client that never answers is still dropped.
+        assert!(server.await.unwrap().is_none());
+        assert_eq!(started.elapsed(), HANDSHAKE_IDLE_TIMEOUT);
     }
 }
