@@ -200,47 +200,49 @@ impl Pieces {
         {
             return false;
         }
-        let prepared = if let Some(([bottom, top], revision, raw_terrain)) = preparation {
-            let Some(key) = self.key.filter(|_| self.handler.prepares_floors()) else {
-                return false;
+        let (prepared, shared_payload) =
+            if let Some(([bottom, top], revision, raw_terrain)) = preparation {
+                let Some(key) = self.key.filter(|_| self.handler.prepares_floors()) else {
+                    return false;
+                };
+                if !(self.bottom_y..self.top_y).contains(&bottom)
+                    || !(self.bottom_y..self.top_y).contains(&top)
+                {
+                    return false;
+                }
+                let shared_payload: Arc<[u8]> = Arc::from(payload);
+                let footprint = prepared::Footprint {
+                    id: prepared::PieceId {
+                        key,
+                        start: ChunkPos::new(self.chunk_x, self.chunk_z),
+                        ordinal: self.collector.pieces.len() as u16,
+                    },
+                    bounds,
+                    bottom,
+                    top,
+                    revision,
+                    raw_terrain,
+                    payload: Arc::clone(&shared_payload),
+                };
+                let Some(total) = footprint
+                    .sample_count()
+                    .and_then(|count| self.prepared_samples.checked_add(count))
+                else {
+                    return false;
+                };
+                if total > prepared::MAX_TOTAL_SAMPLES {
+                    return false;
+                }
+                self.prepared_samples = total;
+                (Some(Arc::new(footprint)), shared_payload)
+            } else {
+                (None, Arc::from(payload))
             };
-            if !(self.bottom_y..self.top_y).contains(&bottom)
-                || !(self.bottom_y..self.top_y).contains(&top)
-            {
-                return false;
-            }
-            let footprint = prepared::Footprint {
-                id: prepared::PieceId {
-                    key,
-                    start: ChunkPos::new(self.chunk_x, self.chunk_z),
-                    ordinal: self.collector.pieces.len() as u16,
-                },
-                bounds,
-                bottom,
-                top,
-                revision,
-                raw_terrain,
-                payload: Arc::from(payload),
-            };
-            let Some(total) = footprint
-                .sample_count()
-                .and_then(|count| self.prepared_samples.checked_add(count))
-            else {
-                return false;
-            };
-            if total > prepared::MAX_TOTAL_SAMPLES {
-                return false;
-            }
-            self.prepared_samples = total;
-            Some(Arc::new(footprint))
-        } else {
-            None
-        };
         self.payload_bytes += payload.len();
         self.collector.add_piece(Box::new(Piece {
             metadata: StructurePiece::new(StructurePieceType::Native, bounds, 0),
             floor: None,
-            payload: payload.to_vec(),
+            payload: shared_payload,
             placed: PlacedBounds::Unknown,
             prepared,
             handler: self.handler,
@@ -317,7 +319,7 @@ struct Piece {
     placed: PlacedBounds,
     metadata: StructurePiece,
     floor: Option<i32>,
-    payload: Vec<u8>,
+    payload: Arc<[u8]>,
     prepared: Option<Arc<prepared::Footprint>>,
     handler: &'static dyn Handler,
 }
