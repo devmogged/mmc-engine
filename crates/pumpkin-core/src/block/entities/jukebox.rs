@@ -247,6 +247,7 @@ impl JukeboxBlockEntity {
     }
 
     /// Same one-slot admission as the ordinary native inventory.
+    #[must_use]
     pub fn accepts_record(stack: &ItemStack) -> bool {
         stack.item_count == 1 && stack.get_data_component::<JukeboxPlayableImpl>().is_some()
     }
@@ -275,6 +276,7 @@ impl JukeboxBlockEntity {
     }
 
     /// Validate the exact saved native representation used by record-only replay.
+    #[must_use]
     pub fn valid_record_image(state: BlockStateId, pos: BlockPos, tag: &NbtCompound) -> bool {
         if !state.is_vanilla() || state.to_block() != &Block::JUKEBOX {
             return false;
@@ -609,6 +611,31 @@ impl Clearable for JukeboxBlockEntity {
     }
 }
 
+/// Builds the Bedrock block-actor NBT for jukeboxes.
+#[must_use]
+pub fn build_jukebox_actor(
+    position: BlockPos,
+    record: Option<&ItemStack>,
+    ticks_since_song_started: u64,
+) -> NbtCompound {
+    let mut builder = super::bedrock::BedrockBlockActorBuilder::new("Jukebox", position)
+        .put_long("TicksSinceSongStarted", ticks_since_song_started as i64);
+
+    if let Some(record_stack) = record
+        && !record_stack.is_empty()
+    {
+        let mut rec_nbt = NbtCompound::new();
+        rec_nbt.put_string(
+            "Name",
+            super::bedrock::bedrock_item_name(record_stack.item.registry_key),
+        );
+        rec_nbt.put_byte("Count", 1);
+        builder = builder.put_compound("RecordItem", rec_nbt);
+    }
+
+    builder.finish()
+}
+
 #[cfg(test)]
 mod record_tests {
     use super::*;
@@ -642,29 +669,4 @@ mod record_tests {
         image.put_int("UnexpectedPayload", 21);
         assert!(!JukeboxBlockEntity::valid_record_image(loaded, pos, &image));
     }
-}
-
-/// Builds the Bedrock block-actor NBT for jukeboxes.
-#[must_use]
-pub fn build_jukebox_actor(
-    position: BlockPos,
-    record: Option<&ItemStack>,
-    ticks_since_song_started: u64,
-) -> NbtCompound {
-    let mut builder = super::bedrock::BedrockBlockActorBuilder::new("Jukebox", position)
-        .put_long("TicksSinceSongStarted", ticks_since_song_started as i64);
-
-    if let Some(record_stack) = record
-        && !record_stack.is_empty()
-    {
-        let mut rec_nbt = NbtCompound::new();
-        rec_nbt.put_string(
-            "Name",
-            super::bedrock::bedrock_item_name(record_stack.item.registry_key),
-        );
-        rec_nbt.put_byte("Count", 1);
-        builder = builder.put_compound("RecordItem", rec_nbt);
-    }
-
-    builder.finish()
 }

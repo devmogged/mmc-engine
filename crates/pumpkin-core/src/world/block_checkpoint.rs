@@ -687,6 +687,38 @@ impl BlockCellCheckpoint<'_> {
             .map_err(|err| err.to_string())
     }
 
+    fn admits_replacement(
+        &self,
+        expected: &BlockCellSnapshot,
+        state: BlockStateId,
+        entity: Option<&NbtCompound>,
+    ) -> bool {
+        let mounted_barrel_removal = state == BlockStateId::AIR && entity.is_none();
+        let jukebox_change = self
+            .jukebox
+            .as_ref()
+            .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
+        self.snapshot().as_ref() == Some(expected)
+            && valid_entity(state, self.position, entity)
+            && (self.barrel.is_none() || mounted_barrel_removal)
+            && (self.jukebox.is_none() || jukebox_change)
+            // Other settlements never replace an existing native inventory.
+            && (expected.incarnation != 0
+                || expected.entity.is_none()
+                || self.barrel.is_some() && mounted_barrel_removal
+                || jukebox_change)
+    }
+
+    fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
+        self.barrel
+            .as_ref()
+            .is_none_or(|barrel| live.is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
+            && self
+                .jukebox
+                .as_ref()
+                .is_none_or(|jukebox| live.is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
+    }
+
     /// Apply an exact cell image after the journal decision. This only
     /// changes the live/pending representations, never generates item drops.
     /// The caller must flush immediately and fail-stop on a post-decision error.
@@ -696,20 +728,7 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        let mounted_barrel_removal =
-            self.barrel.is_some() && state == BlockStateId::AIR && entity.is_none();
-        let native_record_change = self
-            .jukebox
-            .as_ref()
-            .is_some_and(|box_plan| box_plan.state == state && Some(&box_plan.image) == entity);
-        if self.snapshot().as_ref() != Some(expected)
-            || !valid_entity(state, self.position, entity)
-            // Other settlements never remove existing native inventories.
-            || (expected.incarnation == 0
-                && expected.entity.is_some()
-                && !mounted_barrel_removal
-                && !native_record_change)
-        {
+        if !self.admits_replacement(expected, state, entity) {
             return false;
         }
         let (chunk_pos, relative) = self.position.chunk_and_chunk_relative_position();
@@ -717,20 +736,7 @@ impl BlockCellCheckpoint<'_> {
             return false;
         };
         let mut entities = self.world.block_entities.entry(chunk_pos).or_default();
-        if let Some(barrel) = &self.barrel
-            && (!mounted_barrel_removal
-                || !entities
-                    .get(&self.position)
-                    .is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
-        {
-            return false;
-        }
-        if let Some(jukebox) = &self.jukebox
-            && (!native_record_change
-                || !entities
-                    .get(&self.position)
-                    .is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
-        {
+        if !self.matches_reserved_entity(entities.get(&self.position)) {
             return false;
         }
         if expected.state == state {
