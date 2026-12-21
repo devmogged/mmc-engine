@@ -53,13 +53,13 @@ impl<'a> ServerPacket<'a> for CUpdateRecipes<'a> {
     }
 }
 
-/// The 26.3 client replaces both its station filters and all stonecutter choices on each update.
+/// The client replaces both its station filters and all stonecutter choices on each update.
 pub struct JavaRecipeInputs {
     data: Vec<u8>,
     properties_len: usize,
 }
 
-const VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_26_3;
+const VERSION: JavaMinecraftVersion = pumpkin_data::packet::CURRENT_MC_VERSION;
 
 impl JavaRecipeInputs {
     pub fn prepare(

@@ -8381,7 +8381,7 @@ impl World {
             && server.advanced_config.recipe.send_recipes
             && java_client.version.load() >= JavaMinecraftVersion::V_1_21_2
         {
-            if java_client.version.load() == JavaMinecraftVersion::V_26_3
+            if java_client.version.load() >= JavaMinecraftVersion::V_26_3
                 && let Some(inputs) = server.recipe_manager.java_inputs()
                 && let Ok(data) = java_client.serialize_packet(&inputs.packet())
             {

@@ -1465,7 +1465,7 @@ impl Server {
         let mut effect_tags = None;
         for player in &players {
             if let Some(client) = player.client.java()
-                && client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
+                && client.version.load() >= pumpkin_util::version::JavaMinecraftVersion::V_26_3
             {
                 let sets = effect_tags
                     .get_or_insert_with(|| self.datapack_manager.network_mob_effect_tags());

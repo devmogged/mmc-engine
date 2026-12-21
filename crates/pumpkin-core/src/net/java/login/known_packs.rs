@@ -26,7 +26,7 @@ impl PendingConnection {
         let item_tags = server.datapack_manager.network_item_tags();
         let enchantment_tags = server.datapack_manager.network_enchantment_tags();
         let banner_pattern_tags = server.datapack_manager.network_banner_pattern_tags();
-        let mob_effect_tags = if self.version.load() == JavaMinecraftVersion::V_26_3 {
+        let mob_effect_tags = if self.version.load() >= JavaMinecraftVersion::V_26_3 {
             server.datapack_manager.network_mob_effect_tags()
         } else {
             std::collections::BTreeMap::new()

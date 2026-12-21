@@ -5,7 +5,6 @@ use pumpkin_data::{
     fluid::Fluid,
     tag::{RegistryKey, get_registry_key_tags},
 };
-use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
 
 use crate::generation::proto_chunk::GenerationCache;
@@ -45,7 +44,8 @@ impl BlockWrapper {
     }
 
     fn tag_ids(tag: &str) -> &'static [u16] {
-        let Some(tags) = get_registry_key_tags(JavaMinecraftVersion::V_26_3, RegistryKey::Block)
+        let Some(tags) =
+            get_registry_key_tags(pumpkin_data::packet::CURRENT_MC_VERSION, RegistryKey::Block)
         else {
             return &[];
         };

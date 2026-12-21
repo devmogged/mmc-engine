@@ -71,7 +71,7 @@ fn push_boxed_item(slot: &mut Option<Box<[DataItem]>>, new_item: DataItem) {
 fn write_canonical_into<T: MetadataSerializer>(tracked: TrackedData, value: &T, buf: &mut Vec<u8>) {
     buf.clear();
     let meta = Metadata::new_raw(tracked.id, tracked.r#type, value);
-    let _ = meta.write(buf, &JavaMinecraftVersion::V_26_3);
+    let _ = meta.write(buf, &pumpkin_data::packet::CURRENT_MC_VERSION);
 }
 
 pub struct SynchedEntityData {

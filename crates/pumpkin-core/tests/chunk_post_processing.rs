@@ -26,12 +26,10 @@ async fn active_chunk_pass_releases_generated_chunks() -> Result<(), Box<dyn std
     .await?;
     let world = server.worlds.load()[0].clone();
 
-    let mut tickets = Vec::new();
-    for x in -3..=3 {
-        for z in -3..=3 {
-            tickets.push(world.chunk_load_ticket(Vector2::new(x, z), false));
-        }
-    }
+    let _tickets: Vec<_> = (-3..=3)
+        .flat_map(|x| (-3..=3).map(move |z| Vector2::new(x, z)))
+        .map(|pos| world.chunk_load_ticket(pos, false))
+        .collect();
     for x in -3..=3 {
         for z in -3..=3 {
             world

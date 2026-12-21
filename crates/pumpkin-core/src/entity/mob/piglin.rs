@@ -676,7 +676,6 @@ mod tests {
     use pumpkin_protocol::bedrock::client::set_actor_data::{entity_data_flag, entity_data_key};
     use pumpkin_protocol::java::client::play::Metadata;
     use pumpkin_util::math::vector3::Vector3;
-    use pumpkin_util::version::JavaMinecraftVersion;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -692,7 +691,8 @@ mod tests {
 
     fn meta_bytes_for_bool(tracked: pumpkin_data::tracked_data::TrackedData, val: bool) -> Vec<u8> {
         let mut buf = Vec::new();
-        let _ = Metadata::new(tracked, val).write(&mut buf, &JavaMinecraftVersion::V_26_3);
+        let _ =
+            Metadata::new(tracked, val).write(&mut buf, &pumpkin_data::packet::CURRENT_MC_VERSION);
         buf
     }
 
@@ -723,11 +723,11 @@ mod tests {
         ));
 
         let java = meta
-            .to_java_spawn_metadata(JavaMinecraftVersion::V_26_3)
+            .to_java_spawn_metadata(pumpkin_data::packet::CURRENT_MC_VERSION)
             .ok_or("Expected Java spawn metadata")?;
         let mut expected = Vec::new();
         let _ = Metadata::new(tracked_data::piglin::DATA_MOB_FLAGS_ID, 4i8)
-            .write(&mut expected, &JavaMinecraftVersion::V_26_3);
+            .write(&mut expected, &pumpkin_data::packet::CURRENT_MC_VERSION);
         expected.extend(meta_bytes_for_bool(
             tracked_data::piglin::DATA_IMMUNE_TO_ZOMBIFICATION,
             true,

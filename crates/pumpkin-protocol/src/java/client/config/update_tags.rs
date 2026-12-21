@@ -93,7 +93,7 @@ impl ClientPacket for CUpdateTags<'_> {
 
         let mob_effects = self
             .mob_effect_tags
-            .filter(|sets| !sets.is_empty() && *version == JavaMinecraftVersion::V_26_3);
+            .filter(|sets| !sets.is_empty() && *version >= JavaMinecraftVersion::V_26_3);
         if let Some(sets) = mob_effects {
             valid_keys.push(Section::Effects(sets));
         }
