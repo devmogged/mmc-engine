@@ -254,6 +254,51 @@ fn resolved_vanilla_pool(
 }
 
 #[inline]
+pub(crate) fn chunk_may_have_far_monster(chunk: &ChunkData) -> bool {
+    let structure_far = match chunk.structure_spawn_bounds_if_init() {
+        None => true,
+        Some([]) => false,
+        Some(_) if EMBEDDER_STRUCTURE_SPAWNS.get().is_some() => true,
+        Some(bounds) => bounds.iter().any(|entry| {
+            entry.structure == pumpkin_data::structures::StructureKeys::PillagerOutpost
+        }),
+    };
+    if structure_far {
+        return true;
+    }
+    let biomes = chunk
+        .section
+        .biome_sections
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    biomes.iter().any(|palette| {
+        palette.any_palette_entry(|biome_id| {
+            Biome::from_id(biome_id).is_some_and(biome_monster_can_spawn_far)
+        })
+    })
+}
+
+#[inline]
+fn chunk_near_far_monster(pos: Vector2<i32>, chunks: &FxHashSet<Vector2<i32>>) -> bool {
+    if chunks.is_empty() {
+        return false;
+    }
+    if chunks.len() <= 16 {
+        return chunks
+            .iter()
+            .any(|other| (pos.x - other.x).abs() <= 2 && (pos.y - other.y).abs() <= 2);
+    }
+    for dx in -2..=2 {
+        for dz in -2..=2 {
+            if chunks.contains(&Vector2::new(pos.x + dx, pos.y + dz)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline]
 const fn category_never_spawns_far(category: &'static MobCategory) -> bool {
     category.id == MobCategory::AMBIENT.id
         || category.id == MobCategory::AXOLOTLS.id
@@ -754,16 +799,27 @@ impl LocalMobCapCalculator {
         found.then_some(min_dst_sq)
     }
 
+    /// Sound lower bound on `nearest_player_distance_sq` across every block reachable by a spawn
+    /// pack starting at `(x, y, z)` whose horizontal walk stays within `±max_xz_spread` blocks.
     #[inline]
-    fn min_player_dy_sq(&self, world: &World, y: f64) -> Option<f64> {
-        let mut min_dy_sq = f64::MAX;
+    fn min_player_pack_dist_sq(
+        &self,
+        world: &World,
+        x: f64,
+        y: f64,
+        z: f64,
+        max_xz_spread: f64,
+    ) -> Option<f64> {
+        let mut min_dist_sq = f64::MAX;
         let mut found = false;
         if let Some(players) = &self.players {
             for (p, _) in players {
+                let dx = ((x - p.pos.x).abs() - max_xz_spread).max(0.0);
                 let dy = y - p.pos.y;
-                let dy_sq = dy * dy;
-                if dy_sq < min_dy_sq {
-                    min_dy_sq = dy_sq;
+                let dz = ((z - p.pos.z).abs() - max_xz_spread).max(0.0);
+                let dist_sq = dx * dx + dy * dy + dz * dz;
+                if dist_sq < min_dist_sq {
+                    min_dist_sq = dist_sq;
                     found = true;
                 }
             }
@@ -771,16 +827,19 @@ impl LocalMobCapCalculator {
             let players = world.players.load();
             for player in players.iter() {
                 if player.gamemode.load() != GameMode::Spectator {
-                    let dy = y - player.position().y;
-                    let dy_sq = dy * dy;
-                    if dy_sq < min_dy_sq {
-                        min_dy_sq = dy_sq;
+                    let ppos = player.position();
+                    let dx = ((x - ppos.x).abs() - max_xz_spread).max(0.0);
+                    let dy = y - ppos.y;
+                    let dz = ((z - ppos.z).abs() - max_xz_spread).max(0.0);
+                    let dist_sq = dx * dx + dy * dy + dz * dz;
+                    if dist_sq < min_dist_sq {
+                        min_dist_sq = dist_sq;
                         found = true;
                     }
                 }
             }
         }
-        found.then_some(min_dy_sq)
+        found.then_some(min_dist_sq)
     }
 
     #[inline]
@@ -1268,6 +1327,7 @@ pub fn spawn_for_chunk(
         world,
         chunk_pos,
         chunk,
+        None,
         spawn_state,
         spawn_list,
         is_thundering,
@@ -1284,6 +1344,7 @@ pub(crate) fn spawn_for_chunk_fast(
     world: &Arc<World>,
     chunk_pos: Vector2<i32>,
     chunk: &Arc<ChunkData>,
+    far_monster_chunks: Option<&FxHashSet<Vector2<i32>>>,
     spawn_state: &SpawnState,
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
@@ -1342,13 +1403,38 @@ pub(crate) fn spawn_for_chunk_fast(
         [(&MobCategory::MISC, BlockPos::new(0, 0, 0)); 8];
     let mut filtered_count = 0usize;
     let mut filtered_overflow: Vec<(&'static MobCategory, BlockPos)> = Vec::new();
+    let monster_far_safe =
+        far_monster_chunks.is_some_and(|chunks| !chunk_near_far_monster(chunk_pos, chunks));
     for &(category, random_pos) in picks[..pick_count].iter().chain(overflow.iter()) {
         if category_never_spawns_far(category) {
             let despawn = f64::from(category.despawn_distance);
+            // Max pack count across non-far categories is 8, each step shifting by at most 5.
             if spawn_state
                 .local_mob_cap_calculator
-                .min_player_dy_sq(world, f64::from(random_pos.0.y))
-                .is_none_or(|dy_sq| dy_sq > despawn * despawn)
+                .min_player_pack_dist_sq(
+                    world,
+                    f64::from(random_pos.0.x) + 0.5,
+                    f64::from(random_pos.0.y),
+                    f64::from(random_pos.0.z) + 0.5,
+                    40.0,
+                )
+                .is_none_or(|dist_sq| dist_sq > despawn * despawn)
+            {
+                continue;
+            }
+        } else if category.id == MobCategory::MONSTER.id && monster_far_safe {
+            let despawn = f64::from(category.despawn_distance);
+            // Before `current_spawner` is selected `max <= 4`, so horizontal drift is at most 20.
+            if spawn_state
+                .local_mob_cap_calculator
+                .min_player_pack_dist_sq(
+                    world,
+                    f64::from(random_pos.0.x) + 0.5,
+                    f64::from(random_pos.0.y),
+                    f64::from(random_pos.0.z) + 0.5,
+                    20.0,
+                )
+                .is_none_or(|dist_sq| dist_sq > despawn * despawn)
             {
                 continue;
             }
@@ -1418,6 +1504,7 @@ pub(crate) fn spawn_for_chunk_fast(
 pub(crate) fn spawn_for_chunks_parallel(
     world: &Arc<World>,
     active_loaded: &[(Vector2<i32>, Arc<ChunkData>)],
+    far_monster_chunks: &FxHashSet<Vector2<i32>>,
     spawn_state: &SpawnState,
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
@@ -1480,8 +1567,31 @@ pub(crate) fn spawn_for_chunks_parallel(
                         let despawn = f64::from(category.despawn_distance);
                         if spawn_state
                             .local_mob_cap_calculator
-                            .min_player_dy_sq(world, f64::from(y))
-                            .is_none_or(|dy_sq| dy_sq > despawn * despawn)
+                            .min_player_pack_dist_sq(
+                                world,
+                                f64::from(x) + 0.5,
+                                f64::from(y),
+                                f64::from(z) + 0.5,
+                                40.0,
+                            )
+                            .is_none_or(|dist_sq| dist_sq > despawn * despawn)
+                        {
+                            continue;
+                        }
+                    } else if category.id == MobCategory::MONSTER.id
+                        && !chunk_near_far_monster(*chunk_pos, far_monster_chunks)
+                    {
+                        let despawn = f64::from(category.despawn_distance);
+                        if spawn_state
+                            .local_mob_cap_calculator
+                            .min_player_pack_dist_sq(
+                                world,
+                                f64::from(x) + 0.5,
+                                f64::from(y),
+                                f64::from(z) + 0.5,
+                                20.0,
+                            )
+                            .is_none_or(|dist_sq| dist_sq > despawn * despawn)
                         {
                             continue;
                         }
@@ -1497,6 +1607,7 @@ pub(crate) fn spawn_for_chunks_parallel(
                 }
             }
             let chunk_idx = base_idx + offset;
+            let out_before = out.len();
             if pick_count > 0 {
                 chunk
                     .section
@@ -1520,6 +1631,11 @@ pub(crate) fn spawn_for_chunks_parallel(
                 {
                     out.push((chunk_idx, category, pos));
                 }
+            }
+            // Warm lazy structure spawn bounds in parallel for chunks that have surviving
+            // candidates, avoiding serial initialization on the main tick thread.
+            if out.len() > out_before && chunk.structure_spawn_bounds().get().is_none() {
+                world.level.with_chunk_structure_spawn_bounds(chunk, |_| ());
             }
         }
         out
@@ -2168,20 +2284,31 @@ fn structure_spawn_pool_at(
     category: &'static MobCategory,
     pos: &BlockPos,
 ) -> Option<SpawnPool> {
-    world.level.with_structure_spawn_bounds(pos, |bounds| {
-        let below_is_nether_bricks = category == &MobCategory::MONSTER
-            && bounds
-                .iter()
-                .any(|entry| entry.structure == pumpkin_data::structures::StructureKeys::Fortress)
-            && world.get_block(&pos.down()).id == Block::NETHER_BRICKS.id;
+    let chunk_pos = Vector2::new(get_section_cord(pos.0.x), get_section_cord(pos.0.z));
+    world.with_cached_chunk(&chunk_pos, |chunk| {
+        world
+            .level
+            .with_chunk_structure_spawn_bounds(chunk, |bounds| {
+                if bounds.is_empty() {
+                    return None;
+                }
+                let below_is_nether_bricks = category == &MobCategory::MONSTER
+                    && bounds.iter().any(|entry| {
+                        entry.structure == pumpkin_data::structures::StructureKeys::Fortress
+                    })
+                    && block_state_id_fast(world, &pos.down(), Some(chunk))
+                        .to_block()
+                        .id
+                        == Block::NETHER_BRICKS.id;
 
-        structure_spawn_pool_in_bounds(
-            bounds,
-            category,
-            pos,
-            below_is_nether_bricks,
-            EMBEDDER_STRUCTURE_SPAWNS.get().copied(),
-        )
+                structure_spawn_pool_in_bounds(
+                    bounds,
+                    category,
+                    pos,
+                    below_is_nether_bricks,
+                    EMBEDDER_STRUCTURE_SPAWNS.get().copied(),
+                )
+            })
     })?
 }
 
@@ -3067,6 +3194,59 @@ mod natural_spawner_hotpath_tests {
                     };
                     assert!(!et.can_spawn_far_from_player);
                     assert!(et.category.despawn_distance <= category.despawn_distance);
+                    assert!(
+                        spawner.max_count <= 8,
+                        "pack spread bound assumes max_count <= 8 for {}",
+                        spawner.r#type
+                    );
+                }
+            }
+        }
+        // Verify `biome_monster_can_spawn_far` matches raw vanilla MONSTER pools (e.g., ocelots
+        // in jungle/bamboo_jungle), and PillagerOutpost is the only vanilla structure with a
+        // far-spawning MONSTER override.
+        for biome_id in 0u8..=127 {
+            let Some(biome) = Biome::from_id(biome_id) else {
+                continue;
+            };
+            let raw_far = pool(biome, &MobCategory::MONSTER).iter().any(|spawner| {
+                spawner.weight > 0
+                    && EntityType::from_name(
+                        spawner
+                            .r#type
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(spawner.r#type),
+                    )
+                    .is_some_and(|et| et.can_spawn_far_from_player)
+            });
+            assert_eq!(
+                biome_monster_can_spawn_far(biome),
+                raw_far,
+                "biome_monster_can_spawn_far mismatch for biome {}",
+                biome.registry_id
+            );
+        }
+        for set in pumpkin_data::structures::StructureSet::all() {
+            for entry in set.structures {
+                let key = entry.structure;
+                for ov in pumpkin_data::structures::Structure::get(&key).spawn_overrides {
+                    if ov.category.id == MobCategory::MONSTER.id {
+                        for spawner in ov.spawns {
+                            let name = spawner
+                                .r#type
+                                .strip_prefix("minecraft:")
+                                .unwrap_or(spawner.r#type);
+                            if let Some(et) = EntityType::from_name(name)
+                                && et.can_spawn_far_from_player
+                            {
+                                assert_eq!(
+                                    key,
+                                    pumpkin_data::structures::StructureKeys::PillagerOutpost,
+                                    "unexpected far-spawning monster {name} in structure {key:?}"
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

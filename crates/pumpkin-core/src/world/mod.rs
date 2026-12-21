@@ -629,24 +629,56 @@ impl Drop for EntityTickSnapshotGuard<'_> {
 /// - Manages the `Level` instance for handling chunk-related operations.
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
-type ActiveLoadedChunkList = Arc<[(Vector2<i32>, Arc<ChunkData>)]>;
-
 struct ActiveLoadedChunksCache {
     active_chunks_gen: u64,
     loaded_chunks_gen: u64,
     pos_to_idx: FxHashMap<Vector2<i32>, usize>,
     loaded_vec: Vec<(Vector2<i32>, Arc<ChunkData>)>,
     chunks_set: FxHashSet<Vector2<i32>>,
-    chunks_dirty: bool,
-    loaded_dirty: bool,
-    chunks: Arc<FxHashSet<Vector2<i32>>>,
-    loaded: ActiveLoadedChunkList,
+    far_monster_chunks: FxHashSet<Vector2<i32>>,
+    pending_active_added: Vec<Vector2<i32>>,
+    pending_active_removed: Vec<Vector2<i32>>,
+}
+
+struct ActiveLoadedVecGuard<'a> {
+    world: &'a World,
+    loaded: Vec<(Vector2<i32>, Arc<ChunkData>)>,
+    far_monster_chunks: FxHashSet<Vector2<i32>>,
+}
+
+impl std::ops::Deref for ActiveLoadedVecGuard<'_> {
+    type Target = [(Vector2<i32>, Arc<ChunkData>)];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.loaded
+    }
+}
+
+impl Drop for ActiveLoadedVecGuard<'_> {
+    fn drop(&mut self) {
+        let mut cache = self
+            .world
+            .active_loaded_chunks_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.loaded_vec.is_empty() {
+            cache.loaded_vec = std::mem::take(&mut self.loaded);
+            cache.far_monster_chunks = std::mem::take(&mut self.far_monster_chunks);
+        } else {
+            // Re-entrant sync rebuilt the list; force a clean resync on the next tick.
+            cache.active_chunks_gen = u64::MAX;
+        }
+    }
 }
 
 impl ActiveLoadedChunksCache {
     fn insert(&mut self, pos: Vector2<i32>, chunk: Arc<ChunkData>) -> bool {
         if self.pos_to_idx.contains_key(&pos) {
             return false;
+        }
+        if natural_spawner::chunk_may_have_far_monster(&chunk) {
+            self.far_monster_chunks.insert(pos);
         }
         let idx = self.loaded_vec.len();
         self.loaded_vec.push((pos, chunk));
@@ -660,6 +692,7 @@ impl ActiveLoadedChunksCache {
             return false;
         };
         self.chunks_set.remove(&pos);
+        self.far_monster_chunks.remove(&pos);
         self.loaded_vec.swap_remove(idx);
         if let Some((moved_pos, _)) = self.loaded_vec.get(idx) {
             self.pos_to_idx.insert(*moved_pos, idx);
@@ -745,7 +778,7 @@ pub struct World {
     navigating_mobs_snapshot: ArcSwap<Vec<NavMobSnapshotEntry>>,
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
     game_event_listener_ids: dashmap::DashSet<i32, FxBuildHasher>,
-    pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
+    pub(crate) has_game_event_listeners: std::sync::atomic::AtomicBool,
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
     pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
@@ -1367,10 +1400,9 @@ impl World {
                 pos_to_idx: FxHashMap::default(),
                 loaded_vec: Vec::new(),
                 chunks_set: FxHashSet::default(),
-                chunks_dirty: false,
-                loaded_dirty: false,
-                chunks: Arc::default(),
-                loaded: Arc::from([]),
+                far_monster_chunks: FxHashSet::default(),
+                pending_active_added: Vec::new(),
+                pending_active_removed: Vec::new(),
             }),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             navigating_mobs_map: DashMap::with_hasher(FxBuildHasher),
@@ -1548,6 +1580,7 @@ impl World {
             || dragon_arena_center != tracker.dragon_arena_center;
 
         let mut newly_active = Vec::new();
+        let mut newly_inactive = Vec::new();
         let mut migrations = Vec::new();
         let mut loaded_for_poi = FxHashSet::default();
 
@@ -1600,6 +1633,7 @@ impl World {
                             area,
                             Arc::make_mut(&mut active_chunks),
                             &mut newly_active,
+                            &mut newly_inactive,
                         );
                     }
                 }
@@ -1612,7 +1646,11 @@ impl World {
                         .collect();
                     for id in removed_players {
                         self.active_chunks_gen.fetch_add(1, Relaxed);
-                        tracker.remove_player(id, Arc::make_mut(&mut active_chunks));
+                        tracker.remove_player(
+                            id,
+                            Arc::make_mut(&mut active_chunks),
+                            &mut newly_inactive,
+                        );
                     }
                 }
             }
@@ -1645,7 +1683,20 @@ impl World {
                     &forced_chunks,
                     Arc::make_mut(&mut active_chunks),
                     &mut newly_active,
+                    &mut newly_inactive,
                 );
+            }
+        }
+        if !newly_active.is_empty() || !newly_inactive.is_empty() {
+            let mut cache = self
+                .active_loaded_chunks_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.active_chunks_gen != u64::MAX {
+                cache.pending_active_removed.extend(newly_inactive);
+                cache
+                    .pending_active_added
+                    .extend(newly_active.iter().copied());
             }
         }
         let active_chunks = self
@@ -3437,7 +3488,6 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let active_loaded_chunks = self.active_loaded_chunks_set();
 
         let t_entities = std::time::Instant::now();
         let current_sleep_tick = self.current_sleep_tick();
@@ -3461,14 +3511,20 @@ impl World {
             {
                 self.wake_sleeping_near_collidables();
             }
+            let mut active_loaded_cache = self
+                .active_loaded_chunks_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.sync_active_loaded_chunks_cache(&mut active_loaded_cache);
             let (awake_indices, idle_slice) = scheduler.prepare_tick(
                 self,
                 &entities_to_tick,
-                &active_loaded_chunks,
+                &active_loaded_cache.chunks_set,
                 &players,
                 current_sleep_tick,
                 allow_sleeping,
             );
+            drop(active_loaded_cache);
             let tickable: Vec<&Arc<dyn EntityBase>> = awake_indices
                 .iter()
                 .map(|&idx| &entities_to_tick[idx])
@@ -4849,20 +4905,21 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let changed = if cache.active_chunks_gen == u64::MAX {
+        if cache.active_chunks_gen == u64::MAX {
             for _ in self.level.drain_loaded_chunk_deltas() {}
+            cache.pending_active_added.clear();
+            cache.pending_active_removed.clear();
             cache.pos_to_idx.clear();
             cache.loaded_vec.clear();
             cache.chunks_set.clear();
+            cache.far_monster_chunks.clear();
             cache.loaded_vec.reserve(active_chunks.len());
             for &pos in active_chunks.iter() {
                 if let Some(chunk) = self.level.loaded_chunks.get(&pos) {
                     cache.insert(pos, Arc::clone(chunk.value()));
                 }
             }
-            true
         } else {
-            let mut changed = false;
             for delta in self.level.drain_loaded_chunk_deltas() {
                 match delta {
                     pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
@@ -4870,68 +4927,58 @@ impl World {
                             && !cache.pos_to_idx.contains_key(&pos)
                             && let Some(chunk) = self.level.loaded_chunks.get(&pos)
                         {
-                            changed |= cache.insert(pos, Arc::clone(chunk.value()));
+                            cache.insert(pos, Arc::clone(chunk.value()));
                         }
                     }
                     pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
                         if !self.level.is_chunk_loaded(&pos) {
-                            changed |= cache.remove(pos);
+                            cache.remove(pos);
                         }
                     }
                 }
             }
             if cache.active_chunks_gen != active_chunks_gen {
-                let mut i = 0;
-                while i < cache.loaded_vec.len() {
-                    let pos = cache.loaded_vec[i].0;
-                    if active_chunks.contains(&pos) {
-                        i += 1;
-                    } else {
-                        changed |= cache.remove(pos);
+                let removed = std::mem::take(&mut cache.pending_active_removed);
+                for pos in &removed {
+                    if !active_chunks.contains(pos) {
+                        cache.remove(*pos);
                     }
                 }
-                for &pos in active_chunks.iter() {
-                    if !cache.pos_to_idx.contains_key(&pos)
-                        && let Some(chunk) = self.level.loaded_chunks.get(&pos)
+                let mut removed = removed;
+                removed.clear();
+                cache.pending_active_removed = removed;
+
+                let added = std::mem::take(&mut cache.pending_active_added);
+                for pos in &added {
+                    if active_chunks.contains(pos)
+                        && !cache.pos_to_idx.contains_key(pos)
+                        && let Some(chunk) = self.level.loaded_chunks.get(pos)
                     {
-                        changed |= cache.insert(pos, Arc::clone(chunk.value()));
+                        cache.insert(*pos, Arc::clone(chunk.value()));
                     }
                 }
+                let mut added = added;
+                added.clear();
+                cache.pending_active_added = added;
             }
-            changed
-        };
+        }
         cache.active_chunks_gen = active_chunks_gen;
         cache.loaded_chunks_gen = loaded_chunks_gen;
-        if changed {
-            cache.chunks_dirty = true;
-            cache.loaded_dirty = true;
-        }
     }
 
-    fn active_loaded_chunks_set(&self) -> Arc<FxHashSet<Vector2<i32>>> {
+    fn take_active_loaded_chunks(&self) -> ActiveLoadedVecGuard<'_> {
         let mut cache = self
             .active_loaded_chunks_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.sync_active_loaded_chunks_cache(&mut cache);
-        if cache.chunks_dirty {
-            cache.chunks = Arc::new(cache.chunks_set.clone());
-            cache.chunks_dirty = false;
+        let loaded = std::mem::take(&mut cache.loaded_vec);
+        let far_monster_chunks = std::mem::take(&mut cache.far_monster_chunks);
+        ActiveLoadedVecGuard {
+            world: self,
+            loaded,
+            far_monster_chunks,
         }
-        Arc::clone(&cache.chunks)
-    }
-
-    fn active_loaded_chunks_list(&self) -> ActiveLoadedChunkList {
-        let mut cache = self
-            .active_loaded_chunks_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.sync_active_loaded_chunks_cache(&mut cache);
-        if cache.loaded_dirty {
-            cache.loaded = Arc::from(cache.loaded_vec.as_slice());
-            cache.loaded_dirty = false;
-        }
-        Arc::clone(&cache.loaded)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -4941,7 +4988,7 @@ impl World {
         const INHABITED_TIME_BATCH_SIZE: usize = 32_768;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
-        let active_loaded = self.active_loaded_chunks_list();
+        let active_loaded = self.take_active_loaded_chunks();
         let dbg_timing = tracing::enabled!(tracing::Level::DEBUG);
         let t0 = dbg_timing.then(std::time::Instant::now);
         let tick_data = self
@@ -5126,11 +5173,11 @@ impl World {
             use rand::SeedableRng;
             let samples = random_tick_speed.max(0);
             let water_state_id = Block::WATER.default_state.id;
-            if active_loaded.len() >= 16_384 {
+            if active_loaded.len() >= 1_024 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 let seed_base = tick_rng.random::<u64>();
                 let batches: Vec<(Vec<Vector2<i32>>, Vec<BlockPos>)> = active_loaded
-                    .par_chunks(512)
+                    .par_chunks(256)
                     .enumerate()
                     .map(|(batch_idx, slice)| {
                         let mut local_rng =
@@ -5247,6 +5294,7 @@ impl World {
                 natural_spawner::spawn_for_chunks_parallel(
                     self,
                     &active_loaded,
+                    &active_loaded.far_monster_chunks,
                     &spawn_state,
                     &spawn_list,
                     thundering,
@@ -5265,6 +5313,7 @@ impl World {
                         self,
                         *pos,
                         chunk,
+                        Some(&active_loaded.far_monster_chunks),
                         &spawn_state,
                         &spawn_list,
                         thundering,

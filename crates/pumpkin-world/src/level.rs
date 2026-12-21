@@ -1112,10 +1112,10 @@ impl Level {
                 .iter()
                 .map(|p| *p)
                 .collect();
-            if scheduled_chunk_pos.len() >= 2_048 {
+            if scheduled_chunk_pos.len() >= 256 {
                 use rayon::prelude::{ParallelIterator, ParallelSlice};
                 let batches: Vec<_> = scheduled_chunk_pos
-                    .par_chunks(256)
+                    .par_chunks(64)
                     .map(|slice| {
                         let mut local_block = Vec::new();
                         let mut local_fluid = Vec::new();
