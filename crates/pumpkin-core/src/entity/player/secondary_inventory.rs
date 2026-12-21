@@ -20,11 +20,18 @@ pub struct SecondaryInventoryPress<'a, 'save, 'selection> {
     pub selection: &'a SelectionGuard<'selection>,
 }
 
+/// Result of the synchronous native proposal. The optional committed effect
+/// runs only after the inventory, cursor, save and screen guards have been released.
+pub enum SecondaryInventoryOutcome {
+    Pass,
+    Handled,
+    Committed(Box<dyn FnOnce(&Player)>),
+}
+
 /// The cheap predicate examines the actual cursor and clicked stack, in that order.
-/// The callback returns false to defer to ordinary vanilla behavior, true when handled.
 pub struct SecondaryInventoryHook {
     pub interested: fn(&ItemStack, &ItemStack) -> bool,
-    pub settle: fn(&Player, SecondaryInventoryPress<'_, '_, '_>) -> bool,
+    pub settle: fn(&Player, SecondaryInventoryPress<'_, '_, '_>) -> SecondaryInventoryOutcome,
 }
 
 static HOOK: OnceLock<SecondaryInventoryHook> = OnceLock::new();
@@ -86,7 +93,7 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
     // recognized stale press to vanilla would let its predicted swap take effect.
     // Revalidate the original concrete screen, revision, slot and both stacks under the
     // transition lock. A registered proposal whose participants changed is never retried.
-    let handled = server
+    let outcome = server
         .player_data_storage
         .with_checked_transfer_cursor(
             player,
@@ -101,7 +108,7 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
             },
             |save, live, selection| {
                 if !live.are_equal(&cursor) {
-                    return Some(true);
+                    return Some(SecondaryInventoryOutcome::Handled);
                 }
                 Some((hook.settle)(
                     player,
@@ -115,7 +122,8 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
                 ))
             },
         )
-        .unwrap_or(true);
+        .unwrap_or(SecondaryInventoryOutcome::Handled);
+    let handled = !matches!(outcome, SecondaryInventoryOutcome::Pass);
     if handled {
         // Native clicks may already be predicted by the client. Send the actual result even on a
         // no-spend refusal; never hold the current-screen pointer while acquiring its screen.
@@ -136,6 +144,9 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
                 player.sync_screen_slot_equipment(raw, &actual);
             }
         }
+    }
+    if let SecondaryInventoryOutcome::Committed(after) = outcome {
+        after(player);
     }
     handled
 }
