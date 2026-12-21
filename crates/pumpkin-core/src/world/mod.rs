@@ -12693,8 +12693,7 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            let mut event = Self::destroy_particles_event(broken_block);
-            if let Some(profile) = broken_state_id.to_state().custom_sound_profile()
+            let event = if let Some(profile) = broken_state_id.to_state().custom_sound_profile()
                 && let Some(break_sound) = profile.break_sound
             {
                 self.play_sound_fine(
@@ -12704,8 +12703,10 @@ impl World {
                     profile.volume.midpoint(1.0),
                     profile.pitch * 0.8,
                 );
-                event = WorldEvent::ParticlesDestroyBlock;
-            }
+                WorldEvent::ParticlesDestroyBlock
+            } else {
+                Self::destroy_particles_event(broken_block)
+            };
             let je_packet = CWorldEvent::new(
                 event as i32,
                 *position,
