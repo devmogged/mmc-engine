@@ -44,7 +44,7 @@ pub(super) struct SwingAnimation {
 }
 
 impl SwingAnimation {
-    fn start(&mut self, duration: i32, restart: bool) {
+    const fn start(&mut self, duration: i32, restart: bool) {
         if restart || !self.swinging || self.time >= duration / 2 || self.time < 0 {
             self.time = -1;
             self.swinging = true;
