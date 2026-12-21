@@ -3147,7 +3147,13 @@ mod tests {
 
             let entities = world.level.get_entity_chunk(pos).await;
             entities.mark_dirty(true);
-            world.level.write_entity_chunks(vec![(pos, entities)]).await;
+            let gate = world.level.lock_entity_checkpoint().await;
+            world
+                .level
+                .write_entity_chunk_durable(&gate, pos, entities)
+                .await
+                .unwrap();
+            drop(gate);
 
             assert_eq!(open_regions(&root), 2);
             let weak = Arc::downgrade(&world);

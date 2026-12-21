@@ -885,6 +885,7 @@ impl Level {
         if let Err(err) = self.entity_saver.flush_all().await {
             error!("Failed flushing entity data: {err}");
         }
+        self.evict_idle_io_caches();
     }
 
     /// Waits for the chunk scheduler and region writer to persist a manual save.
