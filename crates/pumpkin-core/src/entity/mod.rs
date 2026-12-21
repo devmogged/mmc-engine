@@ -5507,7 +5507,11 @@ impl Entity {
         };
         let mut should_remove = false;
         if let Some(portal_processor) = manager_guard.as_deref_mut() {
-            if portal_processor.process_portal_teleportation(&self.world.load(), caller, true) {
+            if portal_processor.process_portal_teleportation(
+                &self.world.load(),
+                caller,
+                caller.can_use_portal(),
+            ) {
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
 
@@ -5523,6 +5527,9 @@ impl Entity {
                         let Some(entity_arc) = world_clone.get_entity_by_id(entity_id) else {
                             return;
                         };
+                        if !entity_arc.can_use_portal() {
+                            return;
+                        }
                         let transition = portal_type
                             .get_portal_destination(
                                 &world_clone,
@@ -5599,7 +5606,7 @@ impl Entity {
         }
     }
 
-    pub fn try_use_portal(&self, portal_world: Arc<World>, pos: BlockPos) {
+    pub fn try_use_portal(&self, caller: &dyn EntityBase, portal_world: Arc<World>, pos: BlockPos) {
         let portal_type = if portal_world.dimension == Dimension::THE_END
             || self.world.load().dimension == Dimension::THE_END
         {
@@ -5607,15 +5614,19 @@ impl Entity {
         } else {
             PortalType::Nether
         };
-        self.try_use_portal_type(portal_world, pos, portal_type);
+        self.try_use_portal_type(caller, portal_world, pos, portal_type);
     }
 
     pub(crate) fn try_use_portal_type(
         &self,
+        caller: &dyn EntityBase,
         portal_world: Arc<World>,
         pos: BlockPos,
         portal_type: PortalType,
     ) {
+        if !caller.can_use_portal() {
+            return;
+        }
         let mut portal_event =
             crate::plugin::api::events::entity::entity_portal::EntityPortalEvent::new(
                 self.entity_id,
@@ -8916,6 +8927,7 @@ impl Entity {
         drop(rider_mutation);
         drop(vehicle_mutation);
 
+        passenger.on_started_riding();
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
         if let Some(player) = passenger.get_player() {
@@ -8995,12 +9007,13 @@ impl Entity {
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
-            passengers.insert(0, passenger);
+            passengers.insert(0, passenger.clone());
         } else {
-            passengers.push(passenger);
+            passengers.push(passenger.clone());
         }
         self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
+        passenger.on_started_riding();
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
@@ -9073,6 +9086,8 @@ impl Entity {
             .iter()
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
+        drop(passengers);
+        passenger.on_stopped_riding();
         Some((passenger, passenger_ids))
     }
 

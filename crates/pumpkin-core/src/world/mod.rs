@@ -499,6 +499,14 @@ fn partition_positions_into_islands(
     Some(islands)
 }
 
+/// The blocks that ask `World::will_block_tick_this_tick`; the others skip its bookkeeping.
+fn checks_pending_tick(block: &Block) -> bool {
+    block == &Block::REPEATER
+        || block == &Block::COMPARATOR
+        || block == &Block::REDSTONE_TORCH
+        || block == &Block::REDSTONE_WALL_TORCH
+}
+
 fn partition_block_tick_islands(
     ticks: &[pumpkin_world::tick::OrderedTick<&Block>],
 ) -> Option<Vec<Vec<usize>>> {
@@ -5475,7 +5483,7 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let (is_night, time_of_day) = {
+        let time_of_day = {
             let mut level_time = self
                 .level_time
                 .lock()
@@ -5527,7 +5535,7 @@ impl World {
                     }
                 }
             }
-            (level_time.is_night(), level_time.time_of_day)
+            level_time.time_of_day
         };
 
         let should_reset_weather = {
@@ -5541,7 +5549,7 @@ impl World {
                 && (weather.raining || weather.thundering)
         };
 
-        if !is_night || !self.should_skip_night() {
+        if !self.should_skip_night() {
             return;
         }
         let morning = time_of_day + 24000;
@@ -5685,9 +5693,19 @@ impl World {
             .get_tick_data_for_chunks(&active_loaded, random_tick_speed);
         let t1 = dbg_timing.then(std::time::Instant::now);
 
+        for tick in &tick_data.block_ticks {
+            if checks_pending_tick(tick.value) {
+                self.pending_block_ticks_this_tick
+                    .insert((tick.position, tick.value.id));
+            }
+        }
         // Native callbacks need the scheduler's order relative to other block ticks.
         let run_one_block_tick = |scheduled_tick: &pumpkin_world::tick::OrderedTick<&Block>| {
             let pos = scheduled_tick.position;
+            if checks_pending_tick(scheduled_tick.value) {
+                self.pending_block_ticks_this_tick
+                    .remove(&(pos, scheduled_tick.value.id));
+            }
             let block = self.get_block(&pos);
             if block.id != scheduled_tick.value.id {
                 return;
@@ -6405,11 +6423,59 @@ impl World {
         }
     }
 
+    fn visit_block_collisions(
+        &self,
+        bounding_box: BoundingBox,
+        entity: &dyn EntityBase,
+        require_loaded: bool,
+        ignore: impl Fn(&Block) -> bool,
+        mut on_shape: impl FnMut(BoundingBox) -> std::ops::ControlFlow<()>,
+        mut on_pos: impl FnMut(usize, BlockPos),
+    ) -> Option<()> {
+        let mut shape_count = 0usize;
+        let mut stopped = false;
+        self.visit_still_block_collisions(
+            bounding_box,
+            entity,
+            require_loaded,
+            ignore,
+            |shape| {
+                shape_count += 1;
+                let flow = on_shape(shape);
+                stopped = flow.is_break();
+                flow
+            },
+            &mut on_pos,
+        )?;
+        if stopped {
+            return Some(());
+        }
+        // The shape of a moving block can leave its cell, so ask the moving blocks themselves.
+        for pos in self.moving_blocks.near(&bounding_box) {
+            let mut collided = false;
+            for shape in self.moving_piston_collision_shapes(&pos) {
+                let shape = shape.at_pos(pos);
+                if shape.intersects(&bounding_box) {
+                    collided = true;
+                    shape_count += 1;
+                    if on_shape(shape).is_break() {
+                        return Some(());
+                    }
+                }
+            }
+            if collided {
+                on_pos(shape_count, pos);
+            }
+        }
+        Some(())
+    }
+
+    /// The collisions of every block but the moving ones.
     #[expect(
         clippy::too_many_lines,
         reason = "shared collision visitor across collect and short-circuiting emptiness checks"
     )]
-    fn visit_block_collisions(
+    fn visit_still_block_collisions(
         &self,
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
@@ -6520,7 +6586,7 @@ impl World {
                 }
 
                 if collided {
-                    on_pos(shape_count - 1, pos);
+                    on_pos(shape_count, pos);
                 }
             }
             return Some(());
@@ -6556,7 +6622,7 @@ impl World {
             }
 
             if block == &Block::MOVING_PISTON {
-                // Added from the moving block below, its shape can leave the cell.
+                // Added by visit_block_collisions.
                 continue;
             }
             let mut collided = false;
@@ -9334,7 +9400,7 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 if !durable {
-                    entity.get_entity().velocity.store(Vector3::default());
+                    entity.clear_motion_on_chunk_load();
                 }
                 if self.add_entity_silent(entity.clone())
                     && entity
@@ -12345,6 +12411,9 @@ impl World {
             }
         }
 
+        let releases_silverfish = broken_block.id.host_by_infested().is_some()
+            && !flags.contains(BlockFlags::SKIP_DROPS)
+            && cause.is_none_or(|player| !player.is_creative());
         let tool = cause.map(|player| player.inventory().held_item());
         let mining_hook = tool
             .as_ref()
@@ -12362,7 +12431,7 @@ impl World {
             position: Some(position.to_f64()),
             killed_by_player: Some(cause.is_some()),
             this_entity: cause
-                .filter(|_| mining_hook.is_some())
+                .filter(|_| mining || mining_hook.is_some())
                 .map(|player| player.as_ref() as &dyn EntityBase)
                 .or(breaker),
             ..Default::default()
@@ -12462,11 +12531,25 @@ impl World {
             crate::block::drop_block_experience(self, broken_block, position, Some(tool));
         }
         if let Some((player, entity)) = block_entity
-            && let Some(tool) = tool
+            && let Some(tool) = tool.as_ref()
         {
-            entity.on_player_destroyed(self, broken_state_id, player, &tool);
+            entity.on_player_destroyed(self, broken_state_id, player, tool);
+        }
+        if releases_silverfish {
+            crate::block::blocks::infested::InfestedBlock::spawn_after_break(
+                self,
+                position,
+                tool.as_ref().unwrap_or(ItemStack::EMPTY),
+            );
         }
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if broken_state_id != new_state_id {
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                Block::from_state_id(broken_state_id),
+                cause,
+            );
+        }
 
         Some(broken_state_id)
     }
@@ -12726,10 +12809,12 @@ impl World {
             return result;
         }
 
-        if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
+        let tool = tool.unwrap_or_else(|| ItemStack::EMPTY.clone());
+        let drops = !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest;
+        if drops {
             let params = crate::world::loot::LootContextParameters {
                 world: Some(self),
-                tool: tool.filter(|item| !item.is_empty()),
+                tool: (!tool.is_empty()).then(|| tool.clone()),
                 block_state: Some(broken_block_state),
                 position: Some(position.to_f64()),
                 ..Default::default()
@@ -12742,6 +12827,9 @@ impl World {
         let new_state_id = fluid.block_state_id;
 
         let broken_state_id = self.set_block_state(position, new_state_id, flags);
+        if drops && broken_block.id.host_by_infested().is_some() {
+            crate::block::blocks::infested::InfestedBlock::spawn_after_break(self, position, &tool);
+        }
         let broken_block = Block::from_state_id(broken_state_id);
         if trigger_effect
             && !broken_block.is_air()
@@ -13068,7 +13156,7 @@ impl World {
     }
 
     /// Returns whether `(block_pos, block)` is queued to run later in the current tick
-    /// (vanilla `LevelTicks.willTickThisTick`).
+    /// (vanilla `LevelTicks.willTickThisTick`). Only tracked for `checks_pending_tick` blocks.
     pub fn will_block_tick_this_tick(&self, block_pos: &BlockPos, block: &Block) -> bool {
         self.pending_block_ticks_this_tick
             .contains(&(*block_pos, block.id))
@@ -14926,6 +15014,9 @@ impl World {
             entities.insert(block_pos, block_entity.clone());
             self.track_tickable_block_entity(chunk_pos, block_pos, block_entity);
         }
+        if MovingBlocks::is_moving_block(block_entity.as_ref()) {
+            self.moving_blocks.track(block_pos);
+        }
 
         if let Some(nbt) = block_entity_nbt
             && self.has_watching_player(chunk_pos)
@@ -14995,6 +15086,11 @@ impl World {
             self.has_block_game_event_listeners
                 .store(true, Ordering::Release);
         }
+        if MovingBlocks::is_moving_block(entity.as_ref()) {
+            self.moving_blocks.track_restored(pos);
+        } else {
+            self.moving_blocks.untrack(&pos);
+        }
         if entity.may_tick() {
             self.tickable_block_entities
                 .entry(chunk_pos)
@@ -15006,6 +15102,7 @@ impl World {
     }
 
     pub(crate) fn untrack_tickable_block_entity(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        self.moving_blocks.untrack(pos);
         let became_empty = self
             .tickable_block_entities
             .get_mut(&chunk_pos)

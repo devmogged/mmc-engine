@@ -23,8 +23,8 @@ use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     CCustomPayload, CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack,
-    CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos,
-    CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
+    CProjectilePower, CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers,
+    CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
 };
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::GameMode;
@@ -905,6 +905,13 @@ impl TrackedEntity {
                 );
             } else {
                 self.send_to_tracking_players_editioned(&je_packet, &be_packet, world);
+            }
+            // Vanilla `ServerEntity.sendChanges`: the client needs the acceleration to predict it.
+            if !hurt_or_forced && let Some(power) = self.entity.projectile_acceleration_power() {
+                self.send_to_tracking_players(
+                    &CProjectilePower::new(VarInt(self.entity_id), power, 0.0, 0.0),
+                    world,
+                );
             }
         }
     }

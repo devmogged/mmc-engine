@@ -11,12 +11,14 @@ use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::CEntityStatus;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::block::entities::creaking_heart::CreakingHeartBlockEntity;
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -288,8 +290,6 @@ impl CreakingEntity {
     }
 
     fn is_player_disguised(player: &Player) -> bool {
-        use pumpkin_data::tag::{self, Taggable};
-
         let equipment = player.living_entity.entity_equipment.try_lock();
         if let Ok(equipment) = equipment
             && let Some(head_stack) = equipment.equipment.get(&EquipmentSlot::HEAD)
@@ -385,16 +385,15 @@ impl Mob for CreakingEntity {
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         if let Some(pos) = self.get_home_pos() {
-            let mut sub = NbtCompound::new();
-            sub.put_int("x", pos.0.x);
-            sub.put_int("y", pos.0.y);
-            sub.put_int("z", pos.0.z);
-            nbt.put_compound("home_pos", sub);
+            nbt.put("home_pos", block_pos_to_tag(pos));
         }
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(sub) = nbt.get_compound("home_pos")
+        if let Some(pos) = nbt.get("home_pos").and_then(block_pos_from_tag) {
+            self.set_transient(pos);
+        } else if let Some(sub) = nbt.get_compound("home_pos")
+            // Saves from before 26.4.
             && let (Some(x), Some(y), Some(z)) =
                 (sub.get_int("x"), sub.get_int("y"), sub.get_int("z"))
         {
@@ -479,37 +478,60 @@ impl Mob for CreakingEntity {
         }
     }
 
-    fn pre_damage(&self, damage_type: DamageType, _source: Option<&dyn EntityBase>) -> bool {
-        let entity = &self.mob_entity.living_entity.entity;
-
-        if self.is_heart_bound() && damage_type != DamageType::OUT_OF_WORLD {
-            if self
+    /// Vanilla `Creaking.hurtServer`: a heart-bound creaking takes hits without losing health.
+    fn mob_hurt_server(
+        &self,
+        _amount: f32,
+        damage_type: DamageType,
+        _position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        let home_pos = self.get_home_pos()?;
+        if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
+            return None;
+        }
+        let living = &self.mob_entity.living_entity;
+        let entity = &living.entity;
+        if entity.is_invulnerable_to(&damage_type, cause)
+            || living.is_dead_or_dying()
+            || self
                 .invulnerability_animation_remaining_ticks
                 .load(Ordering::Relaxed)
-                <= 0
-                && entity.is_alive()
-            {
-                self.invulnerability_animation_remaining_ticks
-                    .store(8, Ordering::Relaxed);
-
-                let world = entity.world.load();
-                world.broadcast_to_chunk(
-                    entity.chunk_pos.load(),
-                    &CEntityStatus::new(entity.entity_id, 66),
-                );
-
-                if let Some(home_pos) = self.get_home_pos()
-                    && let Some(be) = world.get_block_entity(&home_pos)
-                    && let Some(heart_be) = be.as_any().downcast_ref::<CreakingHeartBlockEntity>()
-                    && heart_be.is_protector(entity.entity_uuid)
-                {
-                    heart_be.creaking_hurt(&world);
-                    self.play_sound(Sound::EntityCreakingSway);
-                }
-            }
-            // Return false so heart-bound Creaking does not lose health from normal damage
-            return false;
+                > 0
+        {
+            return Some(false);
         }
-        true
+        let by_player = cause.or(source).is_some_and(|attacker| {
+            attacker.get_player().is_some()
+                || attacker
+                    .get_mob()
+                    .and_then(Mob::as_tamable)
+                    .is_some_and(|pet| pet.get_owner().is_some())
+        }) || living.last_hurt_by_player_uuid().is_some();
+        let direct_hit = source.is_some_and(|direct| {
+            direct.get_living_entity().is_some() || direct.get_projectile_owner().is_some()
+        });
+        if !direct_hit && !by_player {
+            return Some(false);
+        }
+
+        self.invulnerability_animation_remaining_ticks
+            .store(INVULNERABILITY_ANIMATION_DURATION, Ordering::Relaxed);
+        let world = entity.world.load_full();
+        world.broadcast_to_chunk(
+            entity.chunk_pos.load(),
+            &CEntityStatus::new(entity.entity_id, 66),
+        );
+        if let Some(be) = world.get_block_entity(&home_pos)
+            && let Some(heart_be) = be.as_any().downcast_ref::<CreakingHeartBlockEntity>()
+            && heart_be.is_protector(entity.entity_uuid)
+        {
+            if by_player {
+                heart_be.creaking_hurt(&world);
+            }
+            self.play_sound(Sound::EntityCreakingSway);
+        }
+        Some(true)
     }
 }

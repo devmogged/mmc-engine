@@ -2914,26 +2914,25 @@ impl LivingEntity {
 
     fn tick_jumping(&self, caller: &dyn EntityBase, should_swim_in_fluids: bool) {
         if self.jumping.load(SeqCst) && should_swim_in_fluids {
-            let in_lava = self.entity.touching_lava.load(SeqCst);
-            let in_water = self.entity.touching_water.load(SeqCst);
-            let fluid_height = if in_lava {
-                self.entity.lava_height.load()
-            } else {
-                self.entity.water_height.load()
-            };
-            let swim_height = self.get_swim_height();
             let on_ground = self.entity.on_ground.load(SeqCst);
+            let threshold = if on_ground {
+                self.get_swim_height()
+            } else {
+                0.0
+            };
+            let in_lava = self.entity.lava_height.load() > threshold;
+            let in_water = self.entity.water_height.load() > threshold;
 
-            if (in_water || in_lava) && (!on_ground || fluid_height > swim_height) {
+            if in_water || in_lava {
                 // Swim upward.
                 let mut velo = self.entity.velocity.load();
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity);
+                if let Some(mob) = caller.get_mob() {
+                    mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                } else {
+                    velo.y += 0.04;
+                }
                 self.entity.velocity.store(velo);
-            } else if (on_ground || in_water && fluid_height <= swim_height)
-                && self.jumping_cooldown.load(SeqCst) == 0
-            {
+            } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
                 self.jump(caller);
                 self.jumping_cooldown.store(10, SeqCst);
             }
@@ -4058,7 +4057,13 @@ impl LivingEntity {
                 }
             }
 
-            self.reset_effects_and_attributes();
+            // Vanilla keeps the effects until the removal, where split cubes copy them.
+            if dyn_self
+                .get_mob()
+                .is_none_or(|mob| mob.as_cube_mob().is_none())
+            {
+                self.reset_effects_and_attributes();
+            }
         }
     }
 
@@ -4775,6 +4780,12 @@ impl LivingEntity {
                 world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
             }
             world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+        }
+        if damage_blocked > 0.0
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE)
+            && let Some(attacker) = source.and_then(EntityBase::get_mob)
+        {
+            attacker.blocked_by_item(caller);
         }
 
         // Only a hit with a source position can start a follow-up. The follow-up
@@ -5691,7 +5702,7 @@ impl LivingEntity {
         }
 
         // Check invulnerability before applying damage
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
+        if caller.is_invulnerable_to(&damage_type, source, cause) {
             return false;
         }
 
@@ -5804,6 +5815,14 @@ impl LivingEntity {
             {
                 return false;
             }
+        }
+
+        // Vanilla `LivingEntity.hurtServer`, through the `Player.stopSleeping` override;
+        // villagers wake in `on_damage_with_context`.
+        if let Some(player) = caller.get_player()
+            && player.is_sleeping()
+        {
+            player.stop_sleep_in_bed(true, true);
         }
 
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
@@ -5961,7 +5980,9 @@ impl LivingEntity {
             if let Some(mob) = caller.get_mob() {
                 mob.reset_ambient_sound_time();
             }
-            if let Some((hurt, volume)) = self.entity.mob_sounds().and_then(|sounds| {
+            if damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_HURT_SOUND) {
+                // Only the secondary sound below plays.
+            } else if let Some((hurt, volume)) = self.entity.mob_sounds().and_then(|sounds| {
                 sounds
                     .hurt_sound(|| self.is_blocking())
                     .map(|hurt| (hurt, sounds.voice_volume))
@@ -5974,6 +5995,15 @@ impl LivingEntity {
                 );
             } else {
                 self.make_voice_sound(caller, self.hurt_sound(caller, damage_type));
+            }
+            // Vanilla `playSecondaryHurtSound`.
+            if damage_type == DamageType::THORNS {
+                let category = if caller.get_player().is_some() {
+                    SoundCategory::Players
+                } else {
+                    SoundCategory::Hostile
+                };
+                self.make_sound(Sound::EnchantThornsHit, category, 1.0, 1.0);
             }
         }
 

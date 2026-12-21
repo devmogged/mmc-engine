@@ -1975,6 +1975,15 @@ impl Player {
             world.announce_player_leave(self).await;
         }
 
+        let entity = &self.living_entity.entity;
+        if entity
+            .removal_reason
+            .compare_exchange(None, Some(crate::entity::RemovalReason::UnloadedWithPlayer))
+            .is_ok()
+        {
+            entity.removed.store(true, Ordering::Release);
+        }
+
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
         }
@@ -3556,6 +3565,14 @@ impl Player {
         );
     }
 
+    fn check_bed_exists(&self) -> bool {
+        self.sleeping_bed_pos.load().is_some_and(|bed_pos| {
+            let (bed, state) = self.world().get_block_and_state(&bed_pos);
+            (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                && BedBlock::get_sleep_height(state).is_some()
+        })
+    }
+
     /// Vanilla `Player.isSleepingLongEnough`.
     #[must_use]
     pub fn is_sleeping_long_enough(&self) -> bool {
@@ -4525,6 +4542,18 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
+                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
+                let world = self.world();
+                let pos = BlockPos::floored_v(self.position());
+                let bed = world.get_block(&pos);
+                if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
+                    && !world
+                        .environment_attributes()
+                        .get_value_bed_rule(&pos)
+                        .can_sleep(world.is_dark_outside())
+                {
+                    self.stop_sleep_in_bed(false, true);
+                }
             } else if sleeping_since > 0
                 && sleeping_since.saturating_add(1) < Self::SLEEP_TIMER_RESET_TICKS
             {
@@ -4533,6 +4562,11 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
+        }
+
+        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
+        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
+            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -4822,7 +4856,7 @@ impl Player {
     }
 
     /// Stops mining and clears the break animation in `world`, where the mining started.
-    pub(crate) fn stop_mining_in(&self, _world: &World) {
+    pub(crate) fn stop_mining_in(&self, world: &World) {
         let was_mining = self.mining.swap(false, Ordering::Relaxed);
         let stage = self.current_block_destroy_stage.swap(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
@@ -4830,11 +4864,7 @@ impl Player {
 
         if was_mining || stage >= 0 {
             let pos = self.mining_pos.load();
-            self.world().set_block_breaking(
-                &self.living_entity.entity,
-                pos,
-                BlockBreakingProgress::Stop,
-            );
+            world.set_block_breaking(&self.living_entity.entity, pos, BlockBreakingProgress::Stop);
         }
     }
 
@@ -6340,9 +6370,12 @@ impl Player {
         let Ok(mut transfer) = self.dimension_transfer.clone().try_lock_owned() else {
             return;
         };
-        if !self.can_change_world(&previous_world, &event.new_world)
-            || !previous_world.detach_player(self)
-        {
+        if !self.can_change_world(&previous_world, &event.new_world) {
+            return;
+        }
+        // The bed belongs to the old world.
+        self.wake_for_teleport();
+        if !previous_world.detach_player(self) {
             return;
         }
         let chunk_batch_epoch = self.attach_to_world(&event, &mut transfer);
@@ -6500,7 +6533,15 @@ impl Player {
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
         if self.allow_local_teleport(position) {
+            self.wake_for_teleport();
             self.teleport_internal(position, yaw, pitch);
+        }
+    }
+
+    /// Vanilla `ServerPlayer.teleportTo` leaves the bed first.
+    fn wake_for_teleport(&self) {
+        if self.is_sleeping() {
+            self.stop_sleep_in_bed(true, true);
         }
     }
 
@@ -6604,13 +6645,13 @@ impl Player {
         }
         let world = self.world();
         let entity = self.get_entity();
-        let from = entity.pos.load();
+        let from = AtomicCell::new(entity.pos.load());
         let can_move = || {
             !self.client.closed()
                 && self.living_entity.is_alive()
                 && !entity.is_removed()
                 && entity.get_vehicle().is_none()
-                && entity.pos.load() == from
+                && entity.pos.load() == from.load()
                 && Arc::ptr_eq(&self.world(), &world)
                 && world
                     .get_player_by_uuid(self.gameprofile.id)
@@ -6619,6 +6660,8 @@ impl Player {
         if !can_move() || !self.allow_local_teleport(position) {
             return false;
         }
+        self.wake_for_teleport();
+        from.store(entity.pos.load());
         let mut moved = false;
         let committed = settle(&world, &can_move, &mut || {
             if !moved {

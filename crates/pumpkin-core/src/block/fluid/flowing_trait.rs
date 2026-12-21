@@ -365,7 +365,21 @@ pub trait FlowingFluid: Send + Sync {
                 // Falling fluid (level 8) is never overwritten by a non-source horizontal flow.
                 return;
             }
-        } else {
+        }
+
+        // Before the replaced block breaks, so a cancel leaves it in place.
+        // TODO: pass the source position as `from`, not the target.
+        let replaced = Block::from_state_id(current_state_id);
+        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+            world.clone(),
+            *pos,
+            *pos,
+            Block::from_state_id(state_id),
+        );
+        if world.fire_block_event(pos, replaced, event).is_none() {
+            return;
+        }
+        if self.get_effective_props(fluid, current_state_id).is_none() {
             // Replace non-fluid blocks
             if fluid.id < Fluid::VANILLA_COUNT {
                 let occupied = world.get_block(pos).id != Block::AIR.id;
@@ -390,18 +404,6 @@ pub trait FlowingFluid: Send + Sync {
                 }
                 expected = BlockStateId::AIR;
             }
-        }
-
-        // TODO: pass the source position as `from`, not the target.
-        let replaced = Block::from_state_id(current_state_id);
-        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
-            world.clone(),
-            *pos,
-            *pos,
-            Block::from_state_id(state_id),
-        );
-        if world.fire_block_event(pos, replaced, event).is_none() {
-            return;
         }
 
         if !write_flow_state(world, fluid, pos, expected, state_id) {
