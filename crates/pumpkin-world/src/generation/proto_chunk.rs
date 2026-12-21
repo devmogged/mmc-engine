@@ -879,8 +879,6 @@ impl ProtoHeightmaps {
         }
     }
 }
-const DIMENSION_MIN_Y: i32 = -2032;
-const WAY_BELOW_MIN_Y: i32 = DIMENSION_MIN_Y << 4;
 
 pub struct ProtoChunk {
     pub x: i32,
@@ -1845,6 +1843,8 @@ impl ProtoChunk {
         let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
         let default_y = (self.bottom_y() as i32 - 1) as i16;
         let raw_bottom_y = self.bottom_y;
+        // Only a map kept up to date by block writes bounds the scan. A new one is empty.
+        let bounded = self.heightmaps.is_some();
         let hm = self
             .heightmaps
             .get_or_insert_with(|| Box::new(ProtoHeightmaps::new(raw_bottom_y)));
@@ -1853,10 +1853,10 @@ impl ProtoChunk {
             for lz in 0..16 {
                 let index = Self::local_position_to_height_map_index(lx, lz);
                 let prev_surface = hm.surface[index];
-                let col_top_y = if prev_surface == i16::MIN {
-                    top_y
-                } else {
+                let col_top_y = if bounded && prev_surface != i16::MIN {
                     (prev_surface as i32).min(top_y)
+                } else {
+                    top_y
                 };
                 let mut surface_found = false;
                 let mut ocean_floor_found = false;

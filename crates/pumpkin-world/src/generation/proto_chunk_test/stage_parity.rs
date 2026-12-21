@@ -734,7 +734,7 @@ fn end_stage_parity_hashes() {
     verify_stage_parity(0, &stages);
 }
 
-/// Java 26.3, seed 20261120, serial decoration order captured from
+/// Java 26.4, seed 20261120, serial decoration order captured from
 /// ChunkGenerator.applyBiomeDecoration. Compare every leaf-litter state in
 /// the original plains box, including states written across chunk boundaries.
 #[test]
@@ -830,7 +830,7 @@ fn leaf_litter_matches_serial_java_decoration() {
     assert_eq!(
         result.lines().collect::<Vec<_>>(),
         expected.lines().collect::<Vec<_>>(),
-        "leaf litter positions and properties differ from Java 26.3"
+        "leaf litter positions and properties differ from Java 26.4"
     );
 }
 

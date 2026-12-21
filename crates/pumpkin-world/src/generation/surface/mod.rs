@@ -32,6 +32,9 @@ use super::{
 pub mod rule;
 pub mod terrain;
 
+const DIMENSION_MIN_Y: i32 = -2032;
+const WAY_BELOW_MIN_Y: i32 = DIMENSION_MIN_Y << 4;
+
 pub struct MaterialRuleContext<'a> {
     pub min_y: i8,
     pub height: u16,
@@ -322,7 +325,8 @@ impl<'a> MaterialRuleContext<'a> {
             let local_z = self.block_pos_z & 15;
             let default_block_id = self.default_block_id;
             let default_is_solid = self.default_is_solid;
-            let mut min = min_y_i32;
+            // Solid down to the floor means no ceiling, so the world bottom does not count as one.
+            let mut min = WAY_BELOW_MIN_Y;
             for search_y in (min_y_i32..y).rev() {
                 let search_state_id =
                     chunk.get_block_state_raw(local_x, search_y - min_y_i32, local_z);
