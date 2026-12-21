@@ -173,7 +173,7 @@ pub struct ChunkStructureBounds {
 
 impl ChunkStructureBounds {
     #[must_use]
-    pub fn from_collectors<'a>(
+    pub(crate) fn from_vanilla_collectors<'a>(
         chunk_x: i32,
         chunk_z: i32,
         collectors: impl IntoIterator<
@@ -184,7 +184,7 @@ impl ChunkStructureBounds {
                 >,
             ),
         >,
-    ) -> Box<[Self]> {
+    ) -> Vec<Self> {
         let start_x = crate::generation::positions::chunk_pos::start_block_x(chunk_x);
         let start_z = crate::generation::positions::chunk_pos::start_block_z(chunk_z);
         let end_x = start_x + 15;
@@ -192,7 +192,7 @@ impl ChunkStructureBounds {
 
         let mut result: Vec<Self> = Vec::new();
         for (structure, collector) in collectors {
-            if !caches_spawn_bounds(structure) {
+            if matches!(structure, StructureKeys::Custom(_)) || !caches_spawn_bounds(structure) {
                 continue;
             }
             let mut guard = collector
@@ -228,7 +228,7 @@ impl ChunkStructureBounds {
                 pieces,
             });
         }
-        result.into_boxed_slice()
+        result
     }
 }
 

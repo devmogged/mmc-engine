@@ -1,8 +1,12 @@
 //! A pinned live chunk cell for cross-file transactions. The caller owns the
 //! entity lifecycle gate and must finish the durable decision before returning.
 use super::{BlockFlags, World, block_entity_nbt};
-use crate::block::entities::{BlockEntity, barrel::BarrelBlockEntity, content::ContentBlockEntity};
-use pumpkin_data::block_properties::BarrelLikeProperties;
+use crate::block::entities::{
+    BlockEntity, barrel::BarrelBlockEntity, content::ContentBlockEntity,
+    jukebox::JukeboxBlockEntity,
+};
+use pumpkin_data::block_properties::{BarrelLikeProperties, JukeboxLikeProperties};
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -60,6 +64,20 @@ pub struct BlockCellCheckpoint<'a> {
     transition: Option<(BlockStateId, BlockStateId)>,
     allow_mounted_capture: bool,
     barrel: Option<MountedBarrelCapture>,
+    jukebox: Option<JukeboxCheckpoint>,
+}
+
+struct JukeboxCheckpoint {
+    original: Arc<dyn BlockEntity>,
+    state: BlockStateId,
+    image: NbtCompound,
+    announcement: JukeboxAnnouncement,
+}
+
+#[derive(Clone, Copy)]
+struct JukeboxAnnouncement {
+    song: Option<i32>,
+    was_playing: bool,
 }
 
 struct MountedBarrelCapture {
@@ -84,6 +102,7 @@ pub struct BlockCellChange {
     position: BlockPos,
     before: BlockStateId,
     after: BlockStateId,
+    jukebox: Option<JukeboxAnnouncement>,
 }
 
 impl BlockCellChange {
@@ -103,6 +122,17 @@ impl BlockCellChange {
                     | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
                 true,
             );
+            if let Some(announcement) = self.jukebox
+                && world.get_block_state_id_if_loaded(&self.position) == Some(self.after)
+            {
+                if announcement.was_playing {
+                    world.emit_game_event(
+                        pumpkin_data::game_event::GameEvent::JukeboxStopPlay.name(),
+                        self.position.to_centered_f64(),
+                    );
+                }
+                JukeboxBlockEntity::announce_record(&world, self.position, announcement.song);
+            }
         }
     }
 }
@@ -238,6 +268,7 @@ impl World {
                 transition: None,
                 allow_mounted_capture,
                 barrel: None,
+                jukebox: None,
             })
             .collect::<Vec<_>>();
         let result = operation(&mut checkpoints);
@@ -250,6 +281,7 @@ impl World {
                         position: checkpoint.position,
                         before,
                         after,
+                        jukebox: checkpoint.jukebox.map(|record| record.announcement),
                     })
             })
             .collect();
@@ -392,7 +424,7 @@ impl World {
             return None;
         }
         let gate = self.block_checkpoint_gate.try_write().ok()?;
-        let (result, transition) =
+        let (result, transition, jukebox) =
             self.level
                 .read_chunk_sync(&position.chunk_position(), |chunk| {
                     let mut checkpoint = BlockCellCheckpoint {
@@ -402,9 +434,14 @@ impl World {
                         transition: None,
                         allow_mounted_capture: false,
                         barrel: None,
+                        jukebox: None,
                     };
                     let result = operation(&mut checkpoint);
-                    (result, checkpoint.transition)
+                    (
+                        result,
+                        checkpoint.transition,
+                        checkpoint.jukebox.map(|record| record.announcement),
+                    )
                 })?;
         drop(gate);
         Some((
@@ -413,6 +450,7 @@ impl World {
                 position,
                 before,
                 after,
+                jukebox,
             }),
         ))
     }
@@ -430,7 +468,8 @@ fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>
         },
         |tag| {
             (custom_kind(state).is_some_and(|kind| tag.get_string("id") == Some(kind))
-                || crate::block::entities::valid_journaled_vanilla_entity(state, pos, tag))
+                || crate::block::entities::valid_journaled_vanilla_entity(state, pos, tag)
+                || JukeboxBlockEntity::valid_record_image(state, pos, tag))
                 && tag.get_int("x") == Some(pos.0.x)
                 && tag.get_int("y") == Some(pos.0.y)
                 && tag.get_int("z") == Some(pos.0.z)
@@ -550,6 +589,93 @@ impl BlockCellCheckpoint<'_> {
         Some(())
     }
 
+    /// Reserve the live native record slot for an exact one-record insert or take.
+    /// The caller must hold the block-entity tick checkpoint. This accepts no
+    /// caller-supplied block-entity data and cannot replace the Jukebox itself.
+    pub fn prepare_jukebox_record(
+        &mut self,
+        _tick_gate: &BlockEntityTickCheckpoint<'_>,
+        state: BlockStateId,
+        expected: &ItemStack,
+        replacement: &ItemStack,
+    ) -> Option<(BlockCellSnapshot, BlockCellSnapshot)> {
+        if self.jukebox.is_some()
+            || !state.is_vanilla()
+            || state.to_block() != &Block::JUKEBOX
+            || self.state() != Some(state)
+            || expected.is_empty() == replacement.is_empty()
+            || JukeboxLikeProperties::from_state_id(state).has_record == expected.is_empty()
+            || (!expected.is_empty() && !JukeboxBlockEntity::accepts_record(expected))
+            || (!replacement.is_empty() && !JukeboxBlockEntity::accepts_record(replacement))
+            || self
+                .world
+                .custom_block_entity_data
+                .contains_key(&self.position)
+        {
+            return None;
+        }
+        let chunk_pos = self.position.chunk_position();
+        let mut pending = self.chunk.pending_block_entities.lock().ok()?;
+        let entities = self.world.block_entities.get(&chunk_pos)?;
+        let original = entities.get(&self.position)?;
+        let jukebox = original.as_any().downcast_ref::<JukeboxBlockEntity>()?;
+        let ticking = self.world.tickable_block_entities.get(&chunk_pos)?;
+        if !Arc::ptr_eq(ticking.get(&self.position)?, original)
+            || Arc::strong_count(original) != 2
+            || jukebox.get_the_item().to_nbt() != expected.to_nbt()
+        {
+            return None;
+        }
+        let mut image = block_entity_nbt(original.as_ref());
+        if !JukeboxBlockEntity::valid_record_image(state, self.position, &image) {
+            return None;
+        }
+        if let Some(saved) = pending.get(&self.position)
+            && saved != &image
+        {
+            // Background persistence may lag the native record timer only.
+            // Never discard opaque metadata or a different dormant record.
+            let mut prior = saved.clone();
+            let ticks = image.child_tags.remove("ticks_since_song_started");
+            prior.child_tags.remove("ticks_since_song_started");
+            if prior != image {
+                return None;
+            }
+            if let Some(ticks) = ticks {
+                image.put("ticks_since_song_started", ticks);
+            }
+        }
+        let (after, next, song) = jukebox.checkpoint_image(self.world, state, replacement);
+        if !JukeboxBlockEntity::valid_record_image(after, self.position, &next) {
+            return None;
+        }
+        if pending.get(&self.position) != Some(&image) {
+            pending.insert(self.position, image.clone());
+            self.chunk.mark_dirty(true);
+        }
+        self.jukebox = Some(JukeboxCheckpoint {
+            original: Arc::clone(original),
+            state: after,
+            image: next.clone(),
+            announcement: JukeboxAnnouncement {
+                song,
+                was_playing: jukebox.is_playing(),
+            },
+        });
+        Some((
+            BlockCellSnapshot {
+                state,
+                incarnation: 0,
+                entity: Some(image),
+            },
+            BlockCellSnapshot {
+                state: after,
+                incarnation: 0,
+                entity: Some(next),
+            },
+        ))
+    }
+
     /// Flush the pinned chunk and await region durability. The caller holds
     /// the checkpoint until the corresponding archive/player publication.
     pub async fn flush(&self) -> Result<(), String> {
@@ -558,6 +684,38 @@ impl BlockCellCheckpoint<'_> {
             .write_chunk_durable(self.position.chunk_position(), self.chunk.clone())
             .await
             .map_err(|err| err.to_string())
+    }
+
+    fn admits_replacement(
+        &self,
+        expected: &BlockCellSnapshot,
+        state: BlockStateId,
+        entity: Option<&NbtCompound>,
+    ) -> bool {
+        let mounted_barrel_removal = state == BlockStateId::AIR && entity.is_none();
+        let jukebox_change = self
+            .jukebox
+            .as_ref()
+            .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
+        self.snapshot().as_ref() == Some(expected)
+            && valid_entity(state, self.position, entity)
+            && (self.barrel.is_none() || mounted_barrel_removal)
+            && (self.jukebox.is_none() || jukebox_change)
+            // Other settlements never replace an existing native inventory.
+            && (expected.incarnation != 0
+                || expected.entity.is_none()
+                || self.barrel.is_some() && mounted_barrel_removal
+                || jukebox_change)
+    }
+
+    fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
+        self.barrel
+            .as_ref()
+            .is_none_or(|barrel| live.is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
+            && self
+                .jukebox
+                .as_ref()
+                .is_none_or(|jukebox| live.is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
     }
 
     /// Apply an exact cell image after the journal decision. This only
@@ -569,13 +727,7 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        let mounted_barrel_removal =
-            self.barrel.is_some() && state == BlockStateId::AIR && entity.is_none();
-        if self.snapshot().as_ref() != Some(expected)
-            || !valid_entity(state, self.position, entity)
-            // Other settlements never remove existing native inventories.
-            || (expected.incarnation == 0 && expected.entity.is_some() && !mounted_barrel_removal)
-        {
+        if !self.admits_replacement(expected, state, entity) {
             return false;
         }
         let (chunk_pos, relative) = self.position.chunk_and_chunk_relative_position();
@@ -583,12 +735,7 @@ impl BlockCellCheckpoint<'_> {
             return false;
         };
         let mut entities = self.world.block_entities.entry(chunk_pos).or_default();
-        if let Some(barrel) = &self.barrel
-            && (!mounted_barrel_removal
-                || !entities
-                    .get(&self.position)
-                    .is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
-        {
+        if !self.matches_reserved_entity(entities.get(&self.position)) {
             return false;
         }
         if expected.state == state {

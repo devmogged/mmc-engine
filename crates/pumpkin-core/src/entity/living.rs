@@ -7407,10 +7407,94 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
 }
 
 #[cfg(test)]
-mod tests {
-    use pumpkin_data::{Enchantment, item::Item, item_stack::ItemStack};
+mod equipment_enchantment_tests {
+    use pumpkin_data::{
+        Enchantment, attributes::Attributes, data_component_impl::EquipmentSlot,
+        dimension::Dimension, item::Item, item_stack::ItemStack,
+    };
 
     use crate::enchantment::EnchantmentHelper;
+    use crate::entity::EntityBase;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use pumpkin_inventory::Inventory;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unreported_armor_change_updates_enchantment_effects() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "EquipmentSwapTest")?;
+        let living = &player.living_entity;
+        let slot = player
+            .inventory
+            .equipment_slot_index(&EquipmentSlot::CHEST)
+            .ok_or("no chest slot")?;
+
+        let mut chestplate = ItemStack::new(1, &Item::DIAMOND_CHESTPLATE);
+        chestplate.enchant(&Enchantment::FIRE_PROTECTION, 4);
+        player.inventory.set_stack(slot, chestplate);
+        living.report_equipment_changes(&player);
+        assert!(living.get_attribute_value(&Attributes::BURNING_TIME) < 0.5);
+
+        player.set_on_fire_for_ticks(300);
+        assert_eq!(
+            player
+                .get_entity()
+                .fire_ticks
+                .load(std::sync::atomic::Ordering::Relaxed),
+            120
+        );
+
+        let mut broken = player.inventory.get_stack(slot);
+        broken.set_damage(broken.get_max_damage().ok_or("missing durability")?);
+        player.inventory.set_stack(slot, broken);
+        living.report_equipment_changes(&player);
+        assert!((living.get_attribute_value(&Attributes::BURNING_TIME) - 1.0).abs() < 1.0e-6);
+
+        player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        living.report_equipment_changes(&player);
+        assert!((living.get_attribute_value(&Attributes::BURNING_TIME) - 1.0).abs() < 1.0e-6);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mending_skips_damaged_unbreakable_items() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "MendingTest")?;
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.enchant(&Enchantment::MENDING, 1);
+        sword.set_damage(4);
+        sword.set_data_component(pumpkin_data::data_component_impl::UnbreakableImpl);
+        player.inventory.set_stack(0, sword);
+        assert_eq!(player.apply_mending_from_xp(2), 2);
+        assert_eq!(player.inventory.get_stack(0).get_damage(), 4);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sprint_knockback_stops_sprinting() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "SprintTest")?;
+        let target = crate::entity::r#type::from_type(
+            &pumpkin_data::entity::EntityType::COW,
+            player.position(),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        player
+            .last_attacked_ticks
+            .store(40, std::sync::atomic::Ordering::Relaxed);
+        player.set_sprinting(true);
+        player.attack(&target);
+        assert!(!player.get_entity().is_sprinting());
+        Ok(())
+    }
 
     #[test]
     fn punch_does_not_add_melee_knockback() {

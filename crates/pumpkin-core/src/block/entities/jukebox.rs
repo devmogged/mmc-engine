@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::Block;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, JukeboxLikeProperties};
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
 use pumpkin_data::entity::EntityType;
@@ -12,6 +11,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_inventory::window_property::PropertyDelegate;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_nbt::{
@@ -285,6 +285,70 @@ impl JukeboxBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Same one-slot admission as the ordinary native inventory.
+    #[must_use]
+    pub fn accepts_record(stack: &ItemStack) -> bool {
+        stack.item_count == 1 && is_music_disc(stack)
+    }
+
+    /// Saved state for a newly transferred record, including native song timing.
+    pub(crate) fn checkpoint_image(
+        &self,
+        world: &World,
+        state: BlockStateId,
+        record: &ItemStack,
+    ) -> (BlockStateId, NbtCompound, Option<i32>) {
+        let event_id = record
+            .get_data_component::<JukeboxPlayableImpl>()
+            .and_then(|playable| Self::song_event_id(world, playable));
+        let playing = song_from_stack(record).zip(event_id);
+        let next = Self::new(self.position);
+        next.playlist_position.store(self.playlist_position.load());
+        if let Some((song, _)) = playing {
+            next.start_playing(song_finishes_at(song));
+        }
+        next.set_stack(0, record.clone());
+        let mut image = NbtCompound::new();
+        next.write_internal(&mut image);
+        let mut props = JukeboxLikeProperties::from_state_id(state);
+        props.has_record = !record.is_empty();
+        (
+            props.to_state_id(&Block::JUKEBOX),
+            image,
+            playing.map(|(_, id)| id),
+        )
+    }
+
+    /// Validate the exact saved native representation used by record-only replay.
+    #[must_use]
+    pub fn valid_record_image(state: BlockStateId, pos: BlockPos, tag: &NbtCompound) -> bool {
+        if !state.is_vanilla() || state.to_block() != &Block::JUKEBOX {
+            return false;
+        }
+        let replay = Self::from_nbt(tag, pos);
+        let record = replay.get_the_item();
+        if JukeboxLikeProperties::from_state_id(state).has_record == record.is_empty()
+            || (!record.is_empty() && !Self::accepts_record(&record))
+        {
+            return false;
+        }
+        let mut exact = NbtCompound::new();
+        replay.write_internal(&mut exact);
+        &exact == tag
+    }
+
+    /// Publish the same player-visible record events after the cell is committed.
+    pub(crate) fn announce_record(world: &Arc<World>, position: BlockPos, song: Option<i32>) {
+        if song.is_none() || !Self::is_in_playlist_mode(world, &position) {
+            world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+        }
+        let (event, data) = song.map_or((WorldEvent::SoundStopJukeboxSong, 0), |id| {
+            (WorldEvent::SoundPlayJukeboxSong, id)
+        });
+        world.sync_world_event(event, position, data);
+        world.update_neighbors_at(&position, &Block::JUKEBOX, None);
     }
 
     #[must_use]
@@ -756,5 +820,46 @@ mod tests {
             JukeboxBlockEntity::find_next_playlist_position(&container, NO_PLAYLIST_POS),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn saved_record_requires_a_matching_native_slot_and_exact_identity() {
+        let pos = BlockPos::new(17, 64, 31);
+        let jukebox = JukeboxBlockEntity::new(pos);
+        let disc = ItemStack::new(1, &Item::MUSIC_DISC_CAT);
+        assert!(JukeboxBlockEntity::accepts_record(&disc));
+        assert!(!JukeboxBlockEntity::accepts_record(
+            &disc.copy_with_count(2)
+        ));
+        assert!(!JukeboxBlockEntity::accepts_record(&ItemStack::new(
+            1,
+            &Item::STONE
+        )));
+        jukebox.set_stack(0, disc);
+        let mut image = NbtCompound::new();
+        jukebox.write_internal(&mut image);
+        let state = |has_record| {
+            JukeboxLikeProperties {
+                has_record,
+                playlist_mode: true,
+            }
+            .to_state_id(&Block::JUKEBOX)
+        };
+        let (loaded, empty) = (state(true), state(false));
+        assert!(JukeboxBlockEntity::valid_record_image(loaded, pos, &image));
+        assert!(!JukeboxBlockEntity::valid_record_image(empty, pos, &image));
+        assert!(!JukeboxBlockEntity::valid_record_image(
+            loaded,
+            pos.up(),
+            &image
+        ));
+        image.put_int("UnexpectedPayload", 21);
+        assert!(!JukeboxBlockEntity::valid_record_image(loaded, pos, &image));
     }
 }

@@ -2285,16 +2285,21 @@ impl Level {
                     chunk.z,
                     chunk.section.min_y,
                     (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                    crate::chunk::caches_spawn_bounds,
+                    |key| {
+                        !matches!(key, pumpkin_data::structures::StructureKeys::Custom(_))
+                            && crate::chunk::caches_spawn_bounds(key)
+                    },
                 )
             }) else {
                 return Box::new([]);
             };
-            crate::chunk::ChunkStructureBounds::from_collectors(
+            let mut bounds = crate::chunk::ChunkStructureBounds::from_vanilla_collectors(
                 chunk.x,
                 chunk.z,
                 references.iter().map(|(k, col)| (*k, col.as_ref())),
-            )
+            );
+            chunk.extend_saved_custom_spawn_bounds(&mut bounds);
+            bounds.into_boxed_slice()
         });
         f(bounds)
     }
