@@ -4,11 +4,13 @@ use pumpkin_data::structure_registry::full_id;
 use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::tag::{self, RegistryKey};
 use pumpkin_data::translation;
+use pumpkin_protocol::java::client::play::SuggestionProviders;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 
 use crate::argument_types::FromStringReader;
 use crate::argument_types::argument_type::{ArgumentType, JavaClientArgumentType};
+use crate::argument_types::resource::{custom_mob_effect_names, find_mob_effect};
 use crate::context::command_context::CommandContext;
 use crate::errors::command_syntax_error::CommandSyntaxError;
 use crate::errors::error_types::CommandErrorType;
@@ -92,14 +94,6 @@ pub fn biome_names() -> impl Iterator<Item = String> {
         .map(|biome| full_id(biome.registry_id))
 }
 
-fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
-    if id.is_vanilla() {
-        StatusEffect::from_name(id.path())
-    } else {
-        None
-    }
-}
-
 /// Registry-aware suggestions shared by both argument types: the known entry
 /// ids plus, when tag data exists for the registry, its `#`-prefixed tags.
 fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> Suggestions {
@@ -122,7 +116,8 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
     } else if *registry == MOB_EFFECT_REGISTRY {
         let effects = StatusEffect::ALL
             .iter()
-            .map(|effect| effect.minecraft_name.to_string());
+            .map(|effect| effect.minecraft_name.to_string())
+            .chain(custom_mob_effect_names().unwrap_or_default());
         builder.filter_and_suggest_iter(effects).build()
     } else if *registry == POI_REGISTRY {
         // There is no generated POI type registry (yet), so offer the types
@@ -266,7 +261,37 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument 
         }
     }
 
+    fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+        // The client only knows vanilla effects, so ask the server once mods add some.
+        (self.0 == MOB_EFFECT_REGISTRY && custom_mob_effect_names().is_some())
+            .then_some(SuggestionProviders::AskServer)
+    }
+
     fn examples(&self) -> Vec<String> {
         examples!("foo", "foo:bar", "#foo")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::argument_types::resource::install_custom_mob_effects;
+
+    #[test]
+    fn mob_effects_added_by_the_server_are_found() {
+        install_custom_mob_effects(
+            |name| (name == "alexscaves:irradiated").then_some(&StatusEffect::POISON),
+            || vec!["alexscaves:irradiated".to_owned()],
+        );
+        let find =
+            |id| find_mob_effect(&Identifier::from_reader(&mut StringReader::new(id)).unwrap());
+        assert!(find("alexscaves:irradiated").is_some());
+        assert!(find("minecraft:speed").is_some());
+        assert!(find("speed").is_some());
+        assert!(find("alexscaves:unknown").is_none());
+
+        let suggestions =
+            suggest_for_registry(&MOB_EFFECT_REGISTRY, SuggestionsBuilder::new("alexs", 0));
+        assert_eq!(suggestions.suggestions.len(), 1);
     }
 }

@@ -151,12 +151,20 @@ pub fn install_custom_mob_effects(
     let _ = CUSTOM_MOB_EFFECTS.set(CustomMobEffects { resolve, names });
 }
 
+/// The vanilla or server-registered status effect with this id.
+pub(super) fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
+    let name = id.to_string();
+    StatusEffect::from_minecraft_name(&name).or_else(|| (CUSTOM_MOB_EFFECTS.get()?.resolve)(&name))
+}
+
+/// Ids of the server-registered status effects, `None` when none are installed.
+pub(super) fn custom_mob_effect_names() -> Option<Vec<String>> {
+    CUSTOM_MOB_EFFECTS.get().map(|effects| (effects.names)())
+}
+
 pub static MOB_EFFECT_ARGUMENT: ResourceArgument =
     ResourceArgument(MOB_EFFECT_REGISTRY, &|id: Identifier| {
-        let name = id.to_string();
-        StatusEffect::from_minecraft_name(&name)
-            .or_else(|| (CUSTOM_MOB_EFFECTS.get()?.resolve)(&name))
-            .map(|value| value as &'static (dyn Any + Send + Sync))
+        find_mob_effect(&id).map(|value| value as &'static (dyn Any + Send + Sync))
     });
 
 pub type DynamicDamageTypeResolver =
