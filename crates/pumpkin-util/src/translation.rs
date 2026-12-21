@@ -18,6 +18,8 @@ use std::{
 use crate::text::{TextComponentBase, TextContent, style::Style};
 
 static VANILLA_EN_US_JSON: &str = include_str!("../../../assets/en_us_java.json");
+/// The `renamed` map of vanilla's `lang/deprecated.json`: the text under each key belongs to its value.
+static VANILLA_RENAMED_JSON: &str = include_str!("../../../assets/en_us_java_renamed.json");
 static PUMPKIN_EN_US_JSON: &str = include_str!("../../../assets/translations/en_us.json");
 static PUMPKIN_BRB_JSON: &str = include_str!("../../../assets/translations/brb.json");
 static PUMPKIN_DE_DE_JSON: &str = include_str!("../../../assets/translations/de_de.json");
@@ -432,8 +434,15 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
     LazyLock::new(|| {
         let mut array: [HashMap<String, String>; Locale::COUNT] =
             std::array::from_fn(|_| HashMap::new());
-        let vanilla_en_us: HashMap<String, String> =
+        let mut vanilla_en_us: HashMap<String, String> =
             serde_json::from_str(VANILLA_EN_US_JSON).unwrap_or_default();
+        let renamed: HashMap<String, String> =
+            serde_json::from_str(VANILLA_RENAMED_JSON).unwrap_or_default();
+        for (from, to) in renamed {
+            if let Some(text) = vanilla_en_us.get(&from).cloned() {
+                vanilla_en_us.insert(to, text);
+            }
+        }
         let pumpkin_en_us: HashMap<String, String> =
             serde_json::from_str(PUMPKIN_EN_US_JSON).unwrap_or_default();
 
@@ -735,5 +744,25 @@ impl FromStr for Locale {
             "zlm_arab" => Ok(Self::ZlmArab), // Malay (Jawi)
             _ => Ok(Self::EnUs),             // Default to English (US) if not found
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_vanilla_keys_carry_the_new_text() {
+        assert_eq!(
+            get_translation(
+                "minecraft:commands.effect.give.success.single",
+                Locale::EnUs
+            ),
+            "Applied %s effect(s) to %s"
+        );
+        assert_eq!(
+            get_translation("minecraft:gamerule.minecraft.pvp", Locale::EnUs),
+            "Enable pvp"
+        );
     }
 }
