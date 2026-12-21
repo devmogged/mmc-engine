@@ -386,15 +386,21 @@ impl Chunk {
                     )
             };
             let encoded_bounds = crate::chunk::encode_structure_bounds(collectors());
-            if !encoded_bounds.is_empty() {
-                preserved_tags.put_list(crate::chunk::STRUCTURE_BOUNDS_TAG, encoded_bounds);
-            }
-            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
+            let mut bounds = crate::chunk::ChunkStructureBounds::from_vanilla_collectors(
                 proto_chunk.x,
                 proto_chunk.z,
                 collectors(),
             );
-            std::sync::OnceLock::from(bounds)
+            if !encoded_bounds.is_empty() {
+                crate::chunk::ChunkStructureBounds::extend_resolved_custom(
+                    &mut bounds,
+                    proto_chunk.x,
+                    proto_chunk.z,
+                    &encoded_bounds,
+                );
+                preserved_tags.put_list(crate::chunk::STRUCTURE_BOUNDS_TAG, encoded_bounds);
+            }
+            std::sync::OnceLock::from(bounds.into_boxed_slice())
         } else {
             std::sync::OnceLock::new()
         };
