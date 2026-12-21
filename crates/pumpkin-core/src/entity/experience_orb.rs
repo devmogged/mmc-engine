@@ -13,6 +13,7 @@ use pumpkin_util::math::{
 
 use crate::{
     block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION,
+    plugin::api::events::player::player_teleport::TeleportCause,
     server::Server,
     world::{
         World,
@@ -617,16 +618,18 @@ impl EntityBase for ExperienceOrbEntity {
         nbt.put_int("Count", count as i32);
     }
 
-    fn teleport(
+    fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-    ) {
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
-        self.entity.teleport(position, yaw, pitch, &world);
+        self.entity
+            .teleport_with_event(position, yaw, pitch, &world, cause)
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {

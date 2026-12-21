@@ -2299,6 +2299,8 @@ struct EntityCold {
     default_dimensions: AtomicCell<Option<EntityDimensions>>,
     push_impulse: AtomicCell<Vector3<f64>>,
     movement_multiplier: AtomicCell<Vector3<f64>>,
+    /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
+    piston_deltas: AtomicCell<PistonDeltas>,
     native_dimensions: AtomicCell<Option<EntityDimensions>>,
     mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
@@ -2471,8 +2473,6 @@ pub struct Entity {
     /// Vanilla `firstTick`: true until the first base tick has run.
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
-    /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
-    piston_deltas: AtomicCell<PistonDeltas>,
     /// Fast-path flag indicating a non-zero `EntityCold::movement_multiplier` is pending.
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
@@ -2942,7 +2942,6 @@ impl Entity {
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            piston_deltas: AtomicCell::new(PistonDeltas::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
@@ -5170,7 +5169,8 @@ impl Entity {
             return movement;
         }
         let game_time = self.world.load().get_world_age();
-        let mut deltas = self.piston_deltas.load();
+        let piston_deltas = &self.cold_or_init().piston_deltas;
+        let mut deltas = piston_deltas.load();
         if deltas.game_time != game_time {
             deltas = PistonDeltas {
                 game_time,
@@ -5191,7 +5191,7 @@ impl Entity {
             .clamp(-piston::TICK_MOVEMENT, piston::TICK_MOVEMENT);
         let allowed = total - deltas.amounts[index];
         deltas.amounts[index] = total;
-        self.piston_deltas.store(deltas);
+        piston_deltas.store(deltas);
         if allowed.abs() <= f64::from(1.0e-5f32) {
             return Vector3::default();
         }
