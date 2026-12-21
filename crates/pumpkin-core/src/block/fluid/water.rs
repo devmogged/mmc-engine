@@ -1,4 +1,4 @@
-use super::flowing_trait::FlowingFluid;
+use super::{flowing_trait::FlowingFluid, resident_reactions::Resident};
 use crate::{
     block::{FluidMetadata, fluid::FluidBehaviour},
     entity::EntityBase,
@@ -28,7 +28,9 @@ impl FluidBehaviour for FlowingWater {
         old_state_id: BlockStateId,
         _notify: bool,
     ) {
-        if old_state_id != state_id {
+        if old_state_id != state_id
+            && !Resident::at(world, block_pos, fluid).is_some_and(|cell| cell.react(world))
+        {
             world.schedule_fluid_tick(
                 fluid,
                 *block_pos,
@@ -49,6 +51,9 @@ impl FluidBehaviour for FlowingWater {
         block_pos: &BlockPos,
         _notify: bool,
     ) {
+        if Resident::at(world, block_pos, fluid).is_some_and(|cell| cell.react(world)) {
+            return;
+        }
         // Avoid rescheduling a fluid tick if one is already queued.
         if !world.is_fluid_tick_scheduled(block_pos, fluid) {
             world.schedule_fluid_tick(
