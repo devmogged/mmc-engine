@@ -16,6 +16,8 @@ use rand::RngExt;
 
 use crate::block::entities::BlockEntity;
 use crate::world::World;
+use pumpkin_data::block_properties::JukeboxLikeProperties;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_inventory::{Clearable, Inventory};
 
 /// Matches vanilla's `JukeboxBlockEntity`
@@ -244,6 +246,51 @@ impl JukeboxBlockEntity {
             .clone()
     }
 
+    /// Same one-slot admission as the ordinary native inventory.
+    pub fn accepts_record(stack: &ItemStack) -> bool {
+        stack.item_count == 1 && stack.get_data_component::<JukeboxPlayableImpl>().is_some()
+    }
+
+    /// Saved state for a newly transferred record, including native song timing.
+    pub(crate) fn checkpoint_image(
+        world: &World,
+        position: BlockPos,
+        record: &ItemStack,
+    ) -> (BlockStateId, NbtCompound, Option<i32>) {
+        let playing = record
+            .get_data_component::<JukeboxPlayableImpl>()
+            .and_then(|song| Some((Self::song_event_id(world, song)?, song.length_in_ticks()?)));
+        let next = Self::new(position);
+        if let Some((_, length)) = playing {
+            next.start_playing(length.saturating_add(Self::SONG_END_PADDING_TICKS));
+        }
+        next.set_record(record.clone());
+        let mut image = NbtCompound::new();
+        next.write_internal(&mut image);
+        let state = JukeboxLikeProperties {
+            has_record: !record.is_empty(),
+        }
+        .to_state_id(&Block::JUKEBOX);
+        (state, image, playing.map(|(id, _)| id))
+    }
+
+    /// Validate the exact saved native representation used by record-only replay.
+    pub fn valid_record_image(state: BlockStateId, pos: BlockPos, tag: &NbtCompound) -> bool {
+        if !state.is_vanilla() || state.to_block() != &Block::JUKEBOX {
+            return false;
+        }
+        let replay = Self::from_nbt(tag, pos);
+        let record = replay.get_record();
+        if JukeboxLikeProperties::from_state_id(state).has_record == record.is_empty()
+            || (!record.is_empty() && !Self::accepts_record(&record))
+        {
+            return false;
+        }
+        let mut exact = NbtCompound::new();
+        replay.write_internal(&mut exact);
+        &exact == tag
+    }
+
     /// Set the record stack - matches vanilla's `setStack()`
     /// Note: The caller is responsible for updating block state and playing music
     // TODO vanilla `JukeboxPlayable.tryInsertIntoJukebox` uses `setTheItem` (item, HAS_RECORD, play).
@@ -343,19 +390,10 @@ impl JukeboxBlockEntity {
                 );
                 if inserted && let Some((id, length)) = playable_song {
                     self.start_playing(length.saturating_add(Self::SONG_END_PADDING_TICKS));
-                    world.sync_world_event(
-                        pumpkin_data::world::WorldEvent::SoundPlayJukeboxSong,
-                        self.position,
-                        id,
-                    );
-                    world.update_neighbors(&self.position, None);
+                    Self::record_sound(&world, self.position, Some(id));
                 } else {
                     self.stop_playing();
-                    world.sync_world_event(
-                        pumpkin_data::world::WorldEvent::SoundStopJukeboxSong,
-                        self.position,
-                        0,
-                    );
+                    Self::record_sound(&world, self.position, None);
                 }
             }
         } else if let Some(length) = record
@@ -365,6 +403,26 @@ impl JukeboxBlockEntity {
             self.start_playing(length.saturating_add(Self::SONG_END_PADDING_TICKS));
         } else {
             self.stop_playing();
+        }
+    }
+
+    /// Publish the same player-visible record events after the cell is committed.
+    pub(crate) fn announce_record(world: &Arc<World>, position: BlockPos, song: Option<i32>) {
+        world.emit_game_event(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            position.to_centered_f64(),
+        );
+        Self::record_sound(world, position, song);
+    }
+
+    fn record_sound(world: &Arc<World>, position: BlockPos, song: Option<i32>) {
+        let (event, data) = song.map_or(
+            (pumpkin_data::world::WorldEvent::SoundStopJukeboxSong, 0),
+            |id| (pumpkin_data::world::WorldEvent::SoundPlayJukeboxSong, id),
+        );
+        world.sync_world_event(event, position, data);
+        if song.is_some() {
+            world.update_neighbors(&position, None);
         }
     }
 
@@ -548,6 +606,41 @@ impl Clearable for JukeboxBlockEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
         self.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn saved_record_requires_a_matching_native_slot_and_exact_identity() {
+        let pos = BlockPos::new(17, 64, 31);
+        let jukebox = JukeboxBlockEntity::new(pos);
+        let disc = ItemStack::new(1, &Item::MUSIC_DISC_CAT);
+        assert!(JukeboxBlockEntity::accepts_record(&disc));
+        assert!(!JukeboxBlockEntity::accepts_record(
+            &disc.copy_with_count(2)
+        ));
+        assert!(!JukeboxBlockEntity::accepts_record(&ItemStack::new(
+            1,
+            &Item::STONE
+        )));
+        jukebox.set_record(disc);
+        let mut image = NbtCompound::new();
+        jukebox.write_internal(&mut image);
+        let loaded = JukeboxLikeProperties { has_record: true }.to_state_id(&Block::JUKEBOX);
+        let empty = JukeboxLikeProperties { has_record: false }.to_state_id(&Block::JUKEBOX);
+        assert!(JukeboxBlockEntity::valid_record_image(loaded, pos, &image));
+        assert!(!JukeboxBlockEntity::valid_record_image(empty, pos, &image));
+        assert!(!JukeboxBlockEntity::valid_record_image(
+            loaded,
+            pos.up(),
+            &image
+        ));
+        image.put_int("UnexpectedPayload", 21);
+        assert!(!JukeboxBlockEntity::valid_record_image(loaded, pos, &image));
     }
 }
 
