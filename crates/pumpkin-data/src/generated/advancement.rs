@@ -4,7 +4,7 @@ use crate::item::Item;
 use crate::item_stack::ItemStack;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::text::{color::Color, hover::HoverEvent, style::Style};
+use pumpkin_util::text::{color::Color, hover::HoverEvent};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -12753,10 +12753,12 @@ impl Advancement {
     pub fn option_name(&self) -> Option<TextComponent> {
         match self.display {
             Some(display) => {
-                let mut over = display.get_title();
                 let color = Color::Named(display.frame_type.get_color());
-                *over.0.style = Style::default().color(color);
-                over = over.add_text("\n").add_child(display.get_description());
+                let over = display
+                    .get_title()
+                    .color(color)
+                    .add_text("\n")
+                    .add_child(display.get_description());
                 let mut text = display.get_title();
                 text.0.style.hover_event = Some(HoverEvent::show_text(over));
                 Some(text.wrap_in_square_brackets().color(color))

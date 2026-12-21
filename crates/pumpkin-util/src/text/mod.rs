@@ -83,9 +83,17 @@ impl TextComponentBase {
                 compound.put_string("text", text.to_string());
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 compound.put_string("translate", translate.to_string());
+                if *version >= JavaMinecraftVersion::V_1_19_4
+                    && let Some(fallback) = fallback
+                {
+                    compound.put_string("fallback", fallback.to_string());
+                }
                 if !with.is_empty() {
                     let list = with
                         .iter()
@@ -436,8 +444,19 @@ impl TextComponentBase {
                 );
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
+                if *version >= JavaMinecraftVersion::V_1_19_4
+                    && let Some(fallback) = fallback
+                {
+                    map.insert(
+                        "fallback".into(),
+                        serde_json::Value::String(fallback.to_string()),
+                    );
+                }
                 map.insert(
                     "translate".to_string(),
                     serde_json::Value::String(translate.to_string()),
@@ -1051,6 +1070,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 if with.is_empty() && has_bedrock_translation(key) {
@@ -1149,6 +1169,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let translation =
                     get_bedrock_translation(translate, bedrock_translate.as_deref(), locale);
@@ -1200,6 +1221,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
                 get_translation_text(format!("minecraft:{key}"), locale, with)
@@ -1281,6 +1303,7 @@ impl TextComponentBase {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
+                fallback,
                 with,
             } => {
                 let mut translated_with = vec![];
@@ -1291,6 +1314,7 @@ impl TextComponentBase {
                     content: Box::new(TextContent::Translate {
                         translate,
                         bedrock_translate,
+                        fallback,
                         with: translated_with,
                     }),
                     style: self.style,
@@ -1415,6 +1439,7 @@ impl TextComponent {
         Self(TextComponentBase {
             content: Box::new(TextContent::Translate {
                 translate: key.into(),
+                fallback: None,
                 bedrock_translate: None,
                 with: with.into().into_iter().map(|x| x.0).collect(),
             }),
@@ -1449,6 +1474,7 @@ impl TextComponent {
         Self(TextComponentBase {
             content: Box::new(TextContent::Translate {
                 translate: java_key.into(),
+                fallback: None,
                 bedrock_translate: Some(bedrock_key.into()),
                 with: with.into().into_iter().map(|x| x.0).collect(),
             }),
@@ -2172,6 +2198,9 @@ pub enum TextContent {
     Translate {
         /// The translation key (e.g. "multiplayer.player.joined").
         translate: Cow<'static, str>,
+        /// Alternative translation pattern when a Java client has no entry for this key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Cow<'static, str>>,
         /// Bedrock translation key. If specified, Bedrock clients receive an `SText::translation` packet.
         #[serde(skip, default)]
         bedrock_translate: Option<Cow<'static, str>>,
