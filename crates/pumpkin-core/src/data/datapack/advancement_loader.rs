@@ -8,6 +8,8 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::identifier::Identifier;
+use pumpkin_util::text::{TextComponent, TextComponentBase, TextContent};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -128,8 +130,7 @@ fn leak(text: &str) -> &'static str {
     Box::leak(text.to_owned().into_boxed_str())
 }
 
-/// A text component's translation key, or its literal text, which the client shows unchanged
-/// when it has no translation for it.
+/// String projection for the legacy fields; Java receives the complete component.
 fn text_key(value: Option<&Value>) -> &'static str {
     let text = match value {
         Some(Value::String(text)) => text.as_str(),
@@ -141,6 +142,28 @@ fn text_key(value: Option<&Value>) -> &'static str {
         _ => "",
     };
     leak(text)
+}
+
+/// Advancement labels are read-only. Carry their authored visual components, not
+/// interactive chat actions, dynamic selectors or server-resolved content.
+fn display_text(value: Option<&Value>) -> TextComponent {
+    fn visual(node: &mut TextComponentBase) {
+        match node.content.as_mut() {
+            TextContent::Text { .. } => {}
+            TextContent::Translate { with, .. } => with.iter_mut().for_each(visual),
+            content => *content = TextContent::Text { text: "".into() },
+        }
+        node.style.insertion = None;
+        node.style.click_event = None;
+        node.style.hover_event = None;
+        node.extra.iter_mut().for_each(visual);
+    }
+
+    let mut text = value
+        .and_then(|v| TextComponent::deserialize(v).ok())
+        .unwrap_or_else(|| TextComponent::text(""));
+    visual(&mut text.0);
+    text
 }
 
 fn place<'a>(
@@ -223,18 +246,24 @@ fn build_display(display: &Value, position: Option<(f32, f32)>) -> &'static Adva
         _ => FrameType::Task,
     };
     let (x, y) = position.unwrap_or_default();
-    Box::leak(Box::new(AdvancementDisplay::new(
-        text_key(display.get("title")),
-        text_key(display.get("description")),
-        icon.unwrap_or_else(|| ItemStack::new(1, &Item::PAPER)),
-        frame,
-        display.get("background").and_then(Value::as_str).map(leak),
-        flag("show_toast", true),
-        flag("hidden", false),
-        flag("announce_to_chat", true),
-        x,
-        y,
-    )))
+    Box::leak(Box::new(
+        AdvancementDisplay::new(
+            text_key(display.get("title")),
+            text_key(display.get("description")),
+            icon.unwrap_or_else(|| ItemStack::new(1, &Item::PAPER)),
+            frame,
+            display.get("background").and_then(Value::as_str).map(leak),
+            flag("show_toast", true),
+            flag("hidden", false),
+            flag("announce_to_chat", true),
+            x,
+            y,
+        )
+        .with_display_text(
+            display_text(display.get("title")),
+            display_text(display.get("description")),
+        ),
+    ))
 }
 
 fn leak_list(names: impl Iterator<Item = &'static str>) -> &'static [&'static str] {
@@ -357,4 +386,78 @@ pub fn register_datapack_advancements<S: std::hash::BuildHasher>(
     }
     let _ = DATAPACK_CONDITIONS.set(conditions);
     count
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use serde_json::json;
+
+    #[test]
+    fn labels_preserve_literal_translation_fallback_and_nested_visuals() {
+        let display = build_display(
+            &json!({
+                "title": {"translate": "example:unknown", "fallback": "%s in stone",
+                    "with": [{"text": "Blue", "color": "blue", "insertion": "not a layout"}],
+                    "extra": [{"text": "!", "bold": true, "click_event": {"action": "run_command", "command": "/unused"}}]},
+                "description": "block.minecraft.stone"
+            }),
+            None,
+        );
+        let title = display.get_title();
+        let expected = json!({"translate":"example:unknown", "fallback":"%s in stone",
+            "with":[{"text":"Blue", "color":"blue"}], "extra":[{"text":"!", "bold":true}]});
+        assert_eq!(
+            title.to_json_value_for_version(&JavaMinecraftVersion::V_26_3),
+            expected
+        );
+        assert!(
+            title
+                .to_json_value_for_version(&JavaMinecraftVersion::V_1_19_3)
+                .get("fallback")
+                .is_none()
+        );
+        let nbt = title.0.to_nbt_compound();
+        assert_eq!(nbt.get_string("translate"), Some("example:unknown"));
+        assert_eq!(nbt.get_string("fallback"), Some("%s in stone"));
+        assert_eq!(
+            display
+                .get_description()
+                .0
+                .to_nbt_compound()
+                .get_string("text"),
+            Some("block.minecraft.stone")
+        );
+        // A client with this translation must see its resource-pack value, not a
+        // server-side replacement with the fallback.
+        let known = build_display(
+            &json!({"title":{"translate":"block.minecraft.stone","fallback":"not Stone"}}),
+            None,
+        );
+        let present = known.get_title().0.to_nbt_compound();
+        assert_eq!(
+            present.get_string("translate"),
+            Some("block.minecraft.stone")
+        );
+        assert_eq!(present.get_string("fallback"), Some("not Stone"));
+        let stock = AdvancementDisplay::new(
+            "advancements.story.root.title",
+            "advancements.story.root.description",
+            ItemStack::new(1, &Item::PAPER),
+            FrameType::Task,
+            None,
+            true,
+            false,
+            true,
+            0.,
+            0.,
+        );
+        let stock = stock.get_title().0.to_nbt_compound();
+        assert_eq!(
+            stock.get_string("translate"),
+            Some("advancements.story.root.title")
+        );
+        assert!(stock.get_string("fallback").is_none());
+    }
 }

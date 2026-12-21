@@ -267,9 +267,7 @@ impl TextComponent {
         match &*self.0.content {
             TextContent::Text { text: t } => text.push_str(t),
             TextContent::Translate {
-                translate,
-                bedrock_translate: _,
-                with,
+                translate, with, ..
             } => {
                 text.push_str(&get_translation_text(
                     format!("minecraft:{translate}"),
