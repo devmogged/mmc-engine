@@ -13,8 +13,8 @@ type AfterUpdate = fn(&Arc<World>, BlockPos, u16);
 pub struct ResidentFluidHooks {
     /// Nonempty rule set for this canonical (flowing) family.
     pub has_rules: fn(u16) -> bool,
-    /// The first family is the resident to replace; the other cell is untouched.
-    pub product: fn(u16, u16) -> Option<BlockStateId>,
+    /// The resident family and its source flag choose the product; the other cell is untouched.
+    pub product: fn(u16, u16, bool) -> Option<BlockStateId>,
     /// Run the registered fluid's own callback even if its resident was mixed.
     pub after_update: AfterUpdate,
 }
@@ -29,6 +29,7 @@ pub(super) struct Resident<'a> {
     pos: &'a BlockPos,
     expected: BlockStateId,
     family: u16,
+    source: bool,
     hooks: &'static ResidentFluidHooks,
     has_rules: bool,
 }
@@ -47,6 +48,7 @@ impl<'a> Resident<'a> {
                 pos,
                 expected,
                 family,
+                source: state.is_source,
                 hooks,
                 has_rules: (hooks.has_rules)(family),
             })
@@ -60,7 +62,7 @@ impl<'a> Resident<'a> {
             return false;
         };
         let other = Fluid::of_block_state(state).to_flowing().id;
-        let Some(product) = (self.hooks.product)(self.family, other) else {
+        let Some(product) = (self.hooks.product)(self.family, other, self.source) else {
             return false;
         };
         if world
