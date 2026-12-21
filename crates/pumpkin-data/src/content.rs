@@ -218,7 +218,9 @@ impl BlockPhysics {
             && (self.hardness == -1.0 || self.hardness >= 0.0)
             && self.blast_resistance.is_finite()
             && self.blast_resistance >= 0.0
-            && usize::from(self.sound_type) < crate::block_properties::SOUND_TYPES.len()
+            // `u8::MAX` is a silent state, such as water.
+            && (self.sound_type == u8::MAX
+                || usize::from(self.sound_type) < crate::block_properties::SOUND_TYPES.len())
     }
 }
 
@@ -2399,6 +2401,30 @@ impl BlockProperties for ContentProperties {
     }
     fn from_props(props: &[Property], block: &Block) -> Self {
         Self::from_state_id(from_properties(block, props).to_state_id(block), block)
+    }
+}
+
+#[cfg(test)]
+mod physics_tests {
+    use super::BlockPhysics;
+    use crate::Block;
+
+    #[test]
+    fn a_fluid_can_use_the_silent_physics_of_water() {
+        let water = BlockPhysics {
+            hardness: Block::WATER.hardness,
+            blast_resistance: Block::WATER.blast_resistance,
+            tool_required: false,
+            sound_type: Block::WATER.default_state.sound_type,
+        };
+        assert!(water.valid());
+        assert!(
+            !BlockPhysics {
+                sound_type: u8::MAX - 1,
+                ..water
+            }
+            .valid()
+        );
     }
 }
 
