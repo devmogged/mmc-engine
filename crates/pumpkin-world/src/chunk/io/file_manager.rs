@@ -32,7 +32,7 @@ use crate::{
 use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_blocking};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
-const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
 
 pub(crate) trait PathFromLevelFolder {
@@ -118,9 +118,9 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             })
     }
 
-    fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<()> {
+    fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<bool> {
         let Some(state) = self.state() else {
-            return Ok(());
+            return Ok(false);
         };
         let mut state = state
             .write()
@@ -130,12 +130,13 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
                 .staged_since
                 .is_none_or(|since| since.elapsed() < R::FLUSH_DELAY)
         {
-            return Ok(());
+            return Ok(false);
         }
         // The periodic writer must sync deferred payloads and acknowledge identity
         // changes even in formats that stage immediately.
         let sync = sync || only_due && state.has_pending_sync();
-        self.flush_state(&mut state, sync)
+        self.flush_state(&mut state, sync)?;
+        Ok(true)
     }
 
     fn flush_state(&self, state: &mut RegionState<R>, sync: bool) -> std::io::Result<()> {
@@ -534,7 +535,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
-    async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<(), String> {
+    async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<bool, String> {
         let entries = self.entries();
         let pending = join_all(
             entries
@@ -544,13 +545,17 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         .await;
         let result = run_blocking(move || {
             let mut result = Ok(());
+            let mut flushed_any = false;
             for entry in entries {
-                if let Err(err) = entry.flush(sync, only_due) {
-                    error!("Failed writing region file: {err}");
-                    result = Err(err.to_string());
+                match entry.flush(sync, only_due) {
+                    Ok(flushed) => flushed_any |= flushed,
+                    Err(err) => {
+                        error!("Failed writing region file: {err}");
+                        result = Err(err.to_string());
+                    }
                 }
             }
-            result
+            result.map(|()| flushed_any)
         })
         .await;
         let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
@@ -741,23 +746,35 @@ where
         entry
             .save_pending(self.config.clone(), self.encode_entities)
             .await?;
-        run_blocking(move || entry.flush(true, false))
+        run_blocking(move || entry.flush(true, false).map(|_| ()))
             .await
             .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err)))?
             .map_err(ChunkWritingError::IoError)
     }
 
     async fn flush_due(&self) {
-        if let Err(err) = self.flush_entries(false, true).await {
-            error!("Failed flushing due regions: {err}");
-        }
+        let flushed_any = match self.flush_entries(false, true).await {
+            Ok(flushed) => flushed,
+            Err(err) => {
+                error!("Failed flushing due regions: {err}");
+                false
+            }
+        };
         self.evict();
+        if flushed_any {
+            crate::chunk::format::zstd::clear_compressor_pool();
+            crate::reclaim_os_heap_throttled();
+        }
     }
 
     async fn flush_all(&self) -> Result<(), String> {
         let result = self.flush_entries(true, false).await;
         self.evict();
-        result
+        if matches!(result, Ok(true)) {
+            crate::chunk::format::zstd::clear_compressor_pool();
+            crate::reclaim_os_heap_throttled();
+        }
+        result.map(|_| ())
     }
 
     fn evict_idle(&self) {

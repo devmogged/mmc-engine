@@ -116,7 +116,7 @@ pub struct GenerationSchedule {
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn reclaim_os_heap() {
+pub fn reclaim_os_heap() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
     }
@@ -128,7 +128,29 @@ fn reclaim_os_heap() {
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-const fn reclaim_os_heap() {}
+pub const fn reclaim_os_heap() {}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn reclaim_os_heap_throttled() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+
+    let now_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1;
+    let prev = LAST_TRIM_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) >= 2_000
+        && LAST_TRIM_MS
+            .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        reclaim_os_heap();
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub const fn reclaim_os_heap_throttled() {}
 
 static SHARED_GENERATION_POOL: std::sync::OnceLock<Arc<rayon::ThreadPool>> =
     std::sync::OnceLock::new();
@@ -283,7 +305,9 @@ impl GenerationSchedule {
                     elide_untouched_chunks: level_sched.elide_untouched_chunks,
                     last_unload: std::time::Instant::now(),
                     heap_trim_pending: false,
-                    last_heap_trim: std::time::Instant::now(),
+                    last_heap_trim: std::time::Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(std::time::Instant::now),
                     generation_pool,
                 };
                 scheduler.work(&level_sched);
@@ -1866,7 +1890,7 @@ impl GenerationSchedule {
                 self.check_waiting_tasks();
                 if self.heap_trim_pending
                     && self.running_gen_count == 0
-                    && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(5)
+                    && self.last_heap_trim.elapsed() >= std::time::Duration::from_secs(2)
                 {
                     if self.running_task_count == 0 {
                         if self.graph.nodes.is_empty() {

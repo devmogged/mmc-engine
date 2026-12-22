@@ -33,6 +33,7 @@ pub mod tick;
 pub mod world;
 pub mod world_info;
 
+pub use chunk_system::schedule::reclaim_os_heap_throttled;
 pub use clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
 pub const CURRENT_MC_VERSION: &str = pumpkin_data::game_version::NAME;

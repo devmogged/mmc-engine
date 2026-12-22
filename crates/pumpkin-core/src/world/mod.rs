@@ -859,6 +859,7 @@ pub struct World {
     pub(crate) encoded_chunk_cache:
         DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk, FxBuildHasher>,
     pub(crate) encoded_chunk_cache_dirty: std::sync::atomic::AtomicBool,
+    entities_removed_since_trim: std::sync::atomic::AtomicUsize,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Per-world count of live mobs whose `cached_job_site` points at each `GlobalPos`.
@@ -1495,6 +1496,7 @@ impl World {
             native_block_entity_identities: DashMap::with_hasher(FxBuildHasher),
             encoded_chunk_cache: DashMap::with_hasher(FxBuildHasher),
             encoded_chunk_cache_dirty: std::sync::atomic::AtomicBool::new(false),
+            entities_removed_since_trim: std::sync::atomic::AtomicUsize::new(0),
             entity_tracker: entity_tracker::EntityTracker::new(),
             job_site_claimants: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
         });
@@ -11726,6 +11728,18 @@ impl World {
             mob.get_mob_entity().finish_removal(mob);
         }
         crate::entity::interaction::finish_removal(entity, reason);
+        if self
+            .entities_removed_since_trim
+            .fetch_add(1, Relaxed)
+            .wrapping_add(1)
+            >= 256
+            && self.entities_removed_since_trim.swap(0, Relaxed) >= 256
+            && let Some(server) = self.server.upgrade()
+        {
+            server
+                .compute_pool
+                .spawn(pumpkin_world::reclaim_os_heap_throttled);
+        }
     }
 
     pub(crate) fn entity_chunks_to_clean(&self) -> Vec<Vector2<i32>> {

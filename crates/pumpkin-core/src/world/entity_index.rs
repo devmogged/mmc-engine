@@ -271,7 +271,10 @@ impl EntityStore {
         if displaced.len() >= 16
             && let Some(server) = displaced[0].get_entity().world.load().server.upgrade()
         {
-            server.compute_pool.spawn(move || drop(displaced));
+            server.compute_pool.spawn(move || {
+                drop(displaced);
+                pumpkin_world::reclaim_os_heap_throttled();
+            });
         }
         SchedulerSync::Delta
     }

@@ -727,8 +727,9 @@ impl RegionFile for PumpFile {
     type Encoded = Bytes;
     type Raw = Bytes;
 
-    // Batch solid v2 region rewrites so adjacent chunk saves share one columnar encode.
-    const FLUSH_DELAY: Duration = Duration::from_secs(30);
+    // Batch adjacent chunk unloads into one Pump v3 group rewrite without holding
+    // hundreds of unloaded chunks in staged memory for half a minute.
+    const FLUSH_DELAY: Duration = Duration::from_secs(12);
     const CACHE_CAPACITY: usize = 16;
 
     fn file_name(region: Vector2<i32>) -> String {

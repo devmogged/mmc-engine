@@ -1974,6 +1974,33 @@ fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
     encode_chunk_bundle_version(chunks, true)
 }
 
+fn compress_bundle_blob(blob: &[u8], v2: bool, allow_deflate: bool) -> io::Result<(u8, Vec<u8>)> {
+    let mut compressed = Vec::new();
+    let mut codec = if v2 { CODEC_ZSTD_V2 } else { CODEC_ZSTD };
+    if v2 {
+        crate::chunk::format::zstd::compress_append_compact(blob, &mut compressed)
+            .map_err(io::Error::other)?;
+        // Non-block bundles (such as large entity regions) share identical v1/v2 layouts,
+        // so `CODEC_DEFLATE` (already supported by every Pump v2/v3 reader) can win when smaller.
+        if allow_deflate && blob.len() >= 16_384 {
+            use std::io::Write as _;
+            let mut deflater =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+            if deflater.write_all(blob).is_ok()
+                && let Ok(deflated) = deflater.finish()
+                && deflated.len() < compressed.len()
+            {
+                compressed = deflated;
+                codec = CODEC_DEFLATE;
+            }
+        }
+    } else {
+        crate::chunk::format::zstd::compress_append(blob, &mut compressed)
+            .map_err(io::Error::other)?;
+    }
+    Ok((codec, compressed))
+}
+
 fn encode_chunk_bundle_version(chunks: &[V2Chunk], v2: bool) -> io::Result<(u8, Vec<u8>)> {
     if chunks.len() > CHUNK_COUNT {
         return Err(io::Error::new(
@@ -2067,21 +2094,15 @@ fn encode_chunk_bundle_version(chunks: &[V2Chunk], v2: bool) -> io::Result<(u8, 
     let uncompressed_len = u32::try_from(blob.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "region blob exceeds u32"))?;
 
-    let mut compressed_blob = Vec::new();
-    if v2 {
-        crate::chunk::format::zstd::compress_append_compact(&blob, &mut compressed_blob)
-            .map_err(io::Error::other)?;
-    } else {
-        crate::chunk::format::zstd::compress_append(&blob, &mut compressed_blob)
-            .map_err(io::Error::other)?;
-    }
+    let (chosen_codec, compressed_blob) =
+        compress_bundle_blob(&blob, v2, rc_bytes.is_empty() && enc.bdict.is_empty())?;
 
     let mut body = Vec::with_capacity(8 + rc_bytes.len() + compressed_blob.len());
     body.put_u32(rc_bytes.len() as u32);
     body.put_u32(uncompressed_len);
     body.extend_from_slice(&rc_bytes);
     body.extend_from_slice(&compressed_blob);
-    Ok((if v2 { CODEC_ZSTD_V2 } else { CODEC_ZSTD }, body))
+    Ok((chosen_codec, body))
 }
 
 /// Encode a complete set of region chunks into a legacy Pump v2 file byte buffer.
