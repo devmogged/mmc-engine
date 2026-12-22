@@ -22,7 +22,7 @@ use crate::entity::{
         wander_around::WanderAroundGoal,
     },
     mob::{
-        Mob, MobEntity, RangedAttackMob,
+        Mob, MobEntity, RangedAttackMob, carrier_behavior,
         patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
         raider::{
             PathfindToRaidGoal, Raider, RaiderCelebrationGoal, RaiderData,
@@ -217,6 +217,12 @@ impl Mob for WitchEntity {
     }
 
     fn mob_tick(&self, caller: &dyn EntityBase) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::WITCH_SELF_DRINK)
+        {
+            return;
+        }
         let entity = &self.mob_entity.living_entity.entity;
         let living = &self.mob_entity.living_entity;
         let world = entity.world.load();
