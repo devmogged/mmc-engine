@@ -54,7 +54,13 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
 pub(super) const CONFIGURATION_EXTENSION_PING: i32 = i32::MIN;
 
 /// Each object is prepared outside the game tick and emitted in bounded packets.
-pub type ConfigurationPackFrames = Box<dyn Iterator<Item = Vec<u8>> + Send>;
+pub struct ConfigurationPackFrame {
+    pub data: Vec<u8>,
+    /// Verified by the producing host: encoded payload (not framing or an empty/refusal marker).
+    pub content_bytes: usize,
+}
+
+pub type ConfigurationPackFrames = Box<dyn Iterator<Item = ConfigurationPackFrame> + Send>;
 pub type ConfigurationPackResponse =
     Pin<Box<dyn Future<Output = Option<ConfigurationPackFrames>> + Send>>;
 
@@ -72,13 +78,21 @@ const MAX_PACK_REQUEST_BYTES: usize = 128;
 const MAX_PACK_REPLY_BYTES: usize = 65_548;
 const MAX_PACK_TOTAL_BYTES: u64 = 284 * 1024 * 1024;
 const PACK_OBJECT_TIMEOUT: Duration = Duration::from_secs(18);
-const PACK_TRANSFER_LIFETIME: Duration = Duration::from_secs(120);
+// Fixed by this capability, independently enforced by the matching Companion.
+const PACK_TRANSFER_LIFETIME: Duration = Duration::from_secs(20 * 60);
+const PACK_TRANSFER_NO_PROGRESS: Duration = Duration::from_secs(20);
+// The client may verify a warm cache or assemble a ZIP locally without asking for bytes.
+const PACK_CLIENT_VERIFY_GRACE: Duration = Duration::from_secs(90);
+const PACK_APPLY_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 enum PackTransferPhase {
     #[default]
     AwaitingConsent,
-    Fetching(Instant),
+    Fetching {
+        absolute: Instant,
+        progress: Instant,
+    },
     Applying(Instant),
 }
 
@@ -96,23 +110,55 @@ impl PackTransferState {
 
     const fn deadline(&self) -> Option<Instant> {
         match self.phase {
-            PackTransferPhase::Fetching(deadline) => Some(deadline),
+            PackTransferPhase::Fetching { absolute, .. } => Some(absolute),
             _ => None,
         }
     }
 
-    const fn read_deadline(&self) -> Option<Instant> {
+    fn read_deadline(&self) -> Option<Instant> {
         match self.phase {
-            PackTransferPhase::Fetching(deadline) | PackTransferPhase::Applying(deadline) => {
-                Some(deadline)
-            }
+            PackTransferPhase::Fetching { absolute, progress } => Some(absolute.min(progress)),
+            PackTransferPhase::Applying(deadline) => Some(deadline),
             PackTransferPhase::AwaitingConsent => None,
         }
     }
 
+    fn sent_content(&mut self, content_bytes: usize, now: Instant) {
+        if let PackTransferPhase::Fetching { absolute, progress } = &mut self.phase
+            && content_bytes > 0
+            && now < *absolute
+            && now < *progress
+        {
+            *progress = now + PACK_CLIENT_VERIFY_GRACE;
+        }
+    }
+
+    fn packet_budget(&self, now: Instant) -> Duration {
+        match self.phase {
+            PackTransferPhase::Fetching { .. } => {
+                self.read_deadline().map_or(Duration::ZERO, |deadline| {
+                    deadline.saturating_duration_since(now)
+                })
+            }
+            PackTransferPhase::Applying(deadline) => deadline
+                .saturating_duration_since(now)
+                .min(HANDSHAKE_IDLE_TIMEOUT),
+            PackTransferPhase::AwaitingConsent => HANDSHAKE_IDLE_TIMEOUT,
+        }
+    }
+
+    fn stage_budget(&self, now: Instant, last_content: Instant) -> Duration {
+        self.packet_budget(now)
+            .min(PACK_OBJECT_TIMEOUT)
+            .min((last_content + PACK_TRANSFER_NO_PROGRESS).saturating_duration_since(now))
+    }
+
     fn accepted(&mut self, now: Instant) {
         if matches!(self.phase, PackTransferPhase::AwaitingConsent) {
-            self.phase = PackTransferPhase::Fetching(now + PACK_TRANSFER_LIFETIME);
+            self.phase = PackTransferPhase::Fetching {
+                absolute: now + PACK_TRANSFER_LIFETIME,
+                progress: now + PACK_CLIENT_VERIFY_GRACE,
+            };
         }
     }
 
@@ -120,7 +166,7 @@ impl PackTransferState {
         // Reload has its own bounded window; it must not consume the final seconds
         // of download time. Repeated status packets cannot extend either phase.
         if !matches!(self.phase, PackTransferPhase::Applying(_)) {
-            self.phase = PackTransferPhase::Applying(now + PACK_TRANSFER_LIFETIME);
+            self.phase = PackTransferPhase::Applying(now + PACK_APPLY_LIFETIME);
         }
     }
 
@@ -129,7 +175,8 @@ impl PackTransferState {
     }
 
     fn request_allowed(&self, size: usize, now: Instant) -> bool {
-        self.deadline().is_some_and(|deadline| deadline > now)
+        self.deadline().is_some()
+            && self.read_deadline().is_some_and(|deadline| deadline > now)
             && (1..=MAX_PACK_REQUEST_BYTES).contains(&size)
             && self.requests < MAX_PACK_REQUESTS
             && self.bytes < MAX_PACK_TOTAL_BYTES
@@ -292,14 +339,7 @@ impl PendingConnection {
     }
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
-        let remaining =
-            self.pack_transfer
-                .read_deadline()
-                .map_or(HANDSHAKE_IDLE_TIMEOUT, |deadline| {
-                    deadline
-                        .saturating_duration_since(Instant::now())
-                        .min(HANDSHAKE_IDLE_TIMEOUT)
-                });
+        let remaining = self.pack_transfer.packet_budget(Instant::now());
         if remaining.is_zero() {
             self.close();
             return None;
@@ -921,44 +961,56 @@ impl PendingConnection {
         self.pack_transfer.requests += 1;
         let closed = self.close_token.clone();
         let response = (transfer.respond)(bytes.to_vec());
-        let limit = self
-            .pack_transfer
-            .deadline()
-            .map_or(Duration::ZERO, |deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(PACK_OBJECT_TIMEOUT)
-            });
-        let result = tokio::select! {
+        let mut last_content = Instant::now();
+        let stage = self.pack_transfer.stage_budget(last_content, last_content);
+        let prepare = tokio::select! {
             () = closed.cancelled() => return false,
-            result = tokio::time::timeout(limit, async {
-                let Some(frames) = response.await else {
-                    self.kick(TextComponent::text("Invalid game resource pack request")).await;
-                    return false;
-                };
-                for frame in frames {
-                    if frame.is_empty() || frame.len() > MAX_PACK_REPLY_BYTES
-                        || self.pack_transfer.bytes + frame.len() as u64 > MAX_PACK_TOTAL_BYTES
-                    {
-                        return false;
-                    }
-                    self.pack_transfer.bytes += frame.len() as u64;
-                    self.send_packet_now(&CPluginMessage::new(transfer.channel, &frame)).await;
-                    if self.is_closed() {
-                        return false;
-                    }
-                }
-                true
-            }) => result,
+            result = tokio::time::timeout(stage, response) => result,
         };
-        if matches!(result, Ok(true)) {
-            true
-        } else {
-            // A timeout may interrupt a packet write; close rather than sending
-            // another packet into a partial frame.
-            self.close();
-            false
+        let frames = match prepare {
+            Ok(Some(frames)) => frames,
+            Ok(None) => {
+                self.kick(TextComponent::text("Invalid game resource pack request"))
+                    .await;
+                return false;
+            }
+            Err(_) => {
+                self.close();
+                return false;
+            }
+        };
+        for frame in frames {
+            let length = frame.data.len();
+            let stage = self
+                .pack_transfer
+                .stage_budget(Instant::now(), last_content);
+            if stage.is_zero()
+                || length == 0
+                || length > MAX_PACK_REPLY_BYTES
+                || frame.content_bytes > length
+                || self.pack_transfer.bytes + length as u64 > MAX_PACK_TOTAL_BYTES
+            {
+                self.close();
+                return false;
+            }
+            self.pack_transfer.bytes += length as u64;
+            let packet = CPluginMessage::new(transfer.channel, &frame.data);
+            let sent = tokio::select! {
+                () = closed.cancelled() => return false,
+                result = tokio::time::timeout(stage, self.send_packet_now(&packet)) => result,
+            };
+            if sent.is_err() || self.is_closed() {
+                // A timeout may interrupt a packet; never append another to a partial write.
+                self.close();
+                return false;
+            }
+            if frame.content_bytes > 0 {
+                last_content = Instant::now();
+                self.pack_transfer
+                    .sent_content(frame.content_bytes, last_content);
+            }
         }
+        true
     }
 
     pub async fn handle_resource_pack_response(
@@ -1050,7 +1102,8 @@ impl PendingConnection {
 #[cfg(test)]
 mod config_pack_tests {
     use super::{
-        Instant, MAX_PACK_REQUESTS, MAX_PACK_TOTAL_BYTES, PACK_TRANSFER_LIFETIME, PackTransferState,
+        Instant, MAX_PACK_REQUESTS, MAX_PACK_TOTAL_BYTES, PACK_APPLY_LIFETIME,
+        PACK_TRANSFER_LIFETIME, PackTransferState,
     };
 
     #[test]
@@ -1076,12 +1129,61 @@ mod config_pack_tests {
     }
 
     #[test]
+    fn slow_home_upload_only_renews_on_content_and_never_renews_the_absolute_limit() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut state = PackTransferState::default();
+        state.accepted(start);
+        let mut silent = PackTransferState::default();
+        silent.accepted(start);
+        assert_eq!(silent.stage_budget(start, start), Duration::from_secs(18));
+        // A fully warm client can spend longer than an active network stall on disk.
+        assert_eq!(
+            silent.packet_budget(start + Duration::from_secs(45)),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            silent.stage_budget(start + Duration::from_secs(19), start),
+            Duration::from_secs(1)
+        );
+        assert!(
+            silent
+                .stage_budget(start + Duration::from_secs(20), start)
+                .is_zero()
+        );
+        for second in 1..=1200 {
+            let now = start + Duration::from_secs(second);
+            state.sent_content(64 * 1024, now); // monotonic progress on a slow link
+            state.accepted(now);
+            silent.accepted(now);
+            silent.sent_content(0, now); // no extension from framing, misses, or zero-length objects
+            if second == 180 {
+                assert!(state.request_allowed(37, now)); // > old 120s
+                assert!(!silent.request_allowed(37, now));
+            }
+        }
+        assert!(!state.request_allowed(37, start + PACK_TRANSFER_LIFETIME));
+        assert_eq!(
+            silent.read_deadline(),
+            Some(start + super::PACK_CLIENT_VERIFY_GRACE)
+        );
+        silent.sent_content(8, start + Duration::from_secs(1199));
+        assert_eq!(
+            silent.read_deadline(),
+            Some(start + super::PACK_CLIENT_VERIFY_GRACE)
+        );
+    }
+
+    #[test]
     fn download_completion_releases_the_fetch_deadline_without_reopening_consent() {
         let now = Instant::now();
         let mut state = PackTransferState::default();
         let capability = 0x300;
         assert!(!PackTransferState::negotiated(0x100, capability));
         state.accepted(now);
+        for i in 1..1200 {
+            state.sent_content(64, now + std::time::Duration::from_secs(i));
+        }
         assert!(state.request_allowed(
             37,
             now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1)
@@ -1096,7 +1198,7 @@ mod config_pack_tests {
         let downloaded = now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1);
         state.downloaded(downloaded);
         let reload_deadline = state.read_deadline();
-        assert_eq!(reload_deadline, Some(downloaded + PACK_TRANSFER_LIFETIME));
+        assert_eq!(reload_deadline, Some(downloaded + PACK_APPLY_LIFETIME));
         state.downloaded(now + PACK_TRANSFER_LIFETIME);
         assert_eq!(state.read_deadline(), reload_deadline);
         state.accepted(now + PACK_TRANSFER_LIFETIME);
