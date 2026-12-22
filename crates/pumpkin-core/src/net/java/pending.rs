@@ -1,7 +1,10 @@
 use std::{
+    future::Future,
     net::SocketAddr,
     num::NonZero,
+    pin::Pin,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use bytes::Bytes;
@@ -30,6 +33,7 @@ use pumpkin_util::{Hand, text::TextComponent, version::JavaMinecraftVersion};
 use tokio::{
     io::{BufReader, BufWriter},
     net::TcpStream,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
@@ -48,6 +52,136 @@ use super::{JavaClient, JavaReadHalf, JavaWriteHalf};
 
 const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
 pub(super) const CONFIGURATION_EXTENSION_PING: i32 = i32::MIN;
+
+/// Each object is prepared outside the game tick and emitted in bounded packets.
+pub struct ConfigurationPackFrame {
+    pub data: Vec<u8>,
+    /// Verified by the producing host: encoded payload (not framing or an empty/refusal marker).
+    pub content_bytes: usize,
+}
+
+pub type ConfigurationPackFrames = Box<dyn Iterator<Item = ConfigurationPackFrame> + Send>;
+pub type ConfigurationPackResponse =
+    Pin<Box<dyn Future<Output = Option<ConfigurationPackFrames>> + Send>>;
+
+pub struct JavaConfigurationPackTransfer {
+    pub channel: &'static str,
+    /// A capability negotiated in the normal configuration hello.
+    pub capability: u32,
+    pub respond: fn(Vec<u8>) -> ConfigurationPackResponse,
+    /// Actionable hint for a failed download on a client without this capability.
+    pub legacy_failure: &'static str,
+}
+
+const MAX_PACK_REQUESTS: u32 = 120_001;
+const MAX_PACK_REQUEST_BYTES: usize = 128;
+const MAX_PACK_REPLY_BYTES: usize = 65_548;
+const MAX_PACK_TOTAL_BYTES: u64 = 284 * 1024 * 1024;
+const PACK_OBJECT_TIMEOUT: Duration = Duration::from_secs(18);
+// Fixed by this capability, independently enforced by the matching Companion.
+const PACK_TRANSFER_LIFETIME: Duration = Duration::from_mins(20);
+const PACK_TRANSFER_NO_PROGRESS: Duration = Duration::from_secs(20);
+// The client may verify a warm cache or assemble a ZIP locally without asking for bytes.
+const PACK_CLIENT_VERIFY_GRACE: Duration = Duration::from_secs(90);
+const PACK_APPLY_LIFETIME: Duration = Duration::from_secs(120);
+
+#[derive(Default)]
+enum PackTransferPhase {
+    #[default]
+    AwaitingConsent,
+    Fetching {
+        absolute: Instant,
+        progress: Instant,
+    },
+    Applying(Instant),
+}
+
+#[derive(Default)]
+struct PackTransferState {
+    phase: PackTransferPhase,
+    requests: u32,
+    bytes: u64,
+}
+
+impl PackTransferState {
+    const fn negotiated(flags: u32, capability: u32) -> bool {
+        capability != 0 && flags & capability == capability
+    }
+
+    const fn deadline(&self) -> Option<Instant> {
+        match self.phase {
+            PackTransferPhase::Fetching { absolute, .. } => Some(absolute),
+            _ => None,
+        }
+    }
+
+    fn read_deadline(&self) -> Option<Instant> {
+        match self.phase {
+            PackTransferPhase::Fetching { absolute, progress } => Some(absolute.min(progress)),
+            PackTransferPhase::Applying(deadline) => Some(deadline),
+            PackTransferPhase::AwaitingConsent => None,
+        }
+    }
+
+    fn sent_content(&mut self, content_bytes: usize, now: Instant) {
+        if let PackTransferPhase::Fetching { absolute, progress } = &mut self.phase
+            && content_bytes > 0
+            && now < *absolute
+            && now < *progress
+        {
+            *progress = now + PACK_CLIENT_VERIFY_GRACE;
+        }
+    }
+
+    fn packet_budget(&self, now: Instant) -> Duration {
+        match self.phase {
+            PackTransferPhase::Fetching { .. } => {
+                self.read_deadline().map_or(Duration::ZERO, |deadline| {
+                    deadline.saturating_duration_since(now)
+                })
+            }
+            PackTransferPhase::Applying(deadline) => deadline
+                .saturating_duration_since(now)
+                .min(HANDSHAKE_IDLE_TIMEOUT),
+            PackTransferPhase::AwaitingConsent => HANDSHAKE_IDLE_TIMEOUT,
+        }
+    }
+
+    fn stage_budget(&self, now: Instant, last_content: Instant) -> Duration {
+        self.packet_budget(now)
+            .min(PACK_OBJECT_TIMEOUT)
+            .min((last_content + PACK_TRANSFER_NO_PROGRESS).saturating_duration_since(now))
+    }
+
+    fn accepted(&mut self, now: Instant) {
+        if matches!(self.phase, PackTransferPhase::AwaitingConsent) {
+            self.phase = PackTransferPhase::Fetching {
+                absolute: now + PACK_TRANSFER_LIFETIME,
+                progress: now + PACK_CLIENT_VERIFY_GRACE,
+            };
+        }
+    }
+
+    fn downloaded(&mut self, now: Instant) {
+        // Reload has its own bounded window; it must not consume the final seconds
+        // of download time. Repeated status packets cannot extend either phase.
+        if !matches!(self.phase, PackTransferPhase::Applying(_)) {
+            self.phase = PackTransferPhase::Applying(now + PACK_APPLY_LIFETIME);
+        }
+    }
+
+    const fn has_consent(&self, still_pending: bool, flags: u32, capability: u32) -> bool {
+        self.deadline().is_some() && still_pending && Self::negotiated(flags, capability)
+    }
+
+    fn request_allowed(&self, size: usize, now: Instant) -> bool {
+        self.deadline().is_some()
+            && self.read_deadline().is_some_and(|deadline| deadline > now)
+            && (1..=MAX_PACK_REQUEST_BYTES).contains(&size)
+            && self.requests < MAX_PACK_REQUESTS
+            && self.bytes < MAX_PACK_TOTAL_BYTES
+    }
+}
 
 /// An optional, server-initiated configuration exchange for current Java clients.
 pub struct JavaConfigurationExtension {
@@ -92,6 +226,7 @@ pub struct PendingConnection {
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
     pub(super) pending_pack: Option<uuid::Uuid>,
+    pack_transfer: PackTransferState,
     pub(super) waiting_for_extension: bool,
     extension_answered: bool,
     pub(super) logical_shapes: bool,
@@ -147,6 +282,7 @@ impl PendingConnection {
             login_started: false,
             login_success_sent: false,
             pending_pack: None,
+            pack_transfer: PackTransferState::default(),
             waiting_for_extension: false,
             extension_answered: false,
             logical_shapes: false,
@@ -203,18 +339,19 @@ impl PendingConnection {
     }
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
+        let remaining = self.pack_transfer.packet_budget(Instant::now());
+        if remaining.is_zero() {
+            self.close();
+            return None;
+        }
         let close_token = self.close_token.clone();
         let packet_result = tokio::select! {
             () = close_token.cancelled() => {
                 debug!("Canceling pending connection packet processing");
                 return None;
             },
-            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
-                debug!(
-                    "Client {} sent nothing for {}s before finishing login, dropping it",
-                    self.id,
-                    HANDSHAKE_IDLE_TIMEOUT.as_secs()
-                );
+            () = tokio::time::sleep(remaining) => {
+                debug!("Pending connection {} exceeded its login packet deadline", self.id);
                 return None;
             },
             res = self.network_reader.get_raw_packet() => res,
@@ -639,8 +776,33 @@ impl PendingConnection {
             }
             id if id == SPluginMessage::to_id(version) => {
                 let message = SPluginMessage::read(&mut payload, &version)?;
-                if self.waiting_for_extension
-                    && let Some(extension) = server.java_configuration_extension.get()
+                let extension = server.java_configuration_extension.get();
+                if let Some(transfer) = server.java_configuration_pack_transfer.get()
+                    && message.channel == transfer.channel
+                {
+                    if !self.waiting_for_extension
+                        && self.pack_transfer.has_consent(
+                            self.pending_pack.is_some(),
+                            self.extension_flags,
+                            transfer.capability,
+                        )
+                    {
+                        if !self
+                            .pack_transfer
+                            .request_allowed(message.data.len(), Instant::now())
+                        {
+                            self.kick(TextComponent::text(
+                                "Game resource pack request exceeded the allowed limits",
+                            ))
+                            .await;
+                            return Ok(Some(PacketHandlerResult::Stop));
+                        }
+                        if !self.serve_configuration_pack(transfer, message.data).await {
+                            return Ok(Some(PacketHandlerResult::Stop));
+                        }
+                    }
+                } else if self.waiting_for_extension
+                    && let Some(extension) = extension
                     && message.channel == extension.channel
                 {
                     if let Some(answer) = (extension.answer)(message.data) {
@@ -663,6 +825,21 @@ impl PendingConnection {
             id if id == SAcknowledgeFinishConfig::to_id(version) => {
                 if let Some(reason) = self.missing_extension_reason(server) {
                     self.kick(TextComponent::text(reason)).await;
+                    return Ok(Some(PacketHandlerResult::Stop));
+                }
+                if self.pending_pack.is_some()
+                    && server.advanced_config.resource_pack.java.force
+                    && server
+                        .java_configuration_pack_transfer
+                        .get()
+                        .is_some_and(|transfer| {
+                            PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                        })
+                {
+                    self.kick(TextComponent::text(
+                        "Required resource pack has not finished loading",
+                    ))
+                    .await;
                     return Ok(Some(PacketHandlerResult::Stop));
                 }
                 let Some(profile) = self.gameprofile.clone() else {
@@ -772,6 +949,70 @@ impl PendingConnection {
         }
     }
 
+    pub(super) fn reset_configuration_pack_transfer(&mut self) {
+        self.pack_transfer = PackTransferState::default();
+    }
+
+    async fn serve_configuration_pack(
+        &mut self,
+        transfer: &JavaConfigurationPackTransfer,
+        bytes: &[u8],
+    ) -> bool {
+        self.pack_transfer.requests += 1;
+        let closed = self.close_token.clone();
+        let response = (transfer.respond)(bytes.to_vec());
+        let mut last_content = Instant::now();
+        let stage = self.pack_transfer.stage_budget(last_content, last_content);
+        let prepare = tokio::select! {
+            () = closed.cancelled() => return false,
+            result = tokio::time::timeout(stage, response) => result,
+        };
+        let frames = match prepare {
+            Ok(Some(frames)) => frames,
+            Ok(None) => {
+                self.kick(TextComponent::text("Invalid game resource pack request"))
+                    .await;
+                return false;
+            }
+            Err(_) => {
+                self.close();
+                return false;
+            }
+        };
+        for frame in frames {
+            let length = frame.data.len();
+            let stage = self
+                .pack_transfer
+                .stage_budget(Instant::now(), last_content);
+            if stage.is_zero()
+                || length == 0
+                || length > MAX_PACK_REPLY_BYTES
+                || frame.content_bytes > length
+                || self.pack_transfer.bytes + length as u64 > MAX_PACK_TOTAL_BYTES
+            {
+                self.close();
+                return false;
+            }
+            self.pack_transfer.bytes += length as u64;
+            let packet = CPluginMessage::new(transfer.channel, &frame.data);
+            let sent = tokio::select! {
+                () = closed.cancelled() => return false,
+                result = tokio::time::timeout(stage, self.send_packet_now(&packet)) => result,
+            };
+            if sent.is_err() || self.is_closed() {
+                // A timeout may interrupt a packet; never append another to a partial write.
+                self.close();
+                return false;
+            }
+            if frame.content_bytes > 0 {
+                last_content = Instant::now();
+                self.pack_transfer
+                    .sent_content(frame.content_bytes, last_content);
+            }
+        }
+        true
+    }
+
     pub async fn handle_resource_pack_response(
         &mut self,
         server: &Server,
@@ -783,21 +1024,69 @@ impl PendingConnection {
             return;
         }
         let status = packet.response_result();
-        if matches!(
-            status,
-            ResourcePackResponseResult::Accepted | ResourcePackResponseResult::Downloaded
-        ) {
+        if matches!(status, ResourcePackResponseResult::Accepted) {
+            if server
+                .java_configuration_pack_transfer
+                .get()
+                .is_some_and(|transfer| {
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                })
+            {
+                // A duplicate Accepted cannot prolong a slow configuration session.
+                self.pack_transfer.accepted(Instant::now());
+            }
+            return;
+        }
+        if matches!(status, ResourcePackResponseResult::Downloaded) {
+            if server
+                .java_configuration_pack_transfer
+                .get()
+                .is_some_and(|transfer| {
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                })
+            {
+                self.pack_transfer.downloaded(Instant::now());
+            }
             return;
         }
 
+        if matches!(status, ResourcePackResponseResult::DownloadSuccess)
+            && server
+                .java_configuration_pack_transfer
+                .get()
+                .is_some_and(|transfer| {
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                })
+        {
+            debug!(
+                connection = self.id,
+                requests = self.pack_transfer.requests,
+                payload_bytes = self.pack_transfer.bytes,
+                "Configuration game pack loaded"
+            );
+        }
         self.pending_pack = None;
+        self.reset_configuration_pack_transfer();
         if matches!(status, ResourcePackResponseResult::DownloadSuccess)
             || !server.advanced_config.resource_pack.java.force
         {
             self.start_known_packs(server).await;
         } else {
-            self.kick(TextComponent::text("Required resource pack failed to load"))
-                .await;
+            let reason = server
+                .java_configuration_pack_transfer
+                .get()
+                .filter(|transfer| {
+                    !PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                        && matches!(
+                            status,
+                            ResourcePackResponseResult::DownloadFail
+                                | ResourcePackResponseResult::InvalidUrl
+                        )
+                })
+                .map_or("Required resource pack failed to load", |transfer| {
+                    transfer.legacy_failure
+                });
+            self.kick(TextComponent::text(reason)).await;
         }
     }
 
@@ -807,5 +1096,122 @@ impl PendingConnection {
             packet.key,
             packet.payload.as_ref().map(|p| p.len())
         );
+    }
+}
+
+#[cfg(test)]
+mod config_pack_tests {
+    use super::{
+        Instant, MAX_PACK_REQUESTS, MAX_PACK_TOTAL_BYTES, PACK_APPLY_LIFETIME,
+        PACK_TRANSFER_LIFETIME, PackTransferState,
+    };
+
+    #[test]
+    fn active_consented_pack_and_negotiated_capability_are_required() {
+        let now = Instant::now();
+        let mut state = PackTransferState::default();
+        let capability = 0x20;
+        assert!(!state.has_consent(true, capability, capability));
+        assert!(!state.request_allowed(37, now));
+        state.accepted(now);
+        assert!(!state.has_consent(false, capability, capability));
+        assert!(!state.has_consent(true, 0, capability));
+        assert!(!state.has_consent(true, 0, 0));
+        assert!(state.has_consent(true, capability, capability));
+        assert!(!state.request_allowed(129, now));
+        assert!(state.request_allowed(37, now));
+        assert!(!state.request_allowed(37, now + PACK_TRANSFER_LIFETIME));
+        state.requests = MAX_PACK_REQUESTS;
+        assert!(!state.request_allowed(37, now));
+        state.requests = 0;
+        state.bytes = MAX_PACK_TOTAL_BYTES;
+        assert!(!state.request_allowed(37, now));
+    }
+
+    #[test]
+    fn slow_home_upload_only_renews_on_content_and_never_renews_the_absolute_limit() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut state = PackTransferState::default();
+        state.accepted(start);
+        let mut silent = PackTransferState::default();
+        silent.accepted(start);
+        assert_eq!(silent.stage_budget(start, start), Duration::from_secs(18));
+        // A fully warm client can spend longer than an active network stall on disk.
+        assert_eq!(
+            silent.packet_budget(start + Duration::from_secs(45)),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            silent.stage_budget(start + Duration::from_secs(19), start),
+            Duration::from_secs(1)
+        );
+        assert!(
+            silent
+                .stage_budget(start + Duration::from_secs(20), start)
+                .is_zero()
+        );
+        for second in 1..=1200 {
+            let now = start + Duration::from_secs(second);
+            state.sent_content(64 * 1024, now); // monotonic progress on a slow link
+            state.accepted(now);
+            silent.accepted(now);
+            silent.sent_content(0, now); // no extension from framing, misses, or zero-length objects
+            if second == 180 {
+                assert!(state.request_allowed(37, now)); // > old 120s
+                assert!(!silent.request_allowed(37, now));
+            }
+        }
+        assert!(!state.request_allowed(37, start + PACK_TRANSFER_LIFETIME));
+        assert_eq!(
+            silent.read_deadline(),
+            Some(start + super::PACK_CLIENT_VERIFY_GRACE)
+        );
+        silent.sent_content(8, start + Duration::from_secs(1199));
+        assert_eq!(
+            silent.read_deadline(),
+            Some(start + super::PACK_CLIENT_VERIFY_GRACE)
+        );
+    }
+
+    #[test]
+    fn download_completion_releases_the_fetch_deadline_without_reopening_consent() {
+        let now = Instant::now();
+        let mut state = PackTransferState::default();
+        let capability = 0x300;
+        assert!(!PackTransferState::negotiated(0x100, capability));
+        state.accepted(now);
+        for i in 1..1200 {
+            state.sent_content(64, now + std::time::Duration::from_secs(i));
+        }
+        assert!(state.request_allowed(
+            37,
+            now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1)
+        ));
+        let original = state.deadline();
+        state.accepted(now + std::time::Duration::from_secs(30));
+        assert_eq!(
+            original,
+            state.deadline(),
+            "duplicate acceptance cannot renew the deadline"
+        );
+        let downloaded = now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1);
+        state.downloaded(downloaded);
+        let reload_deadline = state.read_deadline();
+        assert_eq!(reload_deadline, Some(downloaded + PACK_APPLY_LIFETIME));
+        state.downloaded(now + PACK_TRANSFER_LIFETIME);
+        assert_eq!(state.read_deadline(), reload_deadline);
+        state.accepted(now + PACK_TRANSFER_LIFETIME);
+        assert_eq!(
+            state.deadline(),
+            None,
+            "applying does not permit more object requests"
+        );
+        assert!(!state.has_consent(true, capability, capability));
+        assert!(!state.request_allowed(37, now + PACK_TRANSFER_LIFETIME));
+        let mut no_accept = PackTransferState::default();
+        no_accept.downloaded(now);
+        no_accept.accepted(now);
+        assert!(!no_accept.has_consent(true, capability, capability));
     }
 }

@@ -237,6 +237,9 @@ pub struct Server {
     /// Optional custom payload negotiation before the Java resource-pack offer.
     pub java_configuration_extension:
         std::sync::OnceLock<crate::net::java::pending::JavaConfigurationExtension>,
+    /// Optional transfer for clients which negotiated the capability and accepted the active pack.
+    pub java_configuration_pack_transfer:
+        std::sync::OnceLock<crate::net::java::pending::JavaConfigurationPackTransfer>,
 }
 
 type WorldRecoveryHook = fn(&Server) -> bool;
@@ -525,6 +528,7 @@ impl Server {
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             java_configuration_extension: std::sync::OnceLock::new(),
+            java_configuration_pack_transfer: std::sync::OnceLock::new(),
             level_info,
             management_hub,
             available_update: std::sync::OnceLock::new(),
