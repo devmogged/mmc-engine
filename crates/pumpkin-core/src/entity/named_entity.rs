@@ -52,6 +52,23 @@ fn select_membership(
     kind.map_or_else(ordinary, named)
 }
 
+type AttributeRestore = fn(&crate::entity::living::LivingEntity, &str);
+static ATTRIBUTE_RESTORE: OnceLock<AttributeRestore> = OnceLock::new();
+
+/// Let an embedder seed a registered logical mob's additional attribute slots
+/// before its saved bases and permanent modifiers are restored.
+pub fn install_attribute_restore(restore: AttributeRestore) -> bool {
+    ATTRIBUTE_RESTORE.set(restore).is_ok()
+}
+
+pub(super) fn prepare_attributes(living: &crate::entity::living::LivingEntity) {
+    if let Some(restore) = ATTRIBUTE_RESTORE.get()
+        && let Some(kind) = type_name(&living.entity)
+    {
+        restore(living, kind);
+    }
+}
+
 static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 

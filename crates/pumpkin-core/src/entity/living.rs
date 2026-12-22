@@ -4945,6 +4945,9 @@ impl LivingEntity {
                 .set_synced_data(tracked_data::player::DATA_PLAYER_ABSORPTION_ID, absorption);
         }
 
+        // The base entity has already restored its namespaced identity. Saved
+        // attributes may include slots that the vanilla carrier does not have.
+        crate::entity::named_entity::prepare_attributes(self);
         if let Some(packed) = nbt.get_list("attributes") {
             apply_attributes(self, packed);
         }
