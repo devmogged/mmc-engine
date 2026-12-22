@@ -79,7 +79,7 @@ const MAX_PACK_REPLY_BYTES: usize = 65_548;
 const MAX_PACK_TOTAL_BYTES: u64 = 284 * 1024 * 1024;
 const PACK_OBJECT_TIMEOUT: Duration = Duration::from_secs(18);
 // Fixed by this capability, independently enforced by the matching Companion.
-const PACK_TRANSFER_LIFETIME: Duration = Duration::from_secs(20 * 60);
+const PACK_TRANSFER_LIFETIME: Duration = Duration::from_mins(20);
 const PACK_TRANSFER_NO_PROGRESS: Duration = Duration::from_secs(20);
 // The client may verify a warm cache or assemble a ZIP locally without asking for bytes.
 const PACK_CLIENT_VERIFY_GRACE: Duration = Duration::from_secs(90);

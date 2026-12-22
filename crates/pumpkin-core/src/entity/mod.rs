@@ -5130,8 +5130,10 @@ impl Entity {
 
     /// Check if this entity type is immune to freezing
     pub fn is_freeze_immune(&self) -> bool {
-        self.entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_FREEZE_IMMUNE_ENTITY_TYPES)
+        named_entity::environmental_tag(
+            self,
+            &tag::EntityType::MINECRAFT_FREEZE_IMMUNE_ENTITY_TYPES,
+        )
     }
 
     /// Mirrors vanilla `LivingEntity#canFreeze`: spectators and entities wearing
@@ -5172,9 +5174,13 @@ impl Entity {
     /// Otherwise: `frozen_ticks` decreases by 2 (down to 0)
     /// When fully frozen, deals 1 damage every 40 ticks
     pub fn tick_frozen(&self, caller: &dyn EntityBase) {
-        let can_freeze = self.can_freeze(caller);
         let in_powder_snow = self.is_in_powder_snow();
         let old_frozen_ticks = self.frozen_ticks.load(Ordering::Relaxed);
+        // Dry, unfrozen entities have no freeze state or damage to update.
+        if !in_powder_snow && old_frozen_ticks == 0 {
+            return;
+        }
+        let can_freeze = self.can_freeze(caller);
         let protected =
             in_powder_snow && crate::block::blocks::powder_snow::has_marked_boots(caller);
 
