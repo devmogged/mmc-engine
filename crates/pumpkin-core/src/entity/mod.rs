@@ -356,6 +356,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn increase_air_supply(&self, current: i32) -> i32 {
+        if self
+            .get_living_entity()
+            .is_some_and(effect::suppresses_air_recovery)
+        {
+            return current;
+        }
         self.get_mob().map_or_else(
             || {
                 current
