@@ -11101,6 +11101,24 @@ impl World {
         self.break_block_inner(position, cause, flags, None)
     }
 
+    /// Settle the primary cell from a player's mining action. Secondary
+    /// removals (e.g. another door half) still use ordinary `break_block`.
+    pub(crate) fn mine_player_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        let observation = crate::block::registry::player_block_mining_committed_hook()
+            .map(|observe| (observe, player.inventory().held_item()));
+        let broken = self.break_block_inner(position, Some(player), flags, None)?;
+        if let Some((observe, tool)) = observation {
+            // The inner call has settled the cell and released mutation locks.
+            observe(self, player, *position, broken, &tool);
+        }
+        Some(broken)
+    }
+
     /// Breaks a block on behalf of a non-player only if it still matches the
     /// expected state after the break event. Loot requires a successful write.
     pub(crate) fn break_block_if_state(
