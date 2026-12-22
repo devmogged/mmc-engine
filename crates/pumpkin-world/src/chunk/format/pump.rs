@@ -1059,13 +1059,19 @@ mod v3_tests {
         let payload = Bytes::from_static(b"saved");
         let staged = Bytes::from_static(b"staged");
         let mut file = PumpFile::open_v2(&path, region).unwrap();
-        for slot in [0, 1, 2, 8, 9, 16] {
+        let step = 1usize << V3_GROUP_SHIFT;
+        let g1_a = step;
+        let g1_b = step + 1;
+        let advertised = step + 2;
+        let absent = step + 3;
+        let deleted = step * 32;
+        for slot in [0, 1, 2, g1_a, g1_b, deleted] {
             file.stage_chunk(slot, PumpFile::encode_chunk(payload.clone(), &()).unwrap());
         }
         file.flush(true).unwrap();
         let idx = file.v3_index.as_ref().unwrap();
         let group0 = v3_group_id(0, idx.group_shift);
-        let group1 = v3_group_id(8, idx.group_shift);
+        let group1 = v3_group_id(g1_a, idx.group_shift);
         assert_ne!(group0, group1);
         let group0_offset = idx.groups[group0].offset as usize;
         drop(file);
@@ -1075,13 +1081,12 @@ mod v3_tests {
         std::fs::write(&path, raw).unwrap();
         let mut file = PumpFile::open(&path, region).unwrap();
         file.stage_chunk(2, PumpFile::encode_chunk(staged.clone(), &()).unwrap());
-        assert!(file.v2_deleted.insert(16));
+        assert!(file.v2_deleted.insert(deleted));
         // Simulate an index advertising one extra slot in an otherwise valid group.
         // The old exact reader reports this as empty after successful decode.
-        let advertised = 10;
         file.v3_index.as_mut().unwrap().presence[advertised / 8] |= 1 << (advertised % 8);
-        assert!(matches!(file.read_chunk_exact(10), Ok(None)));
-        let requested = [9, 0, 16, 10, 8, 2, 1, 11];
+        assert!(matches!(file.read_chunk_exact(advertised), Ok(None)));
+        let requested = [g1_b, 0, deleted, advertised, g1_a, 2, 1, absent];
         let idx = file.v3_index.as_ref().unwrap();
         let mut groups = Vec::new();
         let mut results = FxHashMap::default();
@@ -1100,11 +1105,11 @@ mod v3_tests {
         assert_eq!(results.get(&0), None); // Group checksum failed.
         assert_eq!(results.get(&1), None);
         assert_eq!(results.get(&2), Some(&Some(staged)));
-        assert_eq!(results.get(&8), Some(&Some(payload.clone())));
-        assert_eq!(results.get(&9), Some(&Some(payload)));
-        assert_eq!(results.get(&10), Some(&None)); // Advertised but absent from a good group.
-        assert_eq!(results.get(&11), Some(&None)); // Not advertised.
-        assert_eq!(results.get(&16), Some(&None)); // Staged deletion.
+        assert_eq!(results.get(&g1_a), Some(&Some(payload.clone())));
+        assert_eq!(results.get(&g1_b), Some(&Some(payload)));
+        assert_eq!(results.get(&advertised), Some(&None)); // Advertised but absent from a good group.
+        assert_eq!(results.get(&absent), Some(&None)); // Not advertised.
+        assert_eq!(results.get(&deleted), Some(&None)); // Staged deletion.
 
         let mut dispatched = FxHashMap::default();
         file.visit_decoded_chunks_exact(&requested, |slot, bytes| {
@@ -1172,7 +1177,10 @@ mod v3_tests {
                 });
             },
         );
-        assert_eq!(groups, (0..16).collect::<Vec<_>>());
+        assert_eq!(
+            groups,
+            (0..v3_group_count(idx.group_shift)).collect::<Vec<_>>()
+        );
         for (slot, got) in snapshot.into_iter().enumerate() {
             let exact = match file.read_chunk_exact(slot) {
                 Ok(None) => Some(None),
@@ -1225,7 +1233,8 @@ mod v3_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.0.0.pump");
         let slot_a = 0usize;
-        let slot_b = 8 + 8 * 32;
+        let step = 1usize << V3_GROUP_SHIFT;
+        let slot_b = step + step * 32;
         let pa = Bytes::from_static(b"chunk-payload-group-0-initial");
         let pb = Bytes::from_static(b"chunk-payload-group-5-untouched");
         let mut r = PumpFile::open_v2(&path, Vector2::new(0, 0)).unwrap();

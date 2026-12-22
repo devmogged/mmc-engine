@@ -42,8 +42,9 @@ pub const PRESENCE_BYTES_V3: usize = CHUNK_COUNT / 8;
 /// Serialized size of one v3 group index entry in bytes.
 pub const GROUP_ENTRY_BYTES_V3: usize = 24;
 
-/// Default v3 group shift: `3` => 8x8 chunks per group (16 groups per 32x32 region).
-pub const V3_GROUP_SHIFT: u8 = 3;
+/// Default v3 group shift: `4` => 16x16 chunks per group (4 groups per 32x32 region).
+/// Existing Pump v3 readers accept any shift in `2..=5`.
+pub const V3_GROUP_SHIFT: u8 = 4;
 
 /// Number of groups in a v3 region for a given shift (`2` => 64 groups of 4x4, `3` => 16 groups of 8x8).
 #[must_use]
@@ -1975,14 +1976,22 @@ fn encode_chunk_bundle(chunks: &[V2Chunk]) -> io::Result<(u8, Vec<u8>)> {
 }
 
 fn compress_bundle_blob(blob: &[u8], v2: bool, allow_deflate: bool) -> io::Result<(u8, Vec<u8>)> {
+    // Large non-block bundles (such as entity regions) share identical v1/v2 layouts and
+    // compress both tighter and with far lower peak working memory under deflate than level-4 zstd.
+    if v2 && allow_deflate && blob.len() >= 65_536 {
+        use std::io::Write as _;
+        let mut deflater =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        deflater.write_all(blob)?;
+        return Ok((CODEC_DEFLATE, deflater.finish()?));
+    }
+
     let mut compressed = Vec::new();
     let mut codec = if v2 { CODEC_ZSTD_V2 } else { CODEC_ZSTD };
     if v2 {
         crate::chunk::format::zstd::compress_append_compact(blob, &mut compressed)
             .map_err(io::Error::other)?;
-        // Non-block bundles (such as large entity regions) share identical v1/v2 layouts,
-        // so `CODEC_DEFLATE` (already supported by every Pump v2/v3 reader) can win when smaller.
-        if allow_deflate && blob.len() >= 16_384 {
+        if allow_deflate && blob.len() >= 1_024 {
             use std::io::Write as _;
             let mut deflater =
                 flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());

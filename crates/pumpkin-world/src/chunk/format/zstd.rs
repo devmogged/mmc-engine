@@ -53,16 +53,15 @@ pub fn compress_append(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressEr
     compress_with_pool(&COMPRESSOR_POOL, MAX_POOLED_COMPRESSORS, LEVEL, input, out)
 }
 
-/// Appends one compact `DFast` zstd frame holding `input` to `out` for Pump v3 columnar bundles.
+/// Appends one compact level-4 `DFast` zstd frame holding `input` to `out` for Pump v3 bundles.
 ///
-/// Uses level-4 `DFast` with dense probing (`search_strength = 16`, `step_incr = 65536`) so the
-/// matcher never skips bytes within a block, and drops its temporary hash tables immediately after
-/// encoding so multi-megabyte tables are never pinned in RSS.
+/// Uses an unpooled `CompressContext` sized to `input.len()` so multi-megabyte hash tables are
+/// never pinned in RSS after a flush, and omits the redundant zstd content checksum (Pump v3
+/// groups already carry an independent XXH64 checksum).
 pub fn compress_append_compact(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressError> {
-    let mut params = zrip::encode::strategy::level_params(PUMP_V3_ZSTD_LEVEL)
-        .ok_or(CompressError::InvalidLevel(PUMP_V3_ZSTD_LEVEL))?;
-    params.search_strength = 16;
-    let frame = zrip::compress_with_params(input, &params)?;
+    let mut ctx = CompressContext::new(PUMP_V3_ZSTD_LEVEL)?;
+    ctx.set_content_checksum(false);
+    let frame = ctx.compress(input)?;
     out.reserve_exact(frame.len());
     out.extend_from_slice(&frame);
     Ok(())

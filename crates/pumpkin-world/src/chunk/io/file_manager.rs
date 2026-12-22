@@ -537,32 +537,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
 
     async fn flush_entries(&self, sync: bool, only_due: bool) -> Result<bool, String> {
         let entries = self.entries();
-        let pending = join_all(
-            entries
-                .iter()
-                .map(|entry| entry.save_pending(self.config.clone(), self.encode_entities)),
-        )
-        .await;
-        let result = run_blocking(move || {
-            let mut result = Ok(());
-            let mut flushed_any = false;
-            for entry in entries {
-                match entry.flush(sync, only_due) {
-                    Ok(flushed) => flushed_any |= flushed,
-                    Err(err) => {
-                        error!("Failed writing region file: {err}");
-                        result = Err(err.to_string());
-                    }
+        let mut first_err: Option<String> = None;
+        let mut flushed_any = false;
+        // Stage and flush one region at a time so multi-region saves never hold staged chunks
+        // and columnar encode buffers for every region simultaneously in Peak RSS.
+        for entry in entries {
+            if let Err(err) = entry
+                .save_pending(self.config.clone(), self.encode_entities)
+                .await
+            {
+                first_err.get_or_insert_with(|| err.to_string());
+            }
+            match run_blocking(move || entry.flush(sync, only_due)).await {
+                Ok(Ok(flushed)) => flushed_any |= flushed,
+                Ok(Err(err)) => {
+                    error!("Failed writing region file: {err}");
+                    first_err.get_or_insert_with(|| err.to_string());
+                }
+                Err(_) => {
+                    first_err.get_or_insert_with(|| "Region flush task failed".to_owned());
                 }
             }
-            result.map(|()| flushed_any)
-        })
-        .await;
-        let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
-        pending
-            .into_iter()
-            .find_map(Result::err)
-            .map_or(flushed, |err| Err(err.to_string()))
+        }
+        first_err.map_or(Ok(flushed_any), Err)
     }
 }
 
