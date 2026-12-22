@@ -402,6 +402,31 @@ pub fn install_stack_interaction(hook: StackInteractionHook) {
     let _ = STACK_INTERACTION.set(hook);
 }
 
+// Additive: old item hooks remain loadable; only the opt-in hook sees the actor.
+pub type PlayerStackInteractionHook =
+    fn(&dyn InventoryPlayer, &ItemStack, &ItemStack, &MouseClick) -> Option<StackInteraction>;
+static PLAYER_STACK_INTERACTION: OnceLock<PlayerStackInteractionHook> = OnceLock::new();
+
+pub fn install_player_stack_interaction(hook: PlayerStackInteractionHook) {
+    let _ = PLAYER_STACK_INTERACTION.set(hook);
+}
+
+fn stack_interaction(
+    player: &dyn InventoryPlayer,
+    cursor: &ItemStack,
+    slot: &ItemStack,
+    button: &MouseClick,
+) -> Option<StackInteraction> {
+    PLAYER_STACK_INTERACTION
+        .get()
+        .and_then(|hook| hook(player, cursor, slot, button))
+        .or_else(|| {
+            STACK_INTERACTION
+                .get()
+                .and_then(|hook| hook(cursor, slot, button))
+        })
+}
+
 #[test]
 fn stack_interactions_check_both_outputs_and_the_destination_slot() {
     use crate::{SimpleInventory, slot::ArmorSlot};
@@ -1310,11 +1335,11 @@ pub trait ScreenHandler: Send + Sync {
 
                 // Item overrides can run against trial inventories. Keep even sound effects
                 // out of the proposal until the container and cursor are committed together.
-                if let Some(hook) = STACK_INTERACTION.get()
-                    && can_put
+                if can_put
                     && can_grab
                     && !slot.is_recipe_result()
-                    && let Some(change) = hook(&cursor_stack, &slot_stack, &click_type)
+                    && let Some(change) =
+                        stack_interaction(player, &cursor_stack, &slot_stack, &click_type)
                     && slot.allow_modification(player)
                     && change.fits(slot.as_ref())
                 {
