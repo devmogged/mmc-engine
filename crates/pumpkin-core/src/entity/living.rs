@@ -7022,7 +7022,7 @@ pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool 
 }
 
 /// The shadow stack is only a default-component view, never an inventory item or packet.
-fn completed_hand_potion_source(
+const fn completed_hand_potion_source(
     expected: &ItemStack,
     use_registered: bool,
 ) -> std::borrow::Cow<'_, ItemStack> {
@@ -7084,7 +7084,7 @@ mod completed_hand_potion_tests {
             Some(&override_)
         );
         let ordinary = completed_hand_potion_source(&submitted, false);
-        assert!(std::ptr::eq(ordinary.as_ref(), &submitted));
+        assert!(std::ptr::eq(ordinary.as_ref(), &raw const submitted));
         assert_eq!(
             ordinary.get_data_component::<PotionContentsImpl>(),
             Some(&override_)
