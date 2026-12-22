@@ -16,15 +16,13 @@ impl BlockBehaviour for MagmaBlock {
                 return;
             };
 
-            let ent = args.entity.get_entity();
-
             // Don't damage if sneaking
             if args.entity.is_stepping_carefully() {
                 return;
             }
 
             // Fire immune entities don't take damage
-            if ent.is_fire_immune() {
+            if args.entity.fire_immune() {
                 return;
             }
 

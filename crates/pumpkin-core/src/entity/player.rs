@@ -6693,7 +6693,9 @@ impl Player {
         {
             return false;
         }
-        if !self.get_entity().is_invulnerable_to(&damage_type, cause)
+        if !self
+            .living_entity
+            .is_invulnerable_to_with_armor(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
             self.release_shoulders();
