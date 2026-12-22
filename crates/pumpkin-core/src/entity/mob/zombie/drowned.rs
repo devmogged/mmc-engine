@@ -392,14 +392,14 @@ impl Mob for DrownedEntity {
         self.get_mob_entity().living_entity.tick_air_supply(self);
         let entity = self.get_entity();
         entity.set_swimming(
-            !self.get_mob_entity().is_no_ai() && entity.is_under_water() && self.wants_to_swim(),
+            !self.get_mob_entity().is_no_ai() && self.wants_to_swim() && entity.is_under_water(),
         );
     }
 
     fn travel_in_water(&self, caller: &dyn EntityBase, gravity: f64, falling: bool) {
         let living = &self.get_mob_entity().living_entity;
         let entity = &living.entity;
-        if entity.is_under_water() && self.wants_to_swim() {
+        if self.wants_to_swim() && entity.is_under_water() {
             entity.update_velocity_from_input(living.movement_input.load(), SWIM_SPEED);
             living.make_move(caller);
             entity.velocity.store(entity.velocity.load() * SWIM_DRAG);
@@ -724,10 +724,10 @@ impl Goal for DrownedGoToBeachGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let entity = mob.get_entity();
         let world = entity.world.load();
-        self.move_to_target_pos_goal.can_start(mob)
-            && !world.is_bright_outside()
+        !world.is_bright_outside()
             && entity.is_in_water()
             && entity.pos.load().y >= f64::from(world.sea_level - 3)
+            && self.move_to_target_pos_goal.can_start(mob)
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {

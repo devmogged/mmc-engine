@@ -2089,10 +2089,69 @@ impl DynamicLightEngine {
             .unwrap_or(0)
     }
 
-    pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
+    pub fn get_sky_and_block_light_level_sync(
+        &self,
+        level: &Level,
+        position: &BlockPos,
+    ) -> (u8, Option<u8>) {
+        let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
+        level
+            .read_chunk_sync(&chunk_coordinate, |chunk| {
+                let section_index =
+                    (relative.y - chunk.section.min_y) as usize / BlockPalette::SIZE;
+                let rel_y = (relative.y - chunk.section.min_y) as usize % BlockPalette::SIZE;
+                let rx = relative.x as usize;
+                let rz = relative.z as usize;
+
+                let light_engine = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let sky = if section_index >= light_engine.sky_light.len() {
+                    15
+                } else {
+                    light_engine.sky_light[section_index].get(rx, rel_y, rz)
+                };
+                let block = light_engine
+                    .block_light
+                    .get(section_index)
+                    .map(|section| section.get(rx, rel_y, rz));
+                (sky, block)
+            })
+            .unwrap_or((0, None))
+    }
+
+    pub fn flush_block_if_pending(&self, level: &Arc<Level>) {
         if self.has_pending_block.load(Ordering::Acquire) {
             self.flush_updates_inner(level, false, true, false);
         }
+    }
+
+    pub fn flush_sky_if_pending(&self, level: &Arc<Level>) {
+        if self.has_pending_sky.load(Ordering::Acquire) {
+            self.flush_updates_inner(level, false, false, true);
+        }
+    }
+
+    pub fn flush_all_light_if_pending(&self, level: &Arc<Level>) {
+        let block = self.has_pending_block.load(Ordering::Acquire);
+        let sky = self.has_pending_sky.load(Ordering::Acquire);
+        if block || sky {
+            self.flush_updates_inner(level, false, block, sky);
+        }
+    }
+
+    pub fn get_sky_and_block_light_level(
+        &self,
+        level: &Arc<Level>,
+        position: &BlockPos,
+    ) -> (u8, Option<u8>) {
+        self.flush_all_light_if_pending(level);
+        self.get_sky_and_block_light_level_sync(level, position)
+    }
+
+    pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
+        self.flush_block_if_pending(level);
         self.get_block_light_level_sync(level, position)
     }
 

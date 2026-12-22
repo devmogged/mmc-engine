@@ -134,7 +134,7 @@ pub struct ItemEntity {
     item_tick: crossbeam::atomic::AtomicCell<Option<&'static ItemTickHook>>,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
-    thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
+    thrower: OnceLock<Box<Mutex<Option<uuid::Uuid>>>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -228,7 +228,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             mergeable_item_id,
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -255,7 +255,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             mergeable_item_id,
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -273,7 +273,7 @@ impl ItemEntity {
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             mergeable_item_id: AtomicU32::new(0),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -313,13 +313,30 @@ impl ItemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
     }
 
+    fn store_thrower(&self, uuid: Option<uuid::Uuid>) {
+        if let Some(uuid) = uuid {
+            let slot = self.thrower.get_or_init(|| Box::new(Mutex::new(None)));
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(uuid);
+        } else if let Some(slot) = self.thrower.get() {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
         let _mutation = self.entity.checkpoint_mutation();
-        self.thrower.store(Some(uuid));
+        self.store_thrower(Some(uuid));
     }
 
     pub fn get_thrower(&self) -> Option<uuid::Uuid> {
-        self.thrower.load()
+        self.thrower.get().and_then(|slot| {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
     }
 
     pub fn get_pickup_delay(&self) -> u8 {
@@ -671,8 +688,7 @@ impl ItemEntity {
             return;
         }
         if let Some(thrower) = self
-            .thrower
-            .load()
+            .get_thrower()
             .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
         {
             player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
@@ -843,10 +859,8 @@ impl ItemEntity {
 
     #[inline]
     fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
-        let chunk_pos = self.entity.chunk_pos.load();
-        if self.resting_block_gen.load(Relaxed)
-            == world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y)
-        {
+        let packed_section = self.entity.packed_section_pos.load(Relaxed);
+        if self.resting_block_gen.load(Relaxed) == world.section_block_change_gen(packed_section) {
             self.can_rest_pos(world)
         } else {
             None
@@ -999,7 +1013,7 @@ impl EntityBase for ItemEntity {
 
     /// Vanilla `ItemEntity.getOwner`: the thrower.
     fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
-        let uuid = self.thrower.load()?;
+        let uuid = self.get_thrower()?;
         let world = self.entity.world.load();
         world.get_entity_by_uuid(uuid).or_else(|| {
             world
@@ -1250,8 +1264,8 @@ impl EntityBase for ItemEntity {
         }
 
         let world = entity.world.load();
-        let chunk_pos = entity.chunk_pos.load();
-        let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
+        let packed_section = entity.packed_section_pos.load(Relaxed);
+        let block_gen = world.section_block_change_gen(packed_section);
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
             let tick_count = entity.tick_count.load(Relaxed);
             self.decrement_pickup_delay();
@@ -1287,10 +1301,10 @@ impl EntityBase for ItemEntity {
 
         if self.process_age_and_merge() {
             self.mark_needs_sync(caller, original_velo, moved);
-            let post_chunk = entity.chunk_pos.load();
+            let post_section = entity.packed_section_pos.load(Relaxed);
             if moved
-                && post_chunk == chunk_pos
-                && world.chunk_block_change_gen(post_chunk.x, post_chunk.y) == block_gen
+                && post_section == packed_section
+                && world.section_block_change_gen(post_section) == block_gen
                 && self.can_rest(&world)
                 && world
                     .is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
@@ -1433,10 +1447,6 @@ impl EntityBase for ItemEntity {
         true
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "pickup callback and fenced transfer must remain ordered"
-    )]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
@@ -1521,8 +1531,7 @@ impl EntityBase for ItemEntity {
             if amount_picked_up > 0 {
                 if inserted
                     && let Some(thrower) = self
-                        .thrower
-                        .load()
+                        .get_thrower()
                         .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
                 {
                     player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
@@ -1596,7 +1605,7 @@ impl EntityBase for ItemEntity {
             self.pickup_delay.load(Ordering::Relaxed) as i16,
         );
         nbt.put_short("Health", self.health.load(Relaxed) as i16);
-        if let Some(thrower) = self.thrower.load() {
+        if let Some(thrower) = self.get_thrower() {
             nbt.put_uuid("Thrower", thrower);
         }
     }
@@ -1605,7 +1614,7 @@ impl EntityBase for ItemEntity {
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Relaxed);
         self.resting_merged.store(false, Relaxed);
-        self.thrower.store(nbt.get_uuid("Thrower"));
+        self.store_thrower(nbt.get_uuid("Thrower"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")
             && let Some(stack) = ItemStack::read_item_stack(item_compound)

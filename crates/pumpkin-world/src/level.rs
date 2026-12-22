@@ -581,7 +581,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
-        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
+        let _ = level_config.chunk_io_threads;
         let level_ref = Arc::new_cyclic(|self_weak| Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -1207,12 +1207,12 @@ impl Level {
         };
 
         if samples_per_section > 0 && !active_chunks.is_empty() {
-            if active_chunks.len() >= 256 {
+            if active_chunks.len() >= 1_024 {
                 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
                 type RandomTickBatch = (Vec<RandomTickSample>, Vec<(BlockPos, BlockStateId)>);
                 let seed_base = rand::RngExt::random::<u32>(&mut rand::rng());
                 let batches: Vec<RandomTickBatch> = active_chunks
-                    .par_chunks(64)
+                    .par_chunks(256)
                     .enumerate()
                     .map(|(chunk_idx, slice)| {
                         let mut local = TickData {
@@ -1545,6 +1545,12 @@ impl Level {
         live: impl FnOnce() -> T,
     ) -> Option<(T, Vec<Vector2<i32>>)> {
         self.entity_uuids.locations(id, live)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn has_loaded_chunk_changes(&self) -> bool {
+        !self.loaded_chunk_changes.is_empty()
     }
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
@@ -2369,6 +2375,11 @@ impl Level {
         )
     }
 
+    #[inline]
+    pub fn next_tick_order(&self) -> u64 {
+        self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed)
+    }
+
     pub fn schedule_block_tick(
         &self,
         block: &'static Block,
@@ -2376,8 +2387,7 @@ impl Level {
         delay: i32,
         priority: TickPriority,
     ) -> bool {
-        let tick_order = order::next_entity_order()
-            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
+        let tick_order = order::next_entity_order().unwrap_or_else(|| self.next_tick_order());
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
@@ -2386,16 +2396,21 @@ impl Level {
         };
 
         let chunk_pos = block_pos.chunk_position();
-        let loaded = self
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.block_ticks.schedule_tick(&scheduled_tick, tick_order);
+        if let Some(was_empty) = self.read_chunk_sync(&chunk_pos, |chunk| {
+            let was_empty = chunk
+                .block_ticks
+                .schedule_tick_returning_was_empty(&scheduled_tick, tick_order);
+            if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
-            })
-            .is_some();
-        if loaded {
-            self.chunks_with_scheduled_ticks.insert(chunk_pos);
+            }
+            was_empty
+        }) {
+            if was_empty && !self.chunks_with_scheduled_ticks.contains(&chunk_pos) {
+                self.chunks_with_scheduled_ticks.insert(chunk_pos);
+            }
+            return true;
         }
-        loaded
+        false
     }
 
     pub fn schedule_fluid_tick(
@@ -2405,8 +2420,7 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
-        let tick_order = order::next_entity_order()
-            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
+        let tick_order = order::next_entity_order().unwrap_or_else(|| self.next_tick_order());
         let scheduled_tick = ScheduledTick {
             delay: i32::from(delay),
             position: block_pos,
@@ -2415,12 +2429,16 @@ impl Level {
         };
 
         let chunk_pos = block_pos.chunk_position();
-        if self
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.fluid_ticks.schedule_tick(&scheduled_tick, tick_order);
+        if let Some(was_empty) = self.read_chunk_sync(&chunk_pos, |chunk| {
+            let was_empty = chunk
+                .fluid_ticks
+                .schedule_tick_returning_was_empty(&scheduled_tick, tick_order);
+            if !chunk.is_dirty() {
                 chunk.mark_dirty(true);
-            })
-            .is_some()
+            }
+            was_empty
+        }) && was_empty
+            && !self.chunks_with_scheduled_ticks.contains(&chunk_pos)
         {
             self.chunks_with_scheduled_ticks.insert(chunk_pos);
         }

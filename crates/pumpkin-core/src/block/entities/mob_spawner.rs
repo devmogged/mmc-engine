@@ -488,6 +488,11 @@ impl BlockEntity for MobSpawnerBlockEntity {
         if let Some(observer) = SPAWNER_TICK.get() {
             observer(world, self.position);
         }
+        if !world.level_info.load().game_rules.spawner_blocks_work
+            || !is_near_player(world, self.position, self.required_player_range)
+        {
+            return;
+        }
         tick_spawner(world, self.position, &self.delay, &self.params(), || {
             world.add_synced_block_event(self.position, &Block::SPAWNER, 1, 0);
         });

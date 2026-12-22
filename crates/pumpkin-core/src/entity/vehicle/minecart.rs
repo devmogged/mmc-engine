@@ -678,6 +678,7 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.vehicle.entity.wake_from_sleep();
         let display = nbt
             .get_compound("DisplayState")
             .and_then(BlockStateCodec::state_from_nbt);
@@ -708,6 +709,117 @@ impl EntityBase for AbstractMinecart {
             MinecartKind::Tnt(minecart) => minecart.read_nbt(nbt),
             MinecartKind::Rideable(_) => {}
         }
+    }
+
+    fn try_sleep_schedule(
+        &self,
+        world: &World,
+        _current_tick: u64,
+    ) -> Option<crate::world::sleeping_entities::SleepSchedule> {
+        let entity = &self.vehicle.entity;
+        if !matches!(self.kind, MinecartKind::Chest(_))
+            || !matches!(self.behavior, MinecartBehavior::Old)
+            || entity.has_any_custom_data()
+            || entity.first_tick.load(Ordering::Relaxed)
+            || !self.on_rails.load(Ordering::Relaxed)
+            || entity.has_vehicle()
+            || entity.has_passengers()
+            || entity.is_leashed()
+            || self.vehicle.get_hurt_time() != 0
+            || entity.fire_ticks.load(Ordering::Relaxed) > 0
+            || entity.portal_cooldown.load(Ordering::Relaxed) != 0
+            || entity.is_in_water()
+            || entity.touching_lava.load(Ordering::Relaxed)
+            || entity.is_in_powder_snow.load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let velocity = entity.velocity.load();
+        if velocity.x != 0.0 || velocity.z != 0.0 {
+            return None;
+        }
+        let pos = entity.pos.load();
+        if pos.y < f64::from(world.get_bottom_y()) {
+            return None;
+        }
+        let (_, rail) = self.current_rail(world);
+        let rail = rail?;
+        if rail.block != &pumpkin_data::Block::RAIL
+            || rail.shape.is_ascending()
+            || rail.native_axis.is_some()
+        {
+            return None;
+        }
+        let expected_y = rail.point(pos).y;
+        if (pos.y - expected_y).abs() > 1.0e-6 {
+            return None;
+        }
+        let check_box = entity.bounding_box.load().expand(0.25, 0.25, 0.25);
+        if world.has_other_entity_or_player_in_box(&check_box, entity.entity_id) {
+            return None;
+        }
+        Some(crate::world::sleeping_entities::SleepSchedule {
+            wake_tick: u64::MAX,
+            player_proximity: None,
+        })
+    }
+
+    fn catch_up_sleep(&self, current_tick: u64) {
+        if let Some(elapsed) = self.vehicle.entity.claim_sleep_elapsed(current_tick)
+            && elapsed > 0
+        {
+            let delta = i32::try_from(elapsed).unwrap_or(i32::MAX);
+            self.vehicle
+                .entity
+                .tick_count
+                .fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+
+    fn audited_reach(&self) -> Option<crate::world::entity_islands::AuditedReach> {
+        let entity = &self.vehicle.entity;
+        if !matches!(
+            self.kind,
+            MinecartKind::Chest(_) | MinecartKind::Rideable(_)
+        ) || (NATIVE_MINECART_HOOKS.get().is_some() && entity.has_any_custom_data())
+        {
+            return None;
+        }
+        if entity.has_vehicle() || entity.has_passengers() || entity.is_leashed() {
+            return None;
+        }
+        let world = entity.world.load();
+        let velocity = entity.velocity.load();
+        let horizontal = velocity.x.hypot(velocity.z)
+            + crate::entity::max_fluid_push_speed(world.dimension.fast_lava)
+            + 0.5;
+        let vertical = velocity.y.abs()
+            + self.get_gravity()
+            + crate::entity::max_fluid_push_speed(world.dimension.fast_lava)
+            + 1.0;
+        let mut links = crate::world::entity_islands::links_of_simple(self);
+        if world.has_game_event_listeners.load(Ordering::Relaxed) {
+            let moved = entity
+                .bounding_box
+                .load()
+                .expand(horizontal, vertical, horizontal);
+            crate::entity::mob::game_event_listener_links(&world, true, &moved, &mut links);
+        }
+        let mut reach = crate::world::entity_islands::AuditedReach {
+            bounding_box: entity.bounding_box.load(),
+            motion: (horizontal, vertical),
+            entities: 0.25,
+            players: 0.25,
+            block_reads: 2.0,
+            route: None,
+            changes_blocks: false,
+            pushable: true,
+            full_column_block_reads: false,
+            global: false,
+            links,
+        };
+        reach.scan_contact_blocks(&world);
+        Some(reach)
     }
 
     /// Vanilla `AbstractMinecart.tick`, then the subclass tick.
@@ -811,6 +923,7 @@ impl EntityBase for AbstractMinecart {
     /// Vanilla `AbstractMinecart.push`.
     fn push(&self, other: &dyn EntityBase) {
         let this = &self.vehicle.entity;
+        this.wake_from_sleep();
         let other_entity = other.get_entity();
         if this.no_physics.load(Ordering::Relaxed)
             || other_entity.no_physics.load(Ordering::Relaxed)
@@ -871,6 +984,7 @@ impl EntityBase for AbstractMinecart {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         let entity = &self.vehicle.entity;
+        entity.wake_from_sleep();
         if !entity.is_alive() {
             return true;
         }
@@ -936,11 +1050,13 @@ impl EntityBase for AbstractMinecart {
 
     /// Vanilla `Entity.kill`; a container cart's contents drop in `on_remove`.
     fn kill(&self, _caller: &dyn EntityBase) {
+        self.vehicle.entity.wake_from_sleep();
         self.vehicle.kill();
     }
 
     fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         let entity = &self.vehicle.entity;
+        entity.wake_from_sleep();
         match &self.kind {
             MinecartKind::Chest(minecart) => {
                 if minecart.inventory().is_private() {
@@ -972,6 +1088,7 @@ impl EntityBase for AbstractMinecart {
     /// Vanilla `AbstractMinecart.move`.
     fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
         let entity = &self.vehicle.entity;
+        entity.wake_from_sleep();
         match self.behavior {
             // Old movement: block effects follow every move.
             MinecartBehavior::Old => {

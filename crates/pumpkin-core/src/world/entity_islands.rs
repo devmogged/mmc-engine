@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use pumpkin_data::{Block, attributes::Attributes, entity::EntityType, tag, tag::Taggable};
 use pumpkin_util::math::{
-    boundingbox::BoundingBox, get_section_cord, position::BlockPos, vector2::Vector2,
-    vector3::Vector3,
+    boundingbox::BoundingBox, get_section_cord, vector2::Vector2, vector3::Vector3,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -331,56 +330,81 @@ impl AuditedReach {
             return;
         }
         let (min, max) = (area.min_block_pos().0, area.max_block_pos().0);
+        let bottom = world.get_bottom_y();
+        let top = world.get_top_y();
+        let clamped_min_y = min.y.max(bottom);
+        let clamped_max_y = max.y.min(top);
         let sx0 = get_section_cord(min.x);
         let sx1 = get_section_cord(max.x);
-        let sy0 = get_section_cord(min.y.max(world.get_bottom_y()));
-        let sy1 = get_section_cord(max.y.min(world.get_top_y()));
+        let sy0 = get_section_cord(clamped_min_y);
+        let sy1 = get_section_cord(clamped_max_y);
         let sz0 = get_section_cord(min.z);
         let sz1 = get_section_cord(max.z);
-        if sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
-            if !contact_section_may_change_blocks_cached(world, sx0, sy0, sz0) {
-                return;
+        let mut scan_section = |sx: i32, sy: i32, sz: i32| -> bool {
+            if !contact_section_may_change_blocks_cached(world, sx, sy, sz) {
+                return false;
             }
-            for x in min.x..=max.x {
-                for y in min.y.max(world.get_bottom_y())..=max.y.min(world.get_top_y()) {
-                    for z in min.z..=max.z {
-                        let block = world.get_block(&BlockPos::new(x, y, z));
-                        if block.id == Block::END_GATEWAY.id {
-                            self.global = true;
-                        } else if changes_on_contact(block) {
-                            self.changes_blocks = true;
+            let start = Vector3::new(sx, sy, sz) * CHUNK_WIDTH as i32;
+            let end = start.add_raw(
+                CHUNK_WIDTH as i32 - 1,
+                CHUNK_WIDTH as i32 - 1,
+                CHUNK_WIDTH as i32 - 1,
+            );
+            let x0 = (min.x.max(start.x) & 15) as usize;
+            let x1 = (max.x.min(end.x) & 15) as usize;
+            let y0 = (clamped_min_y.max(start.y) & 15) as usize;
+            let y1 = (clamped_max_y.min(end.y) & 15) as usize;
+            let z0 = (min.z.max(start.z) & 15) as usize;
+            let z1 = (max.z.min(end.z) & 15) as usize;
+            let scanned = world.with_cached_chunk(&Vector2::new(sx, sz), |chunk| {
+                let sec_idx = sy - get_section_cord(chunk.section.min_y);
+                let Ok(sec_idx) = usize::try_from(sec_idx) else {
+                    return;
+                };
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(section) = sections.get(sec_idx) else {
+                    return;
+                };
+                for ly in y0..=y1 {
+                    for lz in z0..=z1 {
+                        for lx in x0..=x1 {
+                            let state = section.get(lx, ly, lz);
+                            if state == pumpkin_data::BlockStateId::AIR {
+                                continue;
+                            }
+                            let block = Block::from_state_id(state);
+                            // Shrieker warnings can affect players beyond block-update reach.
+                            if block.id == Block::END_GATEWAY.id
+                                || block.id == Block::SCULK_SHRIEKER.id
+                            {
+                                self.global = true;
+                                return;
+                            }
+                            if !self.changes_blocks && changes_on_contact(block) {
+                                self.changes_blocks = true;
+                            }
                         }
                     }
                 }
+            });
+            if scanned.is_none() {
+                self.changes_blocks = true;
             }
+            self.global
+        };
+        if sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
+            scan_section(sx0, sy0, sz0);
             return;
         }
-        for x in sx0..=sx1 {
-            for z in sz0..=sz1 {
-                for y in sy0..=sy1 {
-                    if !contact_section_may_change_blocks_cached(world, x, y, z) {
-                        continue;
-                    }
-                    let start = Vector3::new(x, y, z) * CHUNK_WIDTH as i32;
-                    let end = start.add_raw(
-                        CHUNK_WIDTH as i32 - 1,
-                        CHUNK_WIDTH as i32 - 1,
-                        CHUNK_WIDTH as i32 - 1,
-                    );
-                    for x in min.x.max(start.x)..=max.x.min(end.x) {
-                        for y in min.y.max(start.y)..=max.y.min(end.y) {
-                            for z in min.z.max(start.z)..=max.z.min(end.z) {
-                                let block = world.get_block(&BlockPos::new(x, y, z));
-                                // Shrieker warnings can affect players beyond block-update reach.
-                                if block.id == Block::END_GATEWAY.id
-                                    || block.id == Block::SCULK_SHRIEKER.id
-                                {
-                                    self.global = true;
-                                } else if changes_on_contact(block) {
-                                    self.changes_blocks = true;
-                                }
-                            }
-                        }
+        for sx in sx0..=sx1 {
+            for sz in sz0..=sz1 {
+                for sy in sy0..=sy1 {
+                    if scan_section(sx, sy, sz) {
+                        return;
                     }
                 }
             }
@@ -391,26 +415,25 @@ impl AuditedReach {
 /// Blocks whose contact, step or landing callbacks change blocks or change dimension.
 // TODO: a touched tripwire updates hooks about 40 blocks along the wire, past the
 // `BLOCK_UPDATE_REACH` that the writer's reach adds.
+#[inline]
 fn changes_on_contact(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
-        || [
-            &Block::DETECTOR_RAIL,
-            &Block::TRIPWIRE,
-            &Block::REDSTONE_ORE,
-            &Block::DEEPSLATE_REDSTONE_ORE,
-            &Block::BIG_DRIPLEAF,
-            &Block::TURTLE_EGG,
-            &Block::POWDER_SNOW,
-            &Block::SCULK_SHRIEKER,
-            &Block::SCULK_SENSOR,
-            &Block::CALIBRATED_SCULK_SENSOR,
-            &Block::LILY_PAD,
-            &Block::FARMLAND,
-            &Block::NETHER_PORTAL,
-            &Block::END_PORTAL,
-        ]
-        .iter()
-        .any(|candidate| candidate.id == block.id)
+    matches!(
+        block.id,
+        pumpkin_data::BlockId::DETECTOR_RAIL
+            | pumpkin_data::BlockId::TRIPWIRE
+            | pumpkin_data::BlockId::REDSTONE_ORE
+            | pumpkin_data::BlockId::DEEPSLATE_REDSTONE_ORE
+            | pumpkin_data::BlockId::BIG_DRIPLEAF
+            | pumpkin_data::BlockId::TURTLE_EGG
+            | pumpkin_data::BlockId::POWDER_SNOW
+            | pumpkin_data::BlockId::SCULK_SHRIEKER
+            | pumpkin_data::BlockId::SCULK_SENSOR
+            | pumpkin_data::BlockId::CALIBRATED_SCULK_SENSOR
+            | pumpkin_data::BlockId::LILY_PAD
+            | pumpkin_data::BlockId::FARMLAND
+            | pumpkin_data::BlockId::NETHER_PORTAL
+            | pumpkin_data::BlockId::END_PORTAL
+    ) || block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
 }
 
 pub enum EntityReach {
@@ -1384,7 +1407,7 @@ fn contact_may_change_blocks(world: &World, contact: &BoundingBox) -> bool {
     for x in min[0]..=max[0] {
         for z in min[2]..=max[2] {
             for y in min[1]..=max[1] {
-                if contact_section_may_change_blocks(world, x, y, z) {
+                if contact_section_may_change_blocks_cached(world, x, y, z) {
                     return true;
                 }
             }

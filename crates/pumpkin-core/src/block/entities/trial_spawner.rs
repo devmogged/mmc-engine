@@ -1432,9 +1432,9 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         is_ominous: bool,
+        current_state: TrialSpawnerState,
     ) -> Option<TrialSpawnerSpawn> {
         self.is_ominous = is_ominous;
-        let current_state = self.get_state(world, spawner_pos);
 
         let max_dist_sq = Self::MAX_MOB_TRACKING_DISTANCE_SQR;
         let center = spawner_pos.to_centered_f64();
@@ -1451,18 +1451,15 @@ impl TrialSpawner {
             false
         });
 
+        let game_time = world.get_world_age();
         if removed {
-            let game_time = world
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .query_gametime();
             self.data.next_mob_spawns_at =
                 game_time + i64::from(self.active_config().ticks_between_spawn);
         }
 
         let mut spawned = None;
-        let next_state = self.tick_and_get_next(world, spawner_pos, current_state, &mut spawned);
+        let next_state =
+            self.tick_and_get_next(world, spawner_pos, current_state, game_time, &mut spawned);
         if next_state != current_state {
             self.set_state(world, spawner_pos, next_state);
         }
@@ -1475,13 +1472,9 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         current_state: TrialSpawnerState,
+        game_time: i64,
         spawned: &mut Option<TrialSpawnerSpawn>,
     ) -> TrialSpawnerState {
-        let game_time = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_gametime();
         let can_spawn = self.can_spawn_in_level(world);
         let has_mob = self.data.has_mob_to_spawn(self.active_config());
 
@@ -1653,18 +1646,17 @@ impl BlockEntity for TrialSpawnerBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         let block_id = world.get_block_state_id(&self.position);
-        let block = world.get_block(&self.position);
-        let is_ominous = if block.id == pumpkin_data::BlockId::TRIAL_SPAWNER {
-            TrialSpawnerLikeProperties::from_state_id(block_id).ominous
-        } else {
-            false
-        };
+        let (is_ominous, current_state) =
+            if block_id.to_block().id == pumpkin_data::BlockId::TRIAL_SPAWNER {
+                let props = TrialSpawnerLikeProperties::from_state_id(block_id);
+                (props.ominous, props.trial_spawner_state)
+            } else {
+                (false, TrialSpawnerState::Inactive)
+            };
 
-        let spawned = self
-            .trial_spawner
-            .lock()
-            .ok()
-            .and_then(|mut spawner| spawner.tick_server(world, self.position, is_ominous));
+        let spawned = self.trial_spawner.lock().ok().and_then(|mut spawner| {
+            spawner.tick_server(world, self.position, is_ominous, current_state)
+        });
         if let Some(spawned) = spawned {
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),

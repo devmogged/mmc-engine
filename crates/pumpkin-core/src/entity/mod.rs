@@ -22,7 +22,6 @@ use living::LivingEntity;
 use player::Player;
 use projectile_deflection::ProjectileDeflection;
 use pumpkin_data::BlockState;
-use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::blocks_movement;
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -179,34 +178,71 @@ pub fn install_interaction_leash_shear_commit(hook: LeashShearCommit) -> bool {
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 const MAX_INTERNED_SCOREBOARD_TAGS: usize = 4096;
+/// Sentinel stored in `Entity::inline_scoreboard_tag` when tags overflow to `scoreboard_tags`.
+const SCOREBOARD_TAG_OVERFLOW: u16 = u16::MAX;
 
-static SCOREBOARD_TAG_INTERNER: std::sync::LazyLock<
-    std::sync::RwLock<rustc_hash::FxHashSet<Arc<str>>>,
-> = std::sync::LazyLock::new(|| std::sync::RwLock::new(rustc_hash::FxHashSet::default()));
+struct ScoreboardTagTable {
+    by_name: rustc_hash::FxHashMap<Arc<str>, u16>,
+    by_id: Vec<Arc<str>>,
+}
 
-fn intern_scoreboard_tag(tag: &str) -> Arc<str> {
+static SCOREBOARD_TAG_TABLE: std::sync::LazyLock<std::sync::RwLock<ScoreboardTagTable>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::RwLock::new(ScoreboardTagTable {
+            by_name: rustc_hash::FxHashMap::default(),
+            by_id: Vec::new(),
+        })
+    });
+
+/// Interns `tag` and returns `(arc, Some(id))` where `id` is `1..=MAX_INTERNED_SCOREBOARD_TAGS`,
+/// or `(Arc::from(tag), None)` when the interner table is full.
+fn intern_scoreboard_tag_with_id(tag: &str) -> (Arc<str>, Option<u16>) {
     {
-        let guard = SCOREBOARD_TAG_INTERNER
+        let guard = SCOREBOARD_TAG_TABLE
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(interned) = guard.get(tag) {
-            return Arc::clone(interned);
+        if let Some(&id) = guard.by_name.get(tag) {
+            return (Arc::clone(&guard.by_id[usize::from(id - 1)]), Some(id));
         }
-        if guard.len() >= MAX_INTERNED_SCOREBOARD_TAGS {
-            return Arc::from(tag);
+        if guard.by_id.len() >= MAX_INTERNED_SCOREBOARD_TAGS {
+            return (Arc::from(tag), None);
         }
     }
-    let mut guard = SCOREBOARD_TAG_INTERNER
+    let mut guard = SCOREBOARD_TAG_TABLE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(interned) = guard.get(tag) {
-        return Arc::clone(interned);
+    if let Some(&id) = guard.by_name.get(tag) {
+        return (Arc::clone(&guard.by_id[usize::from(id - 1)]), Some(id));
     }
     let arc: Arc<str> = Arc::from(tag);
-    if guard.len() < MAX_INTERNED_SCOREBOARD_TAGS {
-        guard.insert(Arc::clone(&arc));
+    if guard.by_id.len() < MAX_INTERNED_SCOREBOARD_TAGS {
+        let id = (guard.by_id.len() + 1) as u16;
+        guard.by_id.push(Arc::clone(&arc));
+        guard.by_name.insert(Arc::clone(&arc), id);
+        return (arc, Some(id));
     }
-    arc
+    (arc, None)
+}
+
+fn lookup_scoreboard_tag_id(tag: &str) -> Option<u16> {
+    let guard = SCOREBOARD_TAG_TABLE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.by_name.get(tag).copied()
+}
+
+fn resolve_scoreboard_tag_id(id: u16) -> Option<Arc<str>> {
+    if id == 0 || id == SCOREBOARD_TAG_OVERFLOW {
+        return None;
+    }
+    let guard = SCOREBOARD_TAG_TABLE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.by_id.get(usize::from(id - 1)).cloned()
+}
+
+fn intern_scoreboard_tag(tag: &str) -> Arc<str> {
+    intern_scoreboard_tag_with_id(tag).0
 }
 
 /// Vanilla `MoverType`, for the movers that move differently.
@@ -2320,6 +2356,7 @@ pub(crate) const INTERNAL_FLAG_HAS_VEHICLE: u16 = 1 << 6;
 pub(crate) const INTERNAL_FLAG_HAS_PORTAL_MANAGER: u16 = 1 << 7;
 pub(crate) const INTERNAL_FLAG_HAS_SCOREBOARD_TAGS: u16 = 1 << 8;
 pub(crate) const INTERNAL_FLAG_HAS_MOVEMENT_MULTIPLIER: u16 = 1 << 9;
+pub(crate) const INTERNAL_FLAG_HAS_CUSTOM_DATA: u16 = 1 << 10;
 
 pub struct Entity {
     /// A unique identifier for the entity
@@ -2354,6 +2391,8 @@ pub struct Entity {
     pub(crate) sleep_start_tick: std::sync::atomic::AtomicU64,
     /// Scheduled `sleep_tick` wake target while sleeping (`u64::MAX` = no timer).
     pub(crate) sleep_wake_tick: std::sync::atomic::AtomicU64,
+    /// Section block-change generation recorded when this entity entered sleep.
+    pub(crate) sleep_block_gen: std::sync::atomic::AtomicU64,
     /// Whether this sleeping entity also requires player proximity checks (XP orbs).
     /// Index in `World`'s current `entities` snapshot while sleeping, or `u32::MAX`.
     pub(crate) sleep_idx: std::sync::atomic::AtomicU32,
@@ -2444,9 +2483,6 @@ pub struct Entity {
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
 
-    pub current_biome: AtomicCell<&'static Biome>,
-    pub last_biome_update_pos: AtomicCell<BlockPos>,
-
     pub portal_cooldown: AtomicU32,
 
     /// Custom name for the entity
@@ -2457,8 +2493,10 @@ pub struct Entity {
     pub silent: AtomicBool,
     pub air_supply: AtomicI32,
     pub has_no_gravity: AtomicBool,
-    /// Fast-path flag indicating whether `scoreboard_tags` is non-empty.
-    /// Dedicated lazy container so tagging an entity never materializes `EntityCold`.
+    /// Inline single interned scoreboard tag ID: `0` = none, `1..=4096` = single interned tag,
+    /// `u16::MAX` = spilled to `scoreboard_tags` (2+ tags or uninterned tag).
+    inline_scoreboard_tag: AtomicU16,
+    /// Dedicated lazy overflow container for entities carrying multiple tags.
     scoreboard_tags: std::sync::OnceLock<Box<std::sync::Mutex<Vec<Arc<str>>>>>,
     /// The data send in the Entity Spawn packet
     pub data: AtomicI32,
@@ -2655,6 +2693,7 @@ impl Entity {
     /// Returns the entity's persistent custom data lock, initializing cold storage if needed.
     #[inline]
     pub fn custom_data(&self) -> &std::sync::Mutex<NbtCompound> {
+        self.set_internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, true, Ordering::Release);
         &self.cold_or_init().custom_data
     }
 
@@ -2678,17 +2717,20 @@ impl Entity {
 
     fn replace_custom_data(&self, persisted: NbtCompound) {
         self.host_tag.store(0, Ordering::Release);
-        if !persisted.is_empty() {
+        if persisted.is_empty() {
+            if let Some(custom_data_lock) = self.custom_data_if_present() {
+                custom_data_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .child_tags
+                    .clear();
+            }
+            self.set_internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, false, Ordering::Release);
+        } else {
             *self
                 .custom_data()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = persisted;
-        } else if let Some(custom_data_lock) = self.custom_data_if_present() {
-            custom_data_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .child_tags
-                .clear();
         }
     }
 
@@ -2838,10 +2880,6 @@ impl Entity {
 
         let bounding_box_size = Self::type_dimensions(entity_type);
 
-        let current_biome = world
-            .level
-            .get_biome(&BlockPos::new(floor_x, floor_y, floor_z));
-
         let bounding_box = EntityBoundingBox::new(Self::make_bounding_box(
             entity_type,
             position,
@@ -2880,6 +2918,7 @@ impl Entity {
             internal_flags: AtomicU16::new(0),
             sleep_start_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_wake_tick: std::sync::atomic::AtomicU64::new(u64::MAX),
+            sleep_block_gen: std::sync::atomic::AtomicU64::new(u64::MAX),
             sleep_idx: std::sync::atomic::AtomicU32::new(u32::MAX),
             host_tag: std::sync::atomic::AtomicU32::new(0),
             sneaking: AtomicBool::new(false),
@@ -2929,8 +2968,6 @@ impl Entity {
             next_step: AtomicCell::new(1.0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
-            current_biome: AtomicCell::new(current_biome),
-            last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
             custom_name: ArcSwap::new(empty_custom_name()),
             custom_name_visible: AtomicBool::new(false),
@@ -2938,6 +2975,7 @@ impl Entity {
             silent: AtomicBool::new(false),
             air_supply: AtomicI32::new(breath::MAX_AIR),
             has_no_gravity: AtomicBool::new(false),
+            inline_scoreboard_tag: AtomicU16::new(0),
             scoreboard_tags: std::sync::OnceLock::new(),
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
@@ -3019,8 +3057,8 @@ impl Entity {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(idx);
+                world.entity_wake_gen.fetch_add(1, Ordering::Release);
             }
-            world.entity_wake_gen.fetch_add(1, Ordering::Release);
             world.entity_tracker.wake_entity(self.entity_id);
         }
     }
@@ -3067,10 +3105,6 @@ impl Entity {
     /// Called when the entity changes dimensions (e.g., through a nether portal).
     pub fn set_world(&self, world: Arc<World>) {
         let _mutation = self.checkpoint_mutation();
-        let block_pos = self.block_pos.load();
-        let biome = world.level.get_rough_biome(&block_pos);
-        self.current_biome.store(biome);
-        self.last_biome_update_pos.store(block_pos);
         self.bounding_box.store_in(
             &world.entity_index,
             self.entity_id,
@@ -3277,13 +3311,39 @@ impl Entity {
 
     pub fn add_scoreboard_tag(&self, tag: &str) -> bool {
         let _mutation = self.checkpoint_mutation();
+        let (arc, maybe_id) = intern_scoreboard_tag_with_id(tag);
+        if let Some(id) = maybe_id {
+            let current = self.inline_scoreboard_tag.load(Ordering::Acquire);
+            if current == id {
+                return false;
+            }
+            if current == 0
+                && self
+                    .inline_scoreboard_tag
+                    .compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                self.set_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, true, Ordering::Release);
+                return true;
+            }
+        }
         let mut tags = self
             .scoreboard_tags_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = self
+            .inline_scoreboard_tag
+            .swap(SCOREBOARD_TAG_OVERFLOW, Ordering::AcqRel);
+        if prev != 0
+            && prev != SCOREBOARD_TAG_OVERFLOW
+            && let Some(existing) = resolve_scoreboard_tag_id(prev)
+            && !tags.iter().any(|t| t.as_ref() == existing.as_ref())
+        {
+            tags.push(existing);
+        }
         if tags.len() < MAX_SCOREBOARD_TAGS && !tags.iter().any(|existing| existing.as_ref() == tag)
         {
-            tags.push(intern_scoreboard_tag(tag));
+            tags.push(arc);
             self.set_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, true, Ordering::Release);
             true
         } else {
@@ -3299,6 +3359,22 @@ impl Entity {
             return false;
         }
         let _mutation = self.checkpoint_mutation();
+        let inline = self.inline_scoreboard_tag.load(Ordering::Acquire);
+        if inline != SCOREBOARD_TAG_OVERFLOW {
+            if inline == 0 {
+                return false;
+            }
+            if lookup_scoreboard_tag_id(tag) == Some(inline)
+                && self
+                    .inline_scoreboard_tag
+                    .compare_exchange(inline, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                self.set_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, false, Ordering::Release);
+                return true;
+            }
+            return false;
+        }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
             return false;
         };
@@ -3326,6 +3402,10 @@ impl Entity {
         if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return false;
         }
+        let inline = self.inline_scoreboard_tag.load(Ordering::Acquire);
+        if inline != SCOREBOARD_TAG_OVERFLOW {
+            return inline != 0 && lookup_scoreboard_tag_id(tag) == Some(inline);
+        }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
             return false;
         };
@@ -3340,6 +3420,12 @@ impl Entity {
     pub fn scoreboard_tags_snapshot(&self) -> Vec<String> {
         if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return Vec::new();
+        }
+        let inline = self.inline_scoreboard_tag.load(Ordering::Acquire);
+        if inline != SCOREBOARD_TAG_OVERFLOW {
+            return resolve_scoreboard_tag_id(inline)
+                .map(|tag| vec![tag.as_ref().to_owned()])
+                .unwrap_or_default();
         }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
             return Vec::new();
@@ -3357,6 +3443,13 @@ impl Entity {
         if !self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
             return;
         }
+        let inline = self.inline_scoreboard_tag.load(Ordering::Acquire);
+        if inline != SCOREBOARD_TAG_OVERFLOW {
+            if let Some(tag) = resolve_scoreboard_tag_id(inline) {
+                out.extend(std::iter::once(tag.as_ref().to_owned()));
+            }
+            return;
+        }
         let Some(tags_lock) = self.scoreboard_tags.get() else {
             return;
         };
@@ -3369,6 +3462,13 @@ impl Entity {
     /// Copies all scoreboard tags from `source` onto this entity.
     pub fn copy_scoreboard_tags_from(&self, source: &Self) {
         if !source.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
+            return;
+        }
+        let src_inline = source.inline_scoreboard_tag.load(Ordering::Acquire);
+        if src_inline != SCOREBOARD_TAG_OVERFLOW {
+            if let Some(tag) = resolve_scoreboard_tag_id(src_inline) {
+                self.add_scoreboard_tag(tag.as_ref());
+            }
             return;
         }
         let Some(src_lock) = source.scoreboard_tags.get() else {
@@ -3384,6 +3484,16 @@ impl Entity {
             .scoreboard_tags_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = self
+            .inline_scoreboard_tag
+            .swap(SCOREBOARD_TAG_OVERFLOW, Ordering::AcqRel);
+        if prev != 0
+            && prev != SCOREBOARD_TAG_OVERFLOW
+            && let Some(existing) = resolve_scoreboard_tag_id(prev)
+            && !dst_tags.iter().any(|t| t.as_ref() == existing.as_ref())
+        {
+            dst_tags.push(existing);
+        }
         for tag in src_tags.iter() {
             if dst_tags.len() >= MAX_SCOREBOARD_TAGS {
                 break;
@@ -3649,11 +3759,6 @@ impl Entity {
                 let new_block_pos = Vector3::new(floor_x, floor_y, floor_z);
                 let new_bp = BlockPos(new_block_pos);
                 self.block_pos.store(new_bp);
-
-                let world = self.world.load();
-                let biome = world.level.get_rough_biome(&new_bp);
-                self.current_biome.store(biome);
-                self.last_biome_update_pos.store(new_bp);
 
                 let sx = get_section_cord(floor_x);
                 let sy = get_section_cord(floor_y);
@@ -4368,22 +4473,29 @@ impl Entity {
     /// Vanilla `applyEffectsFromBlocks`: `stepOn` for the block under the feet, then the blocks
     /// the entity is inside. Returns whether the eyes are inside a suffocating block.
     // TODO: vanilla checks the blocks along every move of the tick, not only the final box.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "mirrors vanilla applyEffectsFromBlocks with single-chunk block scan"
+    )]
     pub fn apply_effects_from_blocks(&self, caller: &dyn EntityBase) -> bool {
         if !caller.is_affected_by_blocks() {
             return false;
         }
 
-        let world = self.world.load_full();
+        let world = self.world.load();
         if self.on_ground.load(Ordering::Relaxed) {
             let effect_pos = self.get_on_pos_legacy();
             let (effect_block, effect_state) = world.get_block_and_state(&effect_pos);
-            world.block_registry.on_entity_step(
-                effect_block,
-                &world,
-                caller,
-                &effect_pos,
-                effect_state,
-            );
+            if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(effect_block.id) {
+                let world_arc = self.world.load_full();
+                pumpkin_block.on_entity_step(crate::block::OnEntityStepArgs {
+                    world: &world_arc,
+                    block: effect_block,
+                    state: effect_state,
+                    position: &effect_pos,
+                    entity: caller,
+                });
+            }
         }
 
         let bounding_box = self.bounding_box.load();
@@ -4408,49 +4520,63 @@ impl Entity {
         // `isAffectedByBlocks` still runs block-inside effects (e.g. Vex).
         let can_suffocate = !self.no_physics.load(Relaxed);
         let mut suffocating = false;
-        let world = self.world.load();
         let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
             let block = Block::from_state_id(state_id);
             let state = BlockState::from_id(state_id);
 
-            let check_suffocation = can_suffocate
+            if can_suffocate
                 && !suffocating
                 && state.is_suffocating()
-                && self.pass_through_block.load() != Some(block.id.as_u16());
+                && self.pass_through_block.load() != Some(block.id.as_u16())
+            {
+                World::check_collision(
+                    &bounding_box,
+                    pos,
+                    state,
+                    true,
+                    |collision_shape: &BoundingBox| {
+                        if collision_shape.intersects(&eye_level_box) {
+                            suffocating = true;
+                        }
+                    },
+                );
+            }
 
-            World::check_collision(
-                &bounding_box,
-                pos,
-                state,
-                check_suffocation,
-                |collision_shape: &BoundingBox| {
-                    if collision_shape.intersects(&eye_level_box) {
-                        suffocating = true;
-                    }
-                },
-            );
-
-            let collision_shape = if block == &Block::POWDER_SNOW {
+            let is_powder_snow = block == &Block::POWDER_SNOW;
+            let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
+            if !is_powder_snow && pumpkin_block.is_none() {
+                return;
+            }
+            let collision_shape = if is_powder_snow {
                 crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
+            } else if let Some(pumpkin_block) = pumpkin_block {
+                pumpkin_block.get_inside_collision_shape(
+                    crate::block::GetInsideCollisionShapeArgs {
+                        world: &world,
+                        block,
+                        state,
+                        position: &pos,
+                    },
+                )
             } else {
-                world
-                    .block_registry
-                    .get_inside_collision_shape(block, &world, state, &pos)
+                BoundingBox::full_block()
             };
 
             if bounding_box.intersects(&collision_shape.at_pos(pos)) {
-                if block == &Block::POWDER_SNOW {
+                if is_powder_snow {
                     self.is_in_powder_snow.store(true, Relaxed);
                 }
-                if let Some(server_arc) = world.server.upgrade() {
-                    world.block_registry.on_entity_collision(
+                if let Some(pumpkin_block) = pumpkin_block
+                    && let Some(server_arc) = world.server.upgrade()
+                {
+                    pumpkin_block.on_entity_collision(crate::block::OnEntityCollisionArgs {
+                        server: &server_arc,
+                        world: &world,
                         block,
-                        &world,
-                        caller,
-                        &pos,
                         state,
-                        &server_arc,
-                    );
+                        position: &pos,
+                        entity: caller,
+                    });
                 }
             }
         };
@@ -4508,43 +4634,58 @@ impl Entity {
             let block = Block::from_state_id(state_id);
             let state = BlockState::from_id(state_id);
 
-            let check_suffocation = !suffocating
+            if !suffocating
                 && state.is_suffocating()
-                && self.pass_through_block.load() != Some(block.id.as_u16());
+                && self.pass_through_block.load() != Some(block.id.as_u16())
+            {
+                World::check_collision(
+                    &bounding_box,
+                    pos,
+                    state,
+                    true,
+                    |collision_shape: &BoundingBox| {
+                        if collision_shape.intersects(&eye_level_box) {
+                            suffocating = true;
+                        }
+                    },
+                );
+            }
 
-            World::check_collision(
-                &bounding_box,
-                pos,
-                state,
-                check_suffocation,
-                |collision_shape: &BoundingBox| {
-                    if collision_shape.intersects(&eye_level_box) {
-                        suffocating = true;
-                    }
-                },
-            );
-
-            let collision_shape = if block == &Block::POWDER_SNOW {
+            let is_powder_snow = block == &Block::POWDER_SNOW;
+            let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
+            if !is_powder_snow && pumpkin_block.is_none() {
+                return;
+            }
+            let collision_shape = if is_powder_snow {
                 crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
+            } else if let Some(pumpkin_block) = pumpkin_block {
+                pumpkin_block.get_inside_collision_shape(
+                    crate::block::GetInsideCollisionShapeArgs {
+                        world: &world,
+                        block,
+                        state,
+                        position: &pos,
+                    },
+                )
             } else {
-                world
-                    .block_registry
-                    .get_inside_collision_shape(block, &world, state, &pos)
+                BoundingBox::full_block()
             };
 
             if bounding_box.intersects(&collision_shape.at_pos(pos)) {
-                if block == &Block::POWDER_SNOW {
+                if is_powder_snow {
                     self.is_in_powder_snow.store(true, Relaxed);
                 }
-                if let Some(server_arc) = world.server.upgrade() {
-                    world.block_registry.on_entity_collision(
+                if let Some(pumpkin_block) = pumpkin_block
+                    && let Some(server_arc) = world.server.upgrade()
+                {
+                    pumpkin_block.on_entity_collision(crate::block::OnEntityCollisionArgs {
+                        server: &server_arc,
+                        world: &world,
                         block,
-                        &world,
-                        caller,
-                        &pos,
                         state,
-                        &server_arc,
-                    );
+                        position: &pos,
+                        entity: caller,
+                    });
                 }
             }
         };
@@ -4790,7 +4931,8 @@ impl Entity {
                     return;
                 }
 
-                let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
+                let mut fluid_velo =
+                    world.get_fluid_velocity_with_state_id(pos, Some(state_id), fluid, &state);
 
                 let height = if can_swim {
                     fluid_height[i]
@@ -9670,6 +9812,9 @@ impl Entity {
         key: &str,
         f: impl FnOnce(&NbtTag) -> R,
     ) -> Option<R> {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, Ordering::Acquire) {
+            return None;
+        }
         let custom_data = self
             .custom_data_if_present()?
             .lock()
@@ -9683,9 +9828,14 @@ impl Entity {
     }
 
     pub fn remove_custom_data(&self, namespace: &str, key: &str) {
+        if !self.internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, Ordering::Acquire) {
+            return;
+        }
         let _mutation = self.checkpoint_mutation();
-        let mut custom_data = self
-            .custom_data()
+        let Some(custom_data_lock) = self.custom_data_if_present() else {
+            return;
+        };
+        let mut custom_data = custom_data_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -9698,6 +9848,9 @@ impl Entity {
         };
         if remove_ns {
             custom_data.child_tags.remove(namespace);
+            if custom_data.is_empty() {
+                self.set_internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, false, Ordering::Release);
+            }
         }
         self.host_tag.store(0, Ordering::Release);
     }
@@ -9705,9 +9858,18 @@ impl Entity {
     pub fn has_custom_data(&self, namespace: &str, key: &str) -> bool {
         self.with_custom_data(namespace, key, |_| ()).is_some()
     }
+
+    #[inline]
+    pub(crate) fn has_any_custom_data(&self) -> bool {
+        self.internal_flag(INTERNAL_FLAG_HAS_CUSTOM_DATA, Ordering::Acquire)
+    }
 }
 
 impl Entity {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "serializes all vanilla entity NBT fields in one method"
+    )]
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let position = self.pos.load();
         nbt.put_string(
@@ -9782,21 +9944,29 @@ impl Entity {
             nbt.put_bool("HasVisualFire", true);
         }
 
-        if self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire)
-            && let Some(tags_lock) = self.scoreboard_tags.get()
-        {
-            let tags = tags_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !tags.is_empty() {
-                nbt.put(
-                    "Tags",
-                    NbtTag::List(
-                        tags.iter()
-                            .map(|tag| NbtTag::String(tag.as_ref().into()))
-                            .collect(),
-                    ),
-                );
+        if self.internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::Acquire) {
+            let inline = self.inline_scoreboard_tag.load(Ordering::Acquire);
+            if inline != SCOREBOARD_TAG_OVERFLOW {
+                if let Some(tag) = resolve_scoreboard_tag_id(inline) {
+                    nbt.put(
+                        "Tags",
+                        NbtTag::List(vec![NbtTag::String(tag.as_ref().into())]),
+                    );
+                }
+            } else if let Some(tags_lock) = self.scoreboard_tags.get() {
+                let tags = tags_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !tags.is_empty() {
+                    nbt.put(
+                        "Tags",
+                        NbtTag::List(
+                            tags.iter()
+                                .map(|tag| NbtTag::String(tag.as_ref().into()))
+                                .collect(),
+                        ),
+                    );
+                }
             }
         }
 
@@ -9884,6 +10054,10 @@ impl Entity {
         self.read_nbt_with_max_air_supply(nbt, breath::MAX_AIR);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "deserializes all vanilla entity NBT fields in one method"
+    )]
     fn read_nbt_with_max_air_supply(&self, nbt: &NbtCompound, max_air_supply: i32) {
         let _mutation = self.checkpoint_mutation();
         self.read_placement_nbt(nbt);
@@ -9944,42 +10118,76 @@ impl Entity {
         self.replace_custom_data(Self::persisted_custom_data(nbt));
 
         if let Some(tag_list) = nbt.get_list("Tags") {
-            if tag_list.is_empty() {
-                if self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel)
-                    && let Some(tags_lock) = self.scoreboard_tags.get()
-                {
-                    tags_lock
+            let mut extracted = tag_list.iter().filter_map(|tag| tag.extract_string());
+            match (extracted.next(), extracted.next()) {
+                (None, _) => {
+                    self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel);
+                    let prev = self.inline_scoreboard_tag.swap(0, Ordering::AcqRel);
+                    if prev == SCOREBOARD_TAG_OVERFLOW
+                        && let Some(tags_lock) = self.scoreboard_tags.get()
+                    {
+                        tags_lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clear();
+                    }
+                }
+                (Some(first), None) => {
+                    let (arc, maybe_id) = intern_scoreboard_tag_with_id(first);
+                    if let Some(id) = maybe_id
+                        && self.inline_scoreboard_tag.load(Ordering::Acquire)
+                            != SCOREBOARD_TAG_OVERFLOW
+                    {
+                        self.inline_scoreboard_tag.store(id, Ordering::Release);
+                    } else {
+                        let mut tags = self
+                            .scoreboard_tags_or_init()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tags.clear();
+                        tags.push(arc);
+                        self.inline_scoreboard_tag
+                            .store(SCOREBOARD_TAG_OVERFLOW, Ordering::Release);
+                    }
+                    self.set_internal_flag(
+                        INTERNAL_FLAG_HAS_SCOREBOARD_TAGS,
+                        true,
+                        Ordering::Release,
+                    );
+                }
+                (Some(first), Some(second)) => {
+                    let mut tags = self
+                        .scoreboard_tags_or_init()
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clear();
-                }
-            } else {
-                let mut tags = self
-                    .scoreboard_tags_or_init()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tags.clear();
-                for tag in tag_list.iter().filter_map(|tag| tag.extract_string()) {
-                    if tags.len() >= MAX_SCOREBOARD_TAGS {
-                        break;
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    tags.clear();
+                    for tag in [first, second].into_iter().chain(extracted) {
+                        if tags.len() >= MAX_SCOREBOARD_TAGS {
+                            break;
+                        }
+                        if !tags.iter().any(|existing| existing.as_ref() == tag) {
+                            tags.push(intern_scoreboard_tag(tag));
+                        }
                     }
-                    if !tags.iter().any(|existing| existing.as_ref() == tag) {
-                        tags.push(intern_scoreboard_tag(tag));
-                    }
+                    self.inline_scoreboard_tag
+                        .store(SCOREBOARD_TAG_OVERFLOW, Ordering::Release);
+                    self.set_internal_flag(
+                        INTERNAL_FLAG_HAS_SCOREBOARD_TAGS,
+                        !tags.is_empty(),
+                        Ordering::Release,
+                    );
                 }
-                self.set_internal_flag(
-                    INTERNAL_FLAG_HAS_SCOREBOARD_TAGS,
-                    !tags.is_empty(),
-                    Ordering::Release,
-                );
             }
-        } else if self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel)
-            && let Some(tags_lock) = self.scoreboard_tags.get()
-        {
-            tags_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+        } else if self.clear_internal_flag(INTERNAL_FLAG_HAS_SCOREBOARD_TAGS, Ordering::AcqRel) {
+            let prev = self.inline_scoreboard_tag.swap(0, Ordering::AcqRel);
+            if prev == SCOREBOARD_TAG_OVERFLOW
+                && let Some(tags_lock) = self.scoreboard_tags.get()
+            {
+                tags_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+            }
         }
 
         if let Some(team_name) = nbt.get_string("Team") {

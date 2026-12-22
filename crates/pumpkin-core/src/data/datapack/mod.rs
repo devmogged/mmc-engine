@@ -167,6 +167,7 @@ pub struct DatapackManager {
     generation: AtomicU64,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
+    has_tick_functions: std::sync::atomic::AtomicBool,
     #[cfg(feature = "gametest")]
     test_instances: RwLock<TestInstanceRegistry>,
     context_int_providers: RwLock<ContextProviderRegistry>,
@@ -326,6 +327,7 @@ impl DatapackManager {
             generation: AtomicU64::new(0),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
+            has_tick_functions: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "gametest")]
             test_instances: RwLock::new(HashMap::new()),
             context_int_providers: RwLock::new(HashMap::new()),
@@ -471,10 +473,15 @@ impl DatapackManager {
             .functions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_functions;
+        let has_tick = all_function_tags
+            .get("minecraft:tick")
+            .is_some_and(|entries| !entries.is_empty());
         *self
             .function_tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
+        self.has_tick_functions
+            .store(has_tick, std::sync::atomic::Ordering::Release);
         #[cfg(feature = "gametest")]
         let _ = std::mem::replace(
             &mut *self
@@ -1717,6 +1724,14 @@ impl DatapackManager {
     }
 
     /// Runs every line of a function or function tag; also the single place chains are bounded.
+    /// Lock-free check for whether `#minecraft:tick` has any functions registered.
+    #[inline]
+    #[must_use]
+    pub fn has_tick_functions(&self) -> bool {
+        self.has_tick_functions
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn execute_function(
         &self,
         server: &Arc<Server>,

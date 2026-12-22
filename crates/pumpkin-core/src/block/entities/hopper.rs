@@ -297,12 +297,8 @@ impl BlockEntity for HopperBlockEntity {
                 Some(current.wrapping_sub(1).max(0))
             })
             .unwrap_or_else(|current| current);
-        if previous.wrapping_sub(1) <= 0
-            && properties.enabled
-            && let Some(entity) = world.get_block_entity(&self.position)
-            && let Some(hopper) = entity.as_any().downcast_ref::<Self>()
-        {
-            hopper.try_move_items(properties, world, |hopper| hopper.suck_in_items(world));
+        if previous.wrapping_sub(1) <= 0 && properties.enabled {
+            self.try_move_items(properties, world, |hopper| hopper.suck_in_items(world));
         }
     }
 

@@ -752,6 +752,9 @@ impl EnchantmentHelper {
     }
 
     pub fn stop_stale_location_effects(caller: &dyn EntityBase, living: &LivingEntity) {
+        if !living.has_location_effects() {
+            return;
+        }
         let mut active_slots: Vec<EquipmentSlot> = Vec::new();
         {
             let active = living
@@ -798,6 +801,9 @@ impl EnchantmentHelper {
     }
 
     pub fn stop_location_based_effects(living: &LivingEntity) {
+        if !living.has_location_effects() {
+            return;
+        }
         let slots: Vec<EquipmentSlot> = living
             .active_location_effects
             .lock()
@@ -819,19 +825,26 @@ impl EnchantmentHelper {
         slot: &EquipmentSlot,
         filter: impl Fn(&ActiveLocationEffectKey, &'static Enchantment) -> bool,
     ) {
+        if !living.has_location_effects() {
+            return;
+        }
         let mut stopped = Vec::new();
-        living
+        let mut active = living
             .active_location_effects
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|key, enchantment| {
-                if key.0 == *slot && filter(key, enchantment) {
-                    stopped.push((key.2, *enchantment));
-                    false
-                } else {
-                    true
-                }
-            });
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|key, enchantment| {
+            if key.0 == *slot && filter(key, enchantment) {
+                stopped.push((key.2, *enchantment));
+                false
+            } else {
+                true
+            }
+        });
+        if active.is_empty() {
+            living.set_has_location_effects(false);
+        }
+        drop(active);
         for (index, enchantment) in stopped {
             if let Some(conditional) = enchantment.effects.location_changed.get(index) {
                 Self::deactivate_location_effect(&conditional.effect, living, slot);
@@ -883,6 +896,7 @@ impl EnchantmentHelper {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(key, enchantment);
+                    living.set_has_location_effects(true);
                 }
                 Self::apply_location_effect(
                     &conditional.effect,
@@ -893,11 +907,15 @@ impl EnchantmentHelper {
                     !was_active,
                 );
             } else {
-                let removed = living
+                let mut active = living
                     .active_location_effects
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&key);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let removed = active.remove(&key);
+                if active.is_empty() {
+                    living.set_has_location_effects(false);
+                }
+                drop(active);
                 if removed.is_some() {
                     Self::deactivate_location_effect(&conditional.effect, living, slot);
                 }

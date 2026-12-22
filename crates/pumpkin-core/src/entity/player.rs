@@ -8404,9 +8404,10 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (&slot_idx, eq_slot) in self.inventory.equipment_slots.iter() {
-                let stack = equipment.get(eq_slot);
-                if needs_tick(&stack) {
-                    candidates.push((slot_idx, stack));
+                if let Some(stack) = equipment.get_ref(eq_slot)
+                    && needs_tick(stack)
+                {
+                    candidates.push((slot_idx, stack.clone()));
                 }
             }
         }

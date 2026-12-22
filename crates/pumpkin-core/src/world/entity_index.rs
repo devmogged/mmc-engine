@@ -36,6 +36,25 @@ fn swap_remove_slot(members: &mut Vec<usize>, slot: usize) {
     }
 }
 
+pub enum SchedulerDelta {
+    Added(usize, Arc<dyn EntityBase>),
+    Removed(usize),
+}
+
+#[derive(Clone, Copy)]
+pub enum AppliedSlotDelta {
+    Added(usize),
+    Removed(usize),
+}
+
+pub enum SchedulerSync {
+    Unchanged,
+    Delta,
+    FullReset,
+}
+
+const MAX_SCHEDULER_DELTAS: usize = 4096;
+
 #[derive(Default)]
 struct EntityStoreInner {
     /// Live entities in exact insertion order; removed entries are tombstoned as `None`.
@@ -43,14 +62,33 @@ struct EntityStoreInner {
     live_count: usize,
     by_id: FxHashMap<i32, usize>,
     by_uuid: FxHashMap<Uuid, usize>,
+    scheduler_synced: bool,
+    scheduler_reset: bool,
+    scheduler_deltas: Vec<SchedulerDelta>,
 }
 
 impl EntityStoreInner {
+    #[inline]
+    fn mark_scheduler_reset(&mut self) {
+        if self.scheduler_synced {
+            self.scheduler_reset = true;
+            self.scheduler_deltas.clear();
+        }
+    }
+
     fn push(&mut self, entity: Arc<dyn EntityBase>) {
         let slot = self.entries.len();
         let base = entity.get_entity();
         self.by_id.insert(base.entity_id, slot);
         self.by_uuid.entry(base.entity_uuid).or_insert(slot);
+        if self.scheduler_synced && !self.scheduler_reset {
+            if self.scheduler_deltas.len() >= MAX_SCHEDULER_DELTAS {
+                self.mark_scheduler_reset();
+            } else {
+                self.scheduler_deltas
+                    .push(SchedulerDelta::Added(slot, Arc::clone(&entity)));
+            }
+        }
         self.entries.push(Some(entity));
         self.live_count += 1;
     }
@@ -67,6 +105,13 @@ impl EntityStoreInner {
             self.by_uuid.remove(&uuid);
         }
         self.live_count = self.live_count.saturating_sub(1);
+        if self.scheduler_synced && !self.scheduler_reset {
+            if self.scheduler_deltas.len() >= MAX_SCHEDULER_DELTAS {
+                self.mark_scheduler_reset();
+            } else {
+                self.scheduler_deltas.push(SchedulerDelta::Removed(slot));
+            }
+        }
         Some((id, uuid))
     }
 
@@ -82,6 +127,7 @@ impl EntityStoreInner {
             }
         }
         self.live_count = self.entries.len();
+        self.mark_scheduler_reset();
     }
 
     fn maybe_compact(&mut self) {
@@ -89,6 +135,7 @@ impl EntityStoreInner {
             self.entries.clear();
             self.by_id.clear();
             self.by_uuid.clear();
+            self.mark_scheduler_reset();
         } else if self.entries.len() >= STORE_COMPACT_MIN_SLOTS
             && self.live_count * 2 <= self.entries.len()
         {
@@ -172,6 +219,63 @@ impl EntityStore {
         self.load_full()
     }
 
+    /// Synchronises a scheduler's slot mirror against this store in O(delta) time,
+    /// avoiding a full `Arc<Vec<_>>` snapshot clone on every spawn or despawn.
+    pub(crate) fn sync_scheduler_slots(
+        &self,
+        slots: &mut Vec<Option<Arc<dyn EntityBase>>>,
+        last_gen: &mut u64,
+        out_deltas: &mut Vec<AppliedSlotDelta>,
+    ) -> SchedulerSync {
+        out_deltas.clear();
+        let current_gen = self.generation();
+        if current_gen == *last_gen {
+            return SchedulerSync::Unchanged;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let gen_locked = self.generation();
+        *last_gen = gen_locked;
+        if !inner.scheduler_synced || inner.scheduler_reset {
+            slots.clear();
+            slots.extend(inner.entries.iter().cloned());
+            inner.scheduler_deltas.clear();
+            inner.scheduler_reset = false;
+            inner.scheduler_synced = true;
+            return SchedulerSync::FullReset;
+        }
+        let raw_deltas = std::mem::take(&mut inner.scheduler_deltas);
+        drop(inner);
+        out_deltas.reserve(raw_deltas.len());
+        let mut displaced: Vec<Arc<dyn EntityBase>> = Vec::new();
+        for delta in raw_deltas {
+            match delta {
+                SchedulerDelta::Added(slot, entity) => {
+                    if slot >= slots.len() {
+                        slots.resize(slot + 1, None);
+                    }
+                    if let Some(prev) = slots[slot].replace(entity) {
+                        displaced.push(prev);
+                    }
+                    out_deltas.push(AppliedSlotDelta::Added(slot));
+                }
+                SchedulerDelta::Removed(slot) => {
+                    if slot < slots.len()
+                        && let Some(prev) = slots[slot].take()
+                    {
+                        displaced.push(prev);
+                    }
+                    out_deltas.push(AppliedSlotDelta::Removed(slot));
+                }
+            }
+        }
+        if displaced.len() >= 16
+            && let Some(server) = displaced[0].get_entity().world.load().server.upgrade()
+        {
+            server.compute_pool.spawn(move || drop(displaced));
+        }
+        SchedulerSync::Delta
+    }
+
     /// Replaces the entire entity list (primarily used by unit tests).
     pub fn store(&self, entities: Arc<Registry>) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -179,6 +283,7 @@ impl EntityStore {
         inner.by_id.clear();
         inner.by_uuid.clear();
         inner.live_count = 0;
+        inner.mark_scheduler_reset();
         inner.entries.reserve(entities.len());
         for entity in entities.iter() {
             inner.push(Arc::clone(entity));
@@ -302,6 +407,7 @@ impl EntityStore {
             }
         }
         if !removed.is_empty() {
+            inner.mark_scheduler_reset();
             inner.maybe_compact();
             self.finish_mutation(&inner);
         }
@@ -349,6 +455,7 @@ impl EntityStore {
         inner.by_id.clear();
         inner.by_uuid.clear();
         inner.live_count = 0;
+        inner.mark_scheduler_reset();
         for entity in kept {
             inner.push(entity);
         }

@@ -1106,9 +1106,11 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        let biome = base_entity.current_biome.load();
-        if let Some(cost) = counted_spawn_cost(biome, entity) {
-            self.spawn_potential.add_charge(&entity_pos, cost.charge);
+        if world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some() {
+            let biome = world.level.get_rough_biome(&entity_pos);
+            if let Some(cost) = counted_spawn_cost(biome, entity) {
+                self.spawn_potential.add_charge(&entity_pos, cost.charge);
+            }
         }
         if entity.get_mob().is_some() || entity_type.mob {
             self.local_mob_cap_calculator
@@ -1128,9 +1130,11 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        let biome = base_entity.current_biome.load();
-        if let Some(cost) = counted_spawn_cost(biome, entity) {
-            self.spawn_potential.remove_charge(&entity_pos, cost.charge);
+        if world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some() {
+            let biome = world.level.get_rough_biome(&entity_pos);
+            if let Some(cost) = counted_spawn_cost(biome, entity) {
+                self.spawn_potential.remove_charge(&entity_pos, cost.charge);
+            }
         }
         if entity.get_mob().is_some() || entity_type.mob {
             self.local_mob_cap_calculator
@@ -1143,6 +1147,8 @@ impl SpawnState {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
         let counter = MobCounts::default();
+        let check_spawn_costs =
+            world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some();
         for entity in entities.load().iter() {
             if !counts_toward_spawn_limit(entity.as_ref()) {
                 continue;
@@ -1154,10 +1160,12 @@ impl SpawnState {
                 continue;
             }
             let chunk_pos = base_entity.chunk_pos.load();
-            let entity_pos = base_entity.block_pos.load();
-            let biome = base_entity.current_biome.load();
-            if let Some(cost) = counted_spawn_cost(biome, entity.as_ref()) {
-                potential.add_charge(&entity_pos, cost.charge);
+            if check_spawn_costs {
+                let entity_pos = base_entity.block_pos.load();
+                let biome = world.level.get_rough_biome(&entity_pos);
+                if let Some(cost) = counted_spawn_cost(biome, entity.as_ref()) {
+                    potential.add_charge(&entity_pos, cost.charge);
+                }
             }
             if entity.get_mob().is_some() || entity_type.mob {
                 local_mob_cap.add_mob(chunk_pos, world, category);

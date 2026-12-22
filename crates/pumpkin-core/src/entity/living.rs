@@ -561,6 +561,23 @@ impl LivingEntity {
     const COLD_IMPULSE: u8 = 1 << 3;
     const COLD_AUTO_SPIN: u8 = 1 << 4;
     const COLD_ACTIVE_EFFECTS: u8 = 1 << 5;
+    pub(crate) const COLD_LOCATION_EFFECTS: u8 = 1 << 6;
+
+    #[inline]
+    pub(crate) fn has_location_effects(&self) -> bool {
+        (self.cold_active.load(Ordering::Acquire) & Self::COLD_LOCATION_EFFECTS) != 0
+    }
+
+    #[inline]
+    pub(crate) fn set_has_location_effects(&self, has: bool) {
+        if has {
+            self.cold_active
+                .fetch_or(Self::COLD_LOCATION_EFFECTS, Ordering::Release);
+        } else {
+            self.cold_active
+                .fetch_and(!Self::COLD_LOCATION_EFFECTS, Ordering::Release);
+        }
+    }
 
     #[must_use]
     pub fn has_active_effects(&self) -> bool {
@@ -5025,22 +5042,42 @@ impl LivingEntity {
         let entity = &self.entity;
         let current = entity.air_supply.load(Relaxed);
         let max_air = caller.get_max_air_supply();
-        let water_breathing = self.has_effect(&StatusEffect::WATER_BREATHING)
-            || self.has_effect(&StatusEffect::CONDUIT_POWER);
-        let nautilus_breathing = self.has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
-        let submerged_in_drowning_fluid = entity.is_submerged_in_drowning_fluid();
-        let in_water_bubble_column = entity.is_submerged_in_water()
-            && entity
-                .world
-                .load()
-                .get_block(&entity.get_eye_pos().to_block_pos())
-                == &Block::BUBBLE_COLUMN;
+        if caller.can_breathe_underwater() && current >= max_air {
+            return;
+        }
+        if !entity.touching_water.load(Relaxed) && !entity.touching_native_fluid.load(Relaxed) {
+            if current < max_air {
+                entity.set_air_supply(caller.increase_air_supply(current));
+            }
+            return;
+        }
+        let pos = entity.pos.load();
+        let eye_y = pos.y + entity.get_eye_height();
+        let eye_pos = BlockPos::floored(pos.x, eye_y, pos.z);
+        let world = entity.world.load();
+        let state_id = world.get_block_state_id(&eye_pos);
+        let (fluid, fluid_state) = pumpkin_data::fluid::Fluid::fluid_state_of(state_id);
+        let is_water = fluid.matches_type(&pumpkin_data::fluid::Fluid::WATER);
+        let can_drown = is_water
+            || (fluid.id >= pumpkin_data::fluid::Fluid::VANILLA_COUNT
+                && pumpkin_data::content::fluid_family(fluid.id)
+                    .is_some_and(|family| family.physics.can_drown));
+        let submerged_in_drowning_fluid = can_drown
+            && eye_y
+                <= f64::from(eye_pos.0.y)
+                    + f64::from(world.get_fluid_height(&eye_pos, fluid, &fluid_state));
+        let in_water_bubble_column = is_water
+            && submerged_in_drowning_fluid
+            && Block::from_state_id(state_id) == &Block::BUBBLE_COLUMN;
         if submerged_in_drowning_fluid && !in_water_bubble_column {
+            let water_breathing = self.has_effect(&StatusEffect::WATER_BREATHING)
+                || self.has_effect(&StatusEffect::CONDUIT_POWER);
+            let nautilus_breathing = self.has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
             if !caller.can_breathe_underwater() && !water_breathing && !nautilus_breathing {
                 entity.set_air_supply(caller.mob_decrease_air_supply(current));
                 if self.should_take_drowning_damage() {
                     entity.set_air_supply(0);
-                    entity.world.load().send_entity_status(
+                    world.send_entity_status(
                         entity,
                         EntityStatus::DrownParticles,
                         ActorEventID::None,

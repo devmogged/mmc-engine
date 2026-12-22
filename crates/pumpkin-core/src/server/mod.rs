@@ -478,7 +478,7 @@ impl Server {
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
-        let compute_threads = (cpus / 2).clamp(2, 8);
+        let compute_threads = (cpus / 2).clamp(2, 4);
         let compute_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(compute_threads)
@@ -2469,7 +2469,7 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        self.simulation_pool.install(|| {
+        let run_tick = || {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
             if self.tick_rate_manager.runs_game_elements() {
@@ -2486,7 +2486,12 @@ impl Server {
             }
             self.flush_pending_block_updates();
             Self::resume_player_flushes(&suspended);
-        });
+        };
+        if self.simulation_pool.current_thread_index().is_some() {
+            run_tick();
+        } else {
+            self.simulation_pool.install(run_tick);
+        }
     }
 
     fn flush_pending_block_updates(&self) {
@@ -2529,12 +2534,14 @@ impl Server {
 
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
     pub fn tick_worlds(self: &Arc<Self>) {
-        let source = crate::command::CommandSender::Console
-            .into_source(self)
-            .with_silent();
-        let _ = self
-            .datapack_manager
-            .execute_function(self, &source, "#minecraft:tick");
+        if self.datapack_manager.has_tick_functions() {
+            let source = crate::command::CommandSender::Console
+                .into_source(self)
+                .with_silent();
+            let _ = self
+                .datapack_manager
+                .execute_function(self, &source, "#minecraft:tick");
+        }
 
         self.plugin_manager.tick_loaders(self);
         self.scheduled_functions.tick(
@@ -2595,29 +2602,38 @@ impl Server {
         self.aggregated_tick_times_nanos
             .fetch_add(tick_duration_nanos - old_time, Ordering::Relaxed);
 
-        let target_tick_nanos = self.tick_rate_manager.nanoseconds_per_tick();
-        let idle_nanos = target_tick_nanos.saturating_sub(tick_duration_nanos);
+        let worlds = self.worlds.load();
+        let any_subscribed = worlds.iter().any(|world| {
+            world.players.load().iter().any(|player| {
+                player.subscribed_debug_sample.load(Ordering::Relaxed)
+                    && player.permission_lvl.load() >= pumpkin_util::PermissionLvl::Two
+            })
+        });
+        if any_subscribed {
+            let target_tick_nanos = self.tick_rate_manager.nanoseconds_per_tick();
+            let idle_nanos = target_tick_nanos.saturating_sub(tick_duration_nanos);
 
-        let sample_slice = [
-            tick_duration_nanos.max(target_tick_nanos),
-            tick_duration_nanos,
-            0,
-            idle_nanos,
-        ];
-        let packet = pumpkin_protocol::java::client::play::CDebugSample::new(
-            &sample_slice,
-            pumpkin_protocol::codec::var_int::VarInt(0),
-        );
-        for world in self.worlds.load().iter() {
-            let players = world.players.load();
-            let recipients = players
-                .iter()
-                .filter(|player| {
-                    player.subscribed_debug_sample.load(Ordering::Relaxed)
-                        && player.permission_lvl.load() >= pumpkin_util::PermissionLvl::Two
-                })
-                .filter_map(|player| player.client.java());
-            World::broadcast_java_clients(&packet, recipients);
+            let sample_slice = [
+                tick_duration_nanos.max(target_tick_nanos),
+                tick_duration_nanos,
+                0,
+                idle_nanos,
+            ];
+            let packet = pumpkin_protocol::java::client::play::CDebugSample::new(
+                &sample_slice,
+                pumpkin_protocol::codec::var_int::VarInt(0),
+            );
+            for world in worlds.iter() {
+                let players = world.players.load();
+                let recipients = players
+                    .iter()
+                    .filter(|player| {
+                        player.subscribed_debug_sample.load(Ordering::Relaxed)
+                            && player.permission_lvl.load() >= pumpkin_util::PermissionLvl::Two
+                    })
+                    .filter_map(|player| player.client.java());
+                World::broadcast_java_clients(&packet, recipients);
+            }
         }
     }
 

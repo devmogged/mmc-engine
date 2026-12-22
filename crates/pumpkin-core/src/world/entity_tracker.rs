@@ -1713,7 +1713,7 @@ impl TrackedEntity {
         }
     }
 
-    pub fn broadcast_removed(&self, _world: &World) {
+    pub fn broadcast_removed(&self, world: &World) {
         if self.viewer_count.swap(0, Relaxed) == 0 {
             self.bedrock_watchers.store(0, Relaxed);
             return;
@@ -1729,9 +1729,32 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        let entity_ids = [self.entity_id.into()];
-        let je_packet = CRemoveEntities::new(&entity_ids);
-        World::broadcast_java_players(&je_packet, seen_by.values());
+        if world
+            .entity_tracker
+            .removal_batch_depth
+            .load(Ordering::Acquire)
+            > 0
+        {
+            let mut batch = world
+                .entity_tracker
+                .pending_java_removals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let id = VarInt(self.entity_id);
+            for player in seen_by.values() {
+                if matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+                    batch
+                        .entry(player.gameprofile.id)
+                        .or_insert_with(|| (Arc::clone(player), Vec::new()))
+                        .1
+                        .push(id);
+                }
+            }
+        } else {
+            let entity_ids = [self.entity_id.into()];
+            let je_packet = CRemoveEntities::new(&entity_ids);
+            World::broadcast_java_players(&je_packet, seen_by.values());
+        }
         if had_bedrock {
             let be_packet = CRemoveActor::new(VarLong(i64::from(self.entity_id)));
             World::broadcast_bedrock_grouped(
@@ -2068,6 +2091,25 @@ impl TrackedEntity {
     }
 }
 
+pub struct RemovalBatchGuard<'a> {
+    tracker: &'a EntityTracker,
+}
+
+impl Drop for RemovalBatchGuard<'_> {
+    fn drop(&mut self) {
+        if self
+            .tracker
+            .removal_batch_depth
+            .fetch_sub(1, Ordering::AcqRel)
+            == 1
+        {
+            self.tracker.flush_removal_batch();
+        }
+    }
+}
+
+type PendingJavaRemovals = FxHashMap<Uuid, (Arc<Player>, Vec<VarInt>)>;
+
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>, FxBuildHasher>,
     entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
@@ -2077,6 +2119,8 @@ pub struct EntityTracker {
     active_list: Mutex<Vec<Arc<TrackedEntity>>>,
     /// Reusable scratch buffer for `update_all` when no player moved.
     active_scratch: Mutex<Vec<Arc<TrackedEntity>>>,
+    removal_batch_depth: AtomicU32,
+    pending_java_removals: Mutex<PendingJavaRemovals>,
 }
 
 impl Default for EntityTracker {
@@ -2095,6 +2139,36 @@ impl EntityTracker {
             snapshot_rebuild_lock: Mutex::new(()),
             active_list: Mutex::new(Vec::new()),
             active_scratch: Mutex::new(Vec::new()),
+            removal_batch_depth: AtomicU32::new(0),
+            pending_java_removals: Mutex::new(FxHashMap::default()),
+        }
+    }
+
+    pub fn enter_removal_batch(&self) -> RemovalBatchGuard<'_> {
+        self.removal_batch_depth.fetch_add(1, Ordering::AcqRel);
+        RemovalBatchGuard { tracker: self }
+    }
+
+    pub fn flush_removal_batch(&self) {
+        let pending = {
+            let mut guard = self
+                .pending_java_removals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *guard)
+        };
+        for (_, (player, ids)) in pending {
+            if !ids.is_empty()
+                && let Some(java) = player.client.java()
+            {
+                let packet = CRemoveEntities::new(&ids);
+                if let Ok(data) = java.serialize_packet(&packet) {
+                    java.try_enqueue_packet(data);
+                }
+            }
         }
     }
 

@@ -24,7 +24,7 @@ pub(super) const MAX_SPEED_IN_WATER: f64 = 0.2;
 
 impl Rail {
     /// Vanilla `OldMinecartBehavior.getPos` on this rail.
-    fn point(&self, position: Vector3<f64>) -> Vector3<f64> {
+    pub(super) fn point(&self, position: Vector3<f64>) -> Vector3<f64> {
         let (exit0, exit1) = exits(self.shape);
         let base = self.pos.0.to_f64();
         let end = |exit: Vector3<i32>| {
@@ -173,19 +173,36 @@ impl AbstractMinecart {
         let xd = f64::from(exit1.x - exit0.x) * 0.5;
         let zd = f64::from(exit1.z - exit0.z) * 0.5;
         let progress = track_progress(position, base, Vector3::new(x0, 0.0, z0), xd, zd);
-        entity.set_pos(Vector3::new(x0 + xd * progress, y, z0 + zd * progress));
-        entity.velocity.store(velocity);
-
+        let snapped = Vector3::new(x0 + xd * progress, y, z0 + zd * progress);
         let scale = if entity.has_passengers() { 0.75 } else { 1.0 };
         let max_speed = self.max_speed();
-        self.move_entity(
-            caller,
-            Vector3::new(
-                (scale * velocity.x).clamp(-max_speed, max_speed),
-                0.0,
-                (scale * velocity.z).clamp(-max_speed, max_speed),
-            ),
+        let step = Vector3::new(
+            (scale * velocity.x).clamp(-max_speed, max_speed),
+            0.0,
+            (scale * velocity.z).clamp(-max_speed, max_speed),
         );
+        // A cart resting stationary on a flat, unpowered rail needs no collision sweep or
+        // double set_pos/current_rail lookup when its horizontal velocity and position stay fixed.
+        if step.x == 0.0
+            && step.z == 0.0
+            && !power_track
+            && !rail.shape.is_ascending()
+            && snapped.x == position.x
+            && snapped.z == position.z
+        {
+            let new_point = rail.point(snapped);
+            if new_point.y != position.y {
+                entity.set_pos(Vector3::new(snapped.x, new_point.y, snapped.z));
+            }
+            let slowed = self.apply_natural_slowdown(velocity);
+            entity.velocity.store(slowed);
+            return;
+        }
+        if snapped != position {
+            entity.set_pos(snapped);
+        }
+        entity.velocity.store(velocity);
+        self.move_entity(caller, step);
 
         let moved = entity.pos.load();
         let column = (moved.x.floor() as i32, moved.z.floor() as i32);

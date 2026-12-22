@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -48,7 +48,7 @@ pub struct PiglinEntity {
     pub cannot_hunt: AtomicBool,
     pub is_charging_crossbow: AtomicBool,
     pub is_dancing: AtomicBool,
-    pub inventory: Mutex<[ItemStack; Self::INVENTORY_SIZE]>,
+    inventory: OnceLock<Box<Mutex<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub previous_activity: AtomicCell<Activity>,
 }
 
@@ -57,6 +57,14 @@ impl PiglinEntity {
     pub const INVENTORY_SIZE: usize = 8;
     pub const INVENTORY_SLOT_OFFSET: usize = 300;
     pub const XP_REWARD: u32 = 5;
+
+    fn inventory_or_init(&self) -> &Mutex<[ItemStack; Self::INVENTORY_SIZE]> {
+        self.inventory.get_or_init(|| {
+            Box::new(Mutex::new(std::array::from_fn(|_| {
+                ItemStack::EMPTY.clone()
+            })))
+        })
+    }
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
@@ -70,7 +78,7 @@ impl PiglinEntity {
             cannot_hunt: AtomicBool::new(false),
             is_charging_crossbow: AtomicBool::new(false),
             is_dancing: AtomicBool::new(false),
-            inventory: Mutex::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
+            inventory: OnceLock::new(),
             previous_activity: AtomicCell::new(Activity::Idle),
         })
     }
@@ -205,8 +213,10 @@ impl PiglinEntity {
         if item.is_empty() {
             return false;
         }
-        let inv = self
-            .inventory
+        let Some(inventory) = self.inventory.get() else {
+            return true;
+        };
+        let inv = inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inv.iter().any(|slot| {
@@ -221,7 +231,7 @@ impl PiglinEntity {
             return ItemStack::EMPTY.clone();
         }
         let mut inv = self
-            .inventory
+            .inventory_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut remaining = item;
@@ -259,8 +269,10 @@ impl PiglinEntity {
 
     #[must_use]
     pub fn remove_all_inventory_items(&self) -> Vec<ItemStack> {
-        let mut inv = self
-            .inventory
+        let Some(inventory) = self.inventory.get() else {
+            return Vec::new();
+        };
+        let mut inv = inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut removed = Vec::new();
@@ -276,8 +288,13 @@ impl PiglinEntity {
     #[must_use]
     pub fn get_slot(&self, slot: usize) -> Option<ItemStack> {
         let index = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET)?;
-        let inv = self
-            .inventory
+        if index >= Self::INVENTORY_SIZE {
+            return None;
+        }
+        let Some(inventory) = self.inventory.get() else {
+            return Some(ItemStack::EMPTY.clone());
+        };
+        let inv = inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inv.get(index).cloned()
@@ -288,11 +305,17 @@ impl PiglinEntity {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
+        if index >= Self::INVENTORY_SIZE {
+            return false;
+        }
+        if stack.is_empty() && self.inventory.get().is_none() {
+            return true;
+        }
         if !stack.is_empty() {
             stack.item_count = stack.item_count.min(stack.get_max_stack_size());
         }
         let mut inv = self
-            .inventory
+            .inventory_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inv.get_mut(index).is_some_and(|target| {
@@ -492,8 +515,10 @@ impl Mob for PiglinEntity {
             nbt.put_bool("CannotHunt", true);
         }
 
-        let inv = self
-            .inventory
+        let Some(inventory) = self.inventory.get() else {
+            return;
+        };
+        let inv = inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items_tag = Vec::new();
@@ -518,9 +543,8 @@ impl Mob for PiglinEntity {
         self.set_baby(nbt.get_bool("IsBaby").unwrap_or(false));
         self.set_cannot_hunt(nbt.get_bool("CannotHunt").unwrap_or(false));
 
-        {
-            let mut inv = self
-                .inventory
+        if let Some(inventory) = self.inventory.get() {
+            let mut inv = inventory
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for slot in inv.iter_mut() {

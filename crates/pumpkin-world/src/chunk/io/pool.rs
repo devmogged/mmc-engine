@@ -12,15 +12,19 @@
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(test)]
 use std::sync::OnceLock;
 
 use rayon::ThreadPool;
+#[cfg(test)]
 use tracing::warn;
 
 /// Fewest `ChunkIO` threads by default, for machines with few cores.
+#[cfg(test)]
 const MIN_IO_THREADS: usize = 16;
 
 /// `None` when the pool failed to start; disk work then runs on the global pool.
+#[cfg(test)]
 static IO_POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
 
 /// A blocking task panicked; the panic hook has reported it.
@@ -35,13 +39,7 @@ impl fmt::Display for TaskFailed {
 
 impl std::error::Error for TaskFailed {}
 
-/// Starts the `ChunkIO` pool with `threads` threads, `0` for the default.
-///
-/// Only the first call counts, and only before any disk work ran.
-pub fn init_io_pool(threads: usize) {
-    IO_POOL.get_or_init(|| build_io_pool(threads));
-}
-
+#[cfg(test)]
 fn build_io_pool(threads: usize) -> Option<ThreadPool> {
     let threads = if threads == 0 {
         std::thread::available_parallelism()

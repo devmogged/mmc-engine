@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -54,12 +54,20 @@ pub struct PillagerEntity {
     pub mob_entity: MobEntity,
     pub raider_data: RaiderData,
     pub is_charging_crossbow: AtomicBool,
-    pub inventory: Mutex<[ItemStack; Self::INVENTORY_SIZE]>,
+    inventory: OnceLock<Box<Mutex<[ItemStack; Self::INVENTORY_SIZE]>>>,
 }
 
 impl PillagerEntity {
     pub const INVENTORY_SIZE: usize = 5;
     pub const INVENTORY_SLOT_OFFSET: usize = 300;
+
+    fn inventory_or_init(&self) -> &Mutex<[ItemStack; Self::INVENTORY_SIZE]> {
+        self.inventory.get_or_init(|| {
+            Box::new(Mutex::new(std::array::from_fn(|_| {
+                ItemStack::EMPTY.clone()
+            })))
+        })
+    }
 
     #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
@@ -67,7 +75,7 @@ impl PillagerEntity {
             mob_entity: MobEntity::new(entity),
             raider_data: RaiderData::default(),
             is_charging_crossbow: AtomicBool::new(false),
-            inventory: Mutex::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
+            inventory: OnceLock::new(),
         });
         mob_arc.mob_entity.set_can_pick_up_loot(true);
 
@@ -137,7 +145,7 @@ impl PillagerEntity {
             return None;
         }
         let mut inv = self
-            .inventory
+            .inventory_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for slot in inv.iter_mut() {
@@ -167,9 +175,11 @@ impl PillagerEntity {
     }
 
     pub fn drop_inventory(&self) {
+        let Some(inventory) = self.inventory.get() else {
+            return;
+        };
         let items = {
-            let mut inv = self
-                .inventory
+            let mut inv = inventory
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::replace(&mut *inv, std::array::from_fn(|_| ItemStack::EMPTY.clone()))
@@ -315,7 +325,7 @@ impl Mob for PillagerEntity {
             stack.item_count = stack.item_count.min(stack.get_max_stack_size());
         }
         let mut inv = self
-            .inventory
+            .inventory_or_init()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inv.get_mut(index).is_some_and(|slot_ref| {
@@ -343,8 +353,10 @@ impl Mob for PillagerEntity {
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_raider_nbt(nbt);
 
-        let inv = self
-            .inventory
+        let Some(inventory) = self.inventory.get() else {
+            return;
+        };
+        let inv = inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items_tag = Vec::new();
@@ -364,9 +376,8 @@ impl Mob for PillagerEntity {
         self.read_raider_nbt(nbt);
 
         if let Some(inv_list) = nbt.get_list("Inventory") {
-            {
-                let mut inv = self
-                    .inventory
+            if let Some(inventory) = self.inventory.get() {
+                let mut inv = inventory
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for slot in inv.iter_mut() {
