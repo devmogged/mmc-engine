@@ -75,22 +75,61 @@ const PACK_OBJECT_TIMEOUT: Duration = Duration::from_secs(18);
 const PACK_TRANSFER_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
+enum PackTransferPhase {
+    #[default]
+    AwaitingConsent,
+    Fetching(Instant),
+    Applying(Instant),
+}
+
+#[derive(Default)]
 struct PackTransferState {
-    deadline: Option<Instant>,
+    phase: PackTransferPhase,
     requests: u32,
     bytes: u64,
 }
 
 impl PackTransferState {
-    fn has_consent(&self, still_pending: bool, flags: u32, capability: u32) -> bool {
-        self.deadline.is_some()
-            && still_pending
-            && capability != 0
-            && flags & capability == capability
+    const fn negotiated(flags: u32, capability: u32) -> bool {
+        capability != 0 && flags & capability == capability
+    }
+
+    const fn deadline(&self) -> Option<Instant> {
+        match self.phase {
+            PackTransferPhase::Fetching(deadline) => Some(deadline),
+            _ => None,
+        }
+    }
+
+    const fn read_deadline(&self) -> Option<Instant> {
+        match self.phase {
+            PackTransferPhase::Fetching(deadline) | PackTransferPhase::Applying(deadline) => {
+                Some(deadline)
+            }
+            PackTransferPhase::AwaitingConsent => None,
+        }
+    }
+
+    fn accepted(&mut self, now: Instant) {
+        if matches!(self.phase, PackTransferPhase::AwaitingConsent) {
+            self.phase = PackTransferPhase::Fetching(now + PACK_TRANSFER_LIFETIME);
+        }
+    }
+
+    fn downloaded(&mut self, now: Instant) {
+        // Reload has its own bounded window; it must not consume the final seconds
+        // of download time. Repeated status packets cannot extend either phase.
+        if !matches!(self.phase, PackTransferPhase::Applying(_)) {
+            self.phase = PackTransferPhase::Applying(now + PACK_TRANSFER_LIFETIME);
+        }
+    }
+
+    const fn has_consent(&self, still_pending: bool, flags: u32, capability: u32) -> bool {
+        self.deadline().is_some() && still_pending && Self::negotiated(flags, capability)
     }
 
     fn request_allowed(&self, size: usize, now: Instant) -> bool {
-        self.deadline.is_some_and(|deadline| deadline > now)
+        self.deadline().is_some_and(|deadline| deadline > now)
             && (1..=MAX_PACK_REQUEST_BYTES).contains(&size)
             && self.requests < MAX_PACK_REQUESTS
             && self.bytes < MAX_PACK_TOTAL_BYTES
@@ -253,14 +292,14 @@ impl PendingConnection {
     }
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
-        let remaining = self
-            .pack_transfer
-            .deadline
-            .map_or(HANDSHAKE_IDLE_TIMEOUT, |deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(HANDSHAKE_IDLE_TIMEOUT)
-            });
+        let remaining =
+            self.pack_transfer
+                .read_deadline()
+                .map_or(HANDSHAKE_IDLE_TIMEOUT, |deadline| {
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(HANDSHAKE_IDLE_TIMEOUT)
+                });
         if remaining.is_zero() {
             self.close();
             return None;
@@ -753,7 +792,9 @@ impl PendingConnection {
                     && server
                         .java_configuration_pack_transfer
                         .get()
-                        .is_some_and(|transfer| self.extension_flags & transfer.capability != 0)
+                        .is_some_and(|transfer| {
+                            PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                        })
                 {
                     self.kick(TextComponent::text(
                         "Required resource pack has not finished loading",
@@ -882,7 +923,7 @@ impl PendingConnection {
         let response = (transfer.respond)(bytes.to_vec());
         let limit = self
             .pack_transfer
-            .deadline
+            .deadline()
             .map_or(Duration::ZERO, |deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
@@ -936,23 +977,34 @@ impl PendingConnection {
                 .java_configuration_pack_transfer
                 .get()
                 .is_some_and(|transfer| {
-                    transfer.capability != 0
-                        && self.extension_flags & transfer.capability == transfer.capability
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
                 })
             {
                 // A duplicate Accepted cannot prolong a slow configuration session.
-                self.pack_transfer
-                    .deadline
-                    .get_or_insert_with(|| Instant::now() + PACK_TRANSFER_LIFETIME);
+                self.pack_transfer.accepted(Instant::now());
             }
             return;
         }
         if matches!(status, ResourcePackResponseResult::Downloaded) {
+            if server
+                .java_configuration_pack_transfer
+                .get()
+                .is_some_and(|transfer| {
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                })
+            {
+                self.pack_transfer.downloaded(Instant::now());
+            }
             return;
         }
 
         if matches!(status, ResourcePackResponseResult::DownloadSuccess)
-            && self.pack_transfer.deadline.is_some()
+            && server
+                .java_configuration_pack_transfer
+                .get()
+                .is_some_and(|transfer| {
+                    PackTransferState::negotiated(self.extension_flags, transfer.capability)
+                })
         {
             debug!(
                 connection = self.id,
@@ -972,7 +1024,7 @@ impl PendingConnection {
                 .java_configuration_pack_transfer
                 .get()
                 .filter(|transfer| {
-                    self.extension_flags & transfer.capability == 0
+                    !PackTransferState::negotiated(self.extension_flags, transfer.capability)
                         && matches!(
                             status,
                             ResourcePackResponseResult::DownloadFail
@@ -1008,7 +1060,7 @@ mod config_pack_tests {
         let capability = 0x20;
         assert!(!state.has_consent(true, capability, capability));
         assert!(!state.request_allowed(37, now));
-        state.deadline = Some(now + PACK_TRANSFER_LIFETIME);
+        state.accepted(now);
         assert!(!state.has_consent(false, capability, capability));
         assert!(!state.has_consent(true, 0, capability));
         assert!(!state.has_consent(true, 0, 0));
@@ -1021,5 +1073,43 @@ mod config_pack_tests {
         state.requests = 0;
         state.bytes = MAX_PACK_TOTAL_BYTES;
         assert!(!state.request_allowed(37, now));
+    }
+
+    #[test]
+    fn download_completion_releases_the_fetch_deadline_without_reopening_consent() {
+        let now = Instant::now();
+        let mut state = PackTransferState::default();
+        let capability = 0x300;
+        assert!(!PackTransferState::negotiated(0x100, capability));
+        state.accepted(now);
+        assert!(state.request_allowed(
+            37,
+            now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1)
+        ));
+        let original = state.deadline();
+        state.accepted(now + std::time::Duration::from_secs(30));
+        assert_eq!(
+            original,
+            state.deadline(),
+            "duplicate acceptance cannot renew the deadline"
+        );
+        let downloaded = now + PACK_TRANSFER_LIFETIME - std::time::Duration::from_secs(1);
+        state.downloaded(downloaded);
+        let reload_deadline = state.read_deadline();
+        assert_eq!(reload_deadline, Some(downloaded + PACK_TRANSFER_LIFETIME));
+        state.downloaded(now + PACK_TRANSFER_LIFETIME);
+        assert_eq!(state.read_deadline(), reload_deadline);
+        state.accepted(now + PACK_TRANSFER_LIFETIME);
+        assert_eq!(
+            state.deadline(),
+            None,
+            "applying does not permit more object requests"
+        );
+        assert!(!state.has_consent(true, capability, capability));
+        assert!(!state.request_allowed(37, now + PACK_TRANSFER_LIFETIME));
+        let mut no_accept = PackTransferState::default();
+        no_accept.downloaded(now);
+        no_accept.accepted(now);
+        assert!(!no_accept.has_consent(true, capability, capability));
     }
 }
