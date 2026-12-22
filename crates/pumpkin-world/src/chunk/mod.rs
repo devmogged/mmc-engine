@@ -454,6 +454,8 @@ impl ChunkLight {
 
 #[derive(Default, Clone)]
 pub struct LightUpdateSections {
+    /// Low 60 bits: dirty sky sections `0..60`.
+    /// Top 4 bits (`60..64`): horizontal border faces (`BORDER_*`) touched by any pending light write.
     sky_lo: u64,
     block_lo: u64,
     overflow: Option<Box<(Vec<u64>, Vec<u64>)>>,
@@ -462,16 +464,65 @@ pub struct LightUpdateSections {
 const _: () = assert!(std::mem::size_of::<LightUpdateSections>() == 24);
 
 impl LightUpdateSections {
+    const INLINE_SECTIONS: usize = 60;
+    const INLINE_MASK: u64 = (1u64 << Self::INLINE_SECTIONS) - 1;
+    const BORDER_SHIFT: u32 = 60;
+
+    /// Chunk face `x == 0` (adjacent to `chunk_x - 1`).
+    pub const BORDER_NEG_X: u8 = 1 << 0;
+    /// Chunk face `x == 15` (adjacent to `chunk_x + 1`).
+    pub const BORDER_POS_X: u8 = 1 << 1;
+    /// Chunk face `z == 0` (adjacent to `chunk_z - 1`).
+    pub const BORDER_NEG_Z: u8 = 1 << 2;
+    /// Chunk face `z == 15` (adjacent to `chunk_z + 1`).
+    pub const BORDER_POS_Z: u8 = 1 << 3;
+    /// All four horizontal chunk faces.
+    pub const BORDER_ALL: u8 =
+        Self::BORDER_NEG_X | Self::BORDER_POS_X | Self::BORDER_NEG_Z | Self::BORDER_POS_Z;
+
+    #[inline]
+    #[must_use]
+    pub const fn border_face_mask(local_x: usize, local_z: usize) -> u8 {
+        let mut mask = 0u8;
+        if local_x == 0 {
+            mask |= Self::BORDER_NEG_X;
+        } else if local_x == 15 {
+            mask |= Self::BORDER_POS_X;
+        }
+        if local_z == 0 {
+            mask |= Self::BORDER_NEG_Z;
+        } else if local_z == 15 {
+            mask |= Self::BORDER_POS_Z;
+        }
+        mask
+    }
+
+    #[inline]
+    pub const fn record_border_faces(&mut self, faces: u8) {
+        self.sky_lo |= ((faces & Self::BORDER_ALL) as u64) << Self::BORDER_SHIFT;
+    }
+
+    #[inline]
+    pub const fn record_border_cell(&mut self, local_x: usize, local_z: usize) {
+        self.record_border_faces(Self::border_face_mask(local_x, local_z));
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn border_faces(&self) -> u8 {
+        ((self.sky_lo >> Self::BORDER_SHIFT) as u8) & Self::BORDER_ALL
+    }
+
     #[inline]
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.sky_lo == 0 && self.block_lo == 0 && self.overflow.is_none()
+        (self.sky_lo & Self::INLINE_MASK) == 0 && self.block_lo == 0 && self.overflow.is_none()
     }
 
     /// Returns true when the chunk must be added to the publication queue.
     pub(crate) fn record(&mut self, section: usize, sky: bool) -> bool {
         let first = self.is_empty();
-        if section < 64 {
+        if section < Self::INLINE_SECTIONS {
             let bit = 1u64 << section;
             if sky {
                 self.sky_lo |= bit;
@@ -488,18 +539,19 @@ impl LightUpdateSections {
         } else {
             &mut overflow.1
         };
-        let word = (section / 64) - 1;
+        let rem = section - Self::INLINE_SECTIONS;
+        let word = rem / 64;
         if mask.len() <= word {
             mask.resize(word + 1, 0);
         }
-        mask[word] |= 1u64 << (section % 64);
+        mask[word] |= 1u64 << (rem % 64);
         first
     }
 
     #[inline]
     pub fn for_each_sky(&self, f: impl FnMut(usize)) {
         Self::for_each_bits(
-            self.sky_lo,
+            self.sky_lo & Self::INLINE_MASK,
             self.overflow.as_deref().map_or(&[], |(s, _)| s.as_slice()),
             f,
         );
@@ -523,7 +575,7 @@ impl LightUpdateSections {
         }
         for (word_idx, &word) in hi.iter().enumerate() {
             let mut bits = word;
-            let base = (word_idx + 1) * 64;
+            let base = Self::INLINE_SECTIONS + word_idx * 64;
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -1804,4 +1856,50 @@ pub enum ChunkSerializingError {
     ErrorSerializingChunk(pumpkin_nbt::Error),
     #[error("The name of biome raw ID {0} is too long for Pump")]
     BiomeNameTooLong(u8),
+}
+
+#[cfg(test)]
+mod light_update_sections_tests {
+    use super::LightUpdateSections;
+
+    #[test]
+    fn tracks_border_faces_without_corrupting_sections() {
+        let mut updates = LightUpdateSections::default();
+        assert!(updates.is_empty());
+        assert_eq!(updates.border_faces(), 0);
+
+        updates.record_border_faces(LightUpdateSections::border_face_mask(8, 8));
+        assert!(updates.is_empty());
+        assert_eq!(updates.border_faces(), 0);
+
+        updates.record_border_faces(LightUpdateSections::border_face_mask(0, 15));
+        assert!(updates.is_empty());
+        assert_eq!(
+            updates.border_faces(),
+            LightUpdateSections::BORDER_NEG_X | LightUpdateSections::BORDER_POS_Z
+        );
+
+        assert!(updates.record(5, true));
+        assert!(!updates.record(59, true));
+        assert!(!updates.record(60, true));
+        assert!(!updates.record(125, false));
+        assert!(!updates.is_empty());
+
+        let mut sky = Vec::new();
+        updates.for_each_sky(|s| sky.push(s));
+        assert_eq!(sky, vec![5, 59, 60]);
+
+        let mut block = Vec::new();
+        updates.for_each_block(|s| block.push(s));
+        assert_eq!(block, vec![125]);
+
+        assert_eq!(
+            updates.border_faces(),
+            LightUpdateSections::BORDER_NEG_X | LightUpdateSections::BORDER_POS_Z
+        );
+
+        updates.clear();
+        assert!(updates.is_empty());
+        assert_eq!(updates.border_faces(), 0);
+    }
 }

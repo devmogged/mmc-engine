@@ -5483,29 +5483,52 @@ impl World {
             || state.is_solid_render() != carrier.is_solid_render()
     }
 
-    /// Vanilla sends light only at the tracked border. A client cannot reconstruct
-    /// light from an interior native block whose carrier has different properties.
+    /// Vanilla sends light only when an unloaded neighbor could affect the chunk's light.
+    /// A client reconstructs strictly interior light changes from block-update packets unless
+    /// a light change touched a face adjacent to an unloaded neighbor or involved a native
+    /// block whose vanilla carrier has different optical properties.
     #[inline]
     fn needs_light_update(
         watched: &pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
         sender: &crate::net::chunk_sender::ChunkSender,
         pos: Vector2<i32>,
         native_light: bool,
+        border_faces: u8,
     ) -> bool {
+        use pumpkin_world::chunk::LightUpdateSections;
+
         if !watched.is_within_distance(pos.x, pos.y)
             || sender.is_waiting_for_world_change()
             || !sender.is_chunk_ready(&pos)
         {
             return false;
         }
-        native_light
-            || (-1..=1).any(|dx| {
-                (-1..=1).any(|dz| {
-                    (dx != 0 || dz != 0)
-                        && (!watched.is_within_distance(pos.x + dx, pos.y + dz)
-                            || !sender.is_chunk_ready(&Vector2::new(pos.x + dx, pos.y + dz)))
-                })
+        if native_light {
+            return true;
+        }
+        if border_faces == 0 {
+            return false;
+        }
+        (-1..=1).any(|dx| {
+            let x_face = match dx {
+                -1 => LightUpdateSections::BORDER_NEG_X,
+                1 => LightUpdateSections::BORDER_POS_X,
+                _ => 0,
+            };
+            (-1..=1).any(|dz| {
+                if dx == 0 && dz == 0 {
+                    return false;
+                }
+                let z_face = match dz {
+                    -1 => LightUpdateSections::BORDER_NEG_Z,
+                    1 => LightUpdateSections::BORDER_POS_Z,
+                    _ => 0,
+                };
+                (border_faces & (x_face | z_face)) != 0
+                    && (!watched.is_within_distance(pos.x + dx, pos.y + dz)
+                        || !sender.is_chunk_ready(&Vector2::new(pos.x + dx, pos.y + dz)))
             })
+        })
     }
 
     /// Publish the final changed light sections after block changes and chunk batches.
@@ -5519,29 +5542,49 @@ impl World {
         );
         let players = self.players.load();
         while let Some(pos) = self.level.light_engine.pop_changed_chunk() {
+            let Some((has_pending, border_faces)) = self.level.read_chunk_sync(&pos, |chunk| {
+                let light = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    !light.pending_updates.is_empty(),
+                    light.pending_updates.border_faces(),
+                )
+            }) else {
+                continue;
+            };
+            if !has_pending {
+                continue;
+            }
             // A level-15 source can also light the eight adjacent chunks.
             let native_light = !native_changes.is_empty()
                 && (-1..=1).any(|dx| {
                     (-1..=1)
                         .any(|dz| native_changes.contains(&Vector2::new(pos.x + dx, pos.y + dz)))
                 });
-            let recipients: Vec<_> = players
-                .iter()
-                .filter_map(|player| {
-                    let ClientPlatform::Java(client) = player.client.as_ref() else {
-                        return None;
-                    };
-                    let watched = player.watched_section.load();
-                    if !watched.is_within_distance(pos.x, pos.y) {
-                        return None;
-                    }
-                    let sender = player
-                        .chunk_sender
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    Self::needs_light_update(&watched, &sender, pos, native_light).then_some(client)
-                })
-                .collect();
+            let recipients: Vec<_> = if !native_light && border_faces == 0 {
+                Vec::new()
+            } else {
+                players
+                    .iter()
+                    .filter_map(|player| {
+                        let ClientPlatform::Java(client) = player.client.as_ref() else {
+                            return None;
+                        };
+                        let watched = player.watched_section.load();
+                        if !watched.is_within_distance(pos.x, pos.y) {
+                            return None;
+                        }
+                        let sender = player
+                            .chunk_sender
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        Self::needs_light_update(&watched, &sender, pos, native_light, border_faces)
+                            .then_some(client)
+                    })
+                    .collect()
+            };
             let packet = self
                 .level
                 .read_chunk_sync(&pos, |chunk| {

@@ -757,6 +757,9 @@ impl ChunkSender {
             self.in_flight_batches = self.in_flight_batches.saturating_add(1);
         }
         self.send_quota -= sent_count as f32;
+        if self.pending_chunks.is_empty() {
+            crate::net::java::compact_chunk_v5::clear_v5_scratch_pool();
+        }
         dispatched
     }
 

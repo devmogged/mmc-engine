@@ -5,7 +5,7 @@
 //! 6-neighbor BFS light prediction) and replaces the multi-symbol range coder with
 //! a compact L1-resident 12-bit adaptive binary range coder (`shift = 4`).
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use pumpkin_data::BlockStateId;
 use pumpkin_nbt::compound::NbtCompound;
@@ -1728,8 +1728,43 @@ impl V5Scratch {
     }
 }
 
-thread_local! {
-    static V5_SCRATCH: RefCell<V5Scratch> = RefCell::new(V5Scratch::new());
+static V5_SCRATCH_POOL: Mutex<Vec<Box<V5Scratch>>> = Mutex::new(Vec::new());
+const MAX_V5_SCRATCH_POOL: usize = 2;
+
+/// Releases pooled `compact_chunk` v5 encoder scratch buffers once chunk streaming settles.
+pub fn clear_v5_scratch_pool() {
+    if let Ok(mut pool) = V5_SCRATCH_POOL.try_lock() {
+        pool.clear();
+        pool.shrink_to_fit();
+    }
+}
+
+struct V5ScratchGuard(Option<Box<V5Scratch>>);
+
+impl V5ScratchGuard {
+    fn acquire() -> Self {
+        let scratch = V5_SCRATCH_POOL
+            .lock()
+            .ok()
+            .and_then(|mut pool| pool.pop())
+            .unwrap_or_else(|| Box::new(V5Scratch::new()));
+        Self(Some(scratch))
+    }
+
+    fn get_mut(&mut self) -> &mut V5Scratch {
+        self.0.get_or_insert_with(|| Box::new(V5Scratch::new()))
+    }
+}
+
+impl Drop for V5ScratchGuard {
+    fn drop(&mut self) {
+        if let Some(scratch) = self.0.take()
+            && let Ok(mut pool) = V5_SCRATCH_POOL.lock()
+            && pool.len() < MAX_V5_SCRATCH_POOL
+        {
+            pool.push(scratch);
+        }
+    }
 }
 
 /// Encodes a batch of chunks into one `moddedmc:compact_chunk` v5 custom-payload body.
@@ -1739,10 +1774,14 @@ pub fn encode_compact_chunk_batch_payload_v5(
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
-    V5_SCRATCH.with(|cell| {
-        let mut s = cell.borrow_mut();
-        encode_compact_chunk_batch_payload_v5_with_scratch(&mut s, chunks, zoom, version, shapes)
-    })
+    let mut guard = V5ScratchGuard::acquire();
+    encode_compact_chunk_batch_payload_v5_with_scratch(
+        guard.get_mut(),
+        chunks,
+        zoom,
+        version,
+        shapes,
+    )
 }
 
 #[expect(clippy::too_many_lines)]

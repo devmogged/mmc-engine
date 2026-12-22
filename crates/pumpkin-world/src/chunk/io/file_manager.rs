@@ -548,7 +548,16 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             {
                 first_err.get_or_insert_with(|| err.to_string());
             }
-            match run_blocking(move || entry.flush(sync, only_due)).await {
+            match run_blocking(move || -> std::io::Result<bool> {
+                let flushed = entry.flush(sync, only_due)?;
+                if flushed {
+                    crate::chunk::format::zstd::clear_compressor_pool();
+                    crate::chunk_system::schedule::reclaim_os_heap();
+                }
+                Ok(flushed)
+            })
+            .await
+            {
                 Ok(Ok(flushed)) => flushed_any |= flushed,
                 Ok(Err(err)) => {
                     error!("Failed writing region file: {err}");

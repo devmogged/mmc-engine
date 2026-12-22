@@ -140,7 +140,7 @@ pub fn reclaim_os_heap_throttled() {
 
     let now_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1;
     let prev = LAST_TRIM_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev) >= 2_000
+    if now_ms.saturating_sub(prev) >= 500
         && LAST_TRIM_MS
             .compare_exchange(prev, now_ms, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
