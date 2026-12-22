@@ -2,7 +2,7 @@ use pumpkin_data::BlockState;
 use pumpkin_data::data_component_impl::{CustomDataImpl, EquipmentSlot};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::tag;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -86,10 +86,10 @@ pub(crate) fn lift_marked_boots(wearer: &dyn EntityBase) {
 
 pub(crate) fn can_entity_walk_on_powder_snow(entity: &dyn EntityBase) -> bool {
     let base = entity.get_entity();
-    if base
-        .entity_type
-        .has_tag(&tag::EntityType::MINECRAFT_POWDER_SNOW_WALKABLE_MOBS)
-    {
+    if crate::entity::named_entity::environmental_tag(
+        base,
+        &tag::EntityType::MINECRAFT_POWDER_SNOW_WALKABLE_MOBS,
+    ) {
         return true;
     }
 
