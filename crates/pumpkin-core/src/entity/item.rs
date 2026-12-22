@@ -717,7 +717,7 @@ impl ItemEntity {
             if velo.y < 0.06 {
                 velo.y += 5.0e-4;
             }
-        } else {
+        } else if !entity.has_no_gravity() {
             velo.y -= <Self as EntityBase>::get_gravity(self);
         }
 
