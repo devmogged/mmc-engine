@@ -1295,7 +1295,7 @@ impl Level {
             .map(|slot| slot.map(|chunk| chunk.map(|info| info.status)))
     }
 
-    /// As for region_chunk_statuses, including save metadata and whether
+    /// As for `region_chunk_statuses`, including save metadata and whether
     /// a loaded or queued chunk superseded the underlying record.
     pub async fn region_chunk_info(
         &self,
@@ -1666,7 +1666,7 @@ impl Level {
     }
 
     /// Record the game's clock once per terrain save batch. PUMP has no
-    /// LastUpdate field. Keep its binary format and hot write path unchanged.
+    /// `LastUpdate` field. Keep its binary format and hot write path unchanged.
     fn set_save_time<'a>(&self, chunks: impl Iterator<Item = &'a SyncChunk>) {
         if matches!(self.chunk_saver.as_ref(), LevelFileIO::Pump(_)) {
             return;
