@@ -338,6 +338,7 @@ impl Chunk {
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
         let sections = Self::build_level_sections(&proto_chunk, dimension);
         proto_chunk.ensure_light_initialized();
+        let pending_entities = proto_chunk.take_pending_structure_entities();
         let mut light_data = proto_chunk.light;
         for section in light_data
             .sky_light
@@ -355,6 +356,17 @@ impl Chunk {
             Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
         let mut preserved_tags = NbtCompound::new();
+        // As in Java, entities awaiting the spawn stage live in the terrain
+        // chunk. After spawn the queue is empty and entity storage owns them.
+        if !pending_entities.is_empty() {
+            preserved_tags.put_list(
+                "entities",
+                pending_entities
+                    .into_iter()
+                    .map(pumpkin_nbt::tag::NbtTag::Compound)
+                    .collect(),
+            );
+        }
         if let Some(early_raw) = early_raw {
             preserved_tags.put_compound(crate::generation::structure::native::raw::TAG, early_raw);
         }

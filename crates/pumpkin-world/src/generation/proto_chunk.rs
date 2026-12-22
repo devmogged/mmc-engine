@@ -1072,12 +1072,24 @@ impl ProtoChunk {
         generator: &super::generator::WorldGenerator,
     ) -> Self {
         let mut proto_chunk = Self::new(chunk_data.x, chunk_data.z, generator);
-        proto_chunk.prepared_decisions = super::structure::native::prepared::read_decisions(
-            &chunk_data
+        {
+            let tags = chunk_data
                 .preserved_tags
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            proto_chunk.prepared_decisions =
+                super::structure::native::prepared::read_decisions(&tags);
+            if (StagedChunkEnum::Features..StagedChunkEnum::Spawn)
+                .contains(&StagedChunkEnum::from(chunk_data.status))
+                && let Some(entities) = tags.get_list("entities")
+            {
+                proto_chunk.pending_structure_entities = entities
+                    .iter()
+                    .filter_map(pumpkin_nbt::tag::NbtTag::extract_compound)
+                    .cloned()
+                    .collect();
+            }
+        }
 
         proto_chunk.light = chunk_data
             .light_engine
