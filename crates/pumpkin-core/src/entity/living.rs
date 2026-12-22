@@ -6215,18 +6215,18 @@ impl LivingEntity {
         if let Some(player) = player {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
-        self.complete_consumption(caller, item);
+        self.complete_consumption(caller, item, item);
         Some(Self::detached_use_remainder(
             item,
             player.is_some_and(super::player::Player::is_creative),
         ))
     }
 
-    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack, potion: &ItemStack) {
         if caller.get_player().is_some() && item.get_data_component::<FoodImpl>().is_none() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_food_and_effects(caller, item);
+        self.consume_food_and_effects_from(caller, item, potion);
         self.notify_consumption(caller, item);
     }
 
@@ -6303,16 +6303,33 @@ impl LivingEntity {
                 .put(&slot, updated.clone());
             self.send_equipment_changes(&[(slot, updated)]);
         }
-        self.complete_consumption(caller, expected);
+        // The native hand/remainder write above is complete. Preserve the actual item for
+        // sound, hunger and notifications; the registered drink chooses its completion effects.
+        let use_registered = player.is_some()
+            && crate::item::registry::ItemRegistry::fixed_potion_at_hand_finish(expected.item.id);
+        if use_registered && let Some(player) = player {
+            player.increment_stat(StatisticCategory::Used, i32::from(expected.item.id), 1);
+        }
+        let potion = completed_hand_potion_source(expected, use_registered);
+        self.complete_consumption(caller, expected, &potion);
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_food_and_effects_from(caller, item, item);
+    }
+
+    fn consume_food_and_effects_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.on_consume_food(caller, item);
 
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_effects_without_food(caller, item);
+        self.consume_effects_without_food(caller, potion);
     }
 
     /// Effects that can be resumed from the player's own checkpoint.
@@ -7004,6 +7021,18 @@ pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool 
     (damage_type.id < 64) && ((BYPASS_MASK >> damage_type.id) & 1 == 1)
 }
 
+/// The shadow stack is only a default-component view, never an inventory item or packet.
+fn completed_hand_potion_source(
+    expected: &ItemStack,
+    use_registered: bool,
+) -> std::borrow::Cow<'_, ItemStack> {
+    if use_registered {
+        std::borrow::Cow::Owned(ItemStack::static_new_java(1, expected.item))
+    } else {
+        std::borrow::Cow::Borrowed(expected)
+    }
+}
+
 pub(crate) fn prevents_armor_change(stack: &ItemStack) -> bool {
     stack
         .get_data_component::<EnchantmentsImpl>()
@@ -7023,4 +7052,49 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
                 *level > 0 && enchantment.effects.prevent_equipment_drop
             })
         })
+}
+
+#[cfg(test)]
+mod completed_hand_potion_tests {
+    use super::completed_hand_potion_source;
+    use pumpkin_data::{
+        data_component_impl::PotionContentsImpl, item::Item, item_stack::ItemStack,
+    };
+
+    #[test]
+    fn fixed_source_reads_defaults_without_rewriting_the_submitted_stack() {
+        let mut submitted = ItemStack::new(1, &Item::POTION);
+        let baseline = submitted
+            .get_data_component::<PotionContentsImpl>()
+            .cloned();
+        let override_ = PotionContentsImpl {
+            potion_id: Some(i32::from(pumpkin_data::potion::Potion::POISON.id)),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: Some("caller-supplied".into()),
+        };
+        submitted.set_data_component(override_.clone());
+        let fixed = completed_hand_potion_source(&submitted, true);
+        assert_eq!(
+            fixed.get_data_component::<PotionContentsImpl>(),
+            baseline.as_ref()
+        );
+        assert_eq!(
+            submitted.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let ordinary = completed_hand_potion_source(&submitted, false);
+        assert!(std::ptr::eq(ordinary.as_ref(), &submitted));
+        assert_eq!(
+            ordinary.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let has_poison = |source: &ItemStack| {
+            crate::item::potion::PotionContents::read_potion_effects(source)
+                .iter()
+                .any(|(effect, ..)| effect.id == pumpkin_data::effect::StatusEffect::POISON.id)
+        };
+        assert!(has_poison(&ordinary));
+        assert!(!has_poison(&fixed));
+    }
 }
