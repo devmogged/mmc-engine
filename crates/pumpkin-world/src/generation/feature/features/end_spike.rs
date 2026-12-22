@@ -202,7 +202,7 @@ impl EndSpikeFeature {
             );
             nbt.put_list(
                 "Rotation",
-                vec![(random.next_f32() * 360.0).into(), 0.0_f32.into()],
+                vec![(random.next_f32() * 360.0).into(), 0.0f32.into()],
             );
             nbt.put_bool("ShowBottom", true);
             nbt.put_bool("Invulnerable", self.crystal_invulnerable);
