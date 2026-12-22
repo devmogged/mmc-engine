@@ -304,6 +304,7 @@ pub(crate) fn place_template_entities(
         );
         nbt.child_tags.remove("UUID");
         rotate_painting_facing(&mut nbt, rotation);
+        rotate_frame_facing(&mut nbt, rotation);
 
         if let Some(rotation_nbt) = nbt.get_list("Rotation")
             && rotation_nbt.len() == 2
@@ -320,6 +321,20 @@ pub(crate) fn place_template_entities(
         }
 
         chunk.add_structure_entity(nbt);
+    }
+}
+
+fn rotate_frame_facing(nbt: &mut NbtCompound, rotation: Rotation) {
+    if matches!(
+        nbt.get_string("id"),
+        Some(
+            "minecraft:item_frame" | "item_frame" | "minecraft:glow_item_frame" | "glow_item_frame"
+        )
+    ) && let Some(facing) = nbt
+        .get_byte("Facing")
+        .and_then(|id| pumpkin_data::BlockDirection::from_index(id as u8))
+    {
+        nbt.put_byte("Facing", rotation.rotate(facing).to_index() as i8);
     }
 }
 
@@ -407,5 +422,38 @@ pub(crate) fn get_block_entity_id(block_name: &str) -> Option<&'static str> {
         | "warped_hanging_sign"
         | "pale_oak_hanging_sign" => Some("minecraft:hanging_sign"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use pumpkin_data::BlockDirection;
+
+    #[test]
+    fn frame_support_rotates_without_rotating_the_displayed_item() {
+        use BlockDirection::{Down, East, North, South, Up, West};
+        for id in ["minecraft:item_frame", "glow_item_frame"] {
+            let mut tag = NbtCompound::new();
+            tag.put_string("id", id.to_owned());
+            tag.put_byte("ItemRotation", 3);
+            for (from, to) in [
+                (Up, Up),
+                (Down, Down),
+                (North, East),
+                (East, South),
+                (South, West),
+                (West, North),
+            ] {
+                tag.put_byte("Facing", from.to_index() as i8);
+                rotate_frame_facing(&mut tag, Rotation::Clockwise90);
+                assert_eq!(tag.get_byte("Facing"), Some(to.to_index() as i8));
+                assert_eq!(tag.get_byte("ItemRotation"), Some(3));
+            }
+            tag.put_string("id", "minecraft:painting".to_owned());
+            tag.put_byte("Facing", North.to_index() as i8);
+            rotate_frame_facing(&mut tag, Rotation::Rotate180);
+            assert_eq!(tag.get_byte("Facing"), Some(North.to_index() as i8));
+        }
     }
 }
