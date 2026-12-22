@@ -30,7 +30,7 @@ pub(super) fn type_name(entity: &Entity) -> Option<&'static str> {
 
 /// A registered carrier uses the logical entity's datapack tag, not its wire type's tag.
 /// Ordinary entities retain the existing generated/overlay fast path and never touch the manager.
-pub(crate) fn environmental_tag(entity: &Entity, tag: &Tag) -> bool {
+pub(crate) fn environmental_tag(entity: &Entity, tag: &'static Tag) -> bool {
     select_membership(
         type_name(entity),
         || entity.entity_type.has_tag(tag),
