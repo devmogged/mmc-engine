@@ -149,9 +149,31 @@ impl DragonFight {
         self.skip_arena_loaded_check = true;
     }
 
-    #[must_use]
-    pub fn get_spikes() -> [EndSpike; 10] {
-        pumpkin_world::generation::feature::features::end_spike::EndSpikeFeature::get_spikes_for_seed(0)
+    // Older worlds used the zero-seed layout. Chunks of a single arena may
+    // have been generated in different releases. Inspect the loaded supports
+    // independently and leave missing or ambiguous ones alone.
+    fn resolve_spikes(seed: u64, supported: impl Fn(&EndSpike) -> bool) -> [Option<EndSpike>; 10] {
+        use pumpkin_world::generation::feature::features::end_spike::EndSpikeFeature;
+        let current = EndSpikeFeature::get_spikes_for_seed(seed);
+        let legacy = EndSpikeFeature::get_spikes_for_seed(0);
+        std::array::from_fn(|i| {
+            let active = supported(&current[i]).then_some(current[i]);
+            if current[i] == legacy[i] {
+                active
+            } else {
+                active.xor(supported(&legacy[i]).then_some(legacy[i]))
+            }
+        })
+    }
+
+    fn get_spikes(world: &World) -> [Option<EndSpike>; 10] {
+        Self::resolve_spikes(world.level.seed.0, |spike| {
+            let cap = BlockPos::new(spike.center_x, spike.height, spike.center_z);
+            let below = BlockPos::new(spike.center_x, spike.height - 1, spike.center_z);
+            world.get_block_state_id_if_loaded(&cap) == Some(Block::BEDROCK.default_state.id)
+                && world.get_block_state_id_if_loaded(&below)
+                    == Some(Block::OBSIDIAN.default_state.id)
+        })
     }
 
     // ── Main tick ─────────────────────────────────────────────────────────────
@@ -239,7 +261,6 @@ impl DragonFight {
             self.previously_killed = false;
             if self.find_exit_portal(world).is_none() {
                 self.spawn_exit_portal(world, false);
-                self.spawn_crystals(world);
             }
         }
 
@@ -593,10 +614,10 @@ impl DragonFight {
         self.ticks_since_crystals_scanned = 0;
         self.alive_crystals = 0;
 
-        let spikes = Self::get_spikes();
+        let spikes = Self::get_spikes(world);
         let entities = world.entities.load();
 
-        for spike in &spikes {
+        for spike in spikes.iter().flatten() {
             let (min_x, min_y, min_z, max_x, max_y, max_z) = spike.top_bounding_box();
             for entity in entities.iter() {
                 if entity.get_entity().entity_type == &EntityType::END_CRYSTAL {
@@ -698,6 +719,11 @@ impl DragonFight {
             return;
         }
 
+        if Self::get_spikes(world).contains(&None) {
+            tracing::warn!("Cannot start dragon respawn with missing or ambiguous spike supports");
+            return;
+        }
+
         if let Some(loc) = self.find_exit_portal(world).or(self.exit_portal_location) {
             for dy in -1i32..=4 {
                 for dx in -3i32..=3 {
@@ -789,10 +815,14 @@ impl DragonFight {
                 let flag = time % 40 == 0;
                 let flag1 = time % 40 == 39;
                 if flag || flag1 {
-                    let spikes = Self::get_spikes();
+                    let spikes = Self::get_spikes(world);
                     let j = (time / 40) as usize;
                     if j < spikes.len() {
-                        let spike = &spikes[j];
+                        let Some(spike) = &spikes[j] else {
+                            // A support changed between ritual setup and the pillar stage.
+                            self.abort_respawn_sequence(world);
+                            return Vec::new();
+                        };
                         if flag {
                             let spike_target =
                                 BlockPos::new(spike.center_x, spike.height + 1, spike.center_z);
@@ -854,8 +884,8 @@ impl DragonFight {
                 } else if time >= 80 {
                     world.sync_world_event(WorldEvent::AnimationDragonSummonRoar, origin_target, 0);
                 } else if time == 0 {
-                    let spikes = Self::get_spikes();
-                    for spike in &spikes {
+                    let spikes = Self::get_spikes(world);
+                    for spike in spikes.iter().flatten() {
                         let (min_x, min_y, min_z, max_x, max_y, max_z) = spike.top_bounding_box();
                         for entity in entities.iter() {
                             if entity.get_entity().entity_type == &EntityType::END_CRYSTAL {
@@ -898,42 +928,9 @@ impl DragonFight {
             BlockFlags::NOTIFY_ALL,
         );
 
-        if spike.guarded {
-            for dy in 0i32..=3 {
-                for dx in -2i32..=2 {
-                    for dz in -2i32..=2 {
-                        let x_wall = dx.abs() == 2;
-                        let z_wall = dz.abs() == 2;
-                        let on_top = dy == 3;
-                        if !x_wall && !z_wall && !on_top {
-                            continue;
-                        }
-                        let x_edge = x_wall || on_top;
-                        let z_edge = z_wall || on_top;
-
-                        let mut props =
-                            pumpkin_data::block_properties::OakFenceLikeProperties::default(
-                                &Block::IRON_BARS,
-                            );
-                        props.north = x_edge && dz != 2;
-                        props.south = x_edge && dz != -2;
-                        props.west = z_edge && dx != 2;
-                        props.east = z_edge && dx != -2;
-
-                        let bar_state = props.to_state_id(&Block::IRON_BARS);
-                        world.set_block_state(
-                            &BlockPos::new(
-                                spike.center_x + dx,
-                                spike.height + dy,
-                                spike.center_z + dz,
-                            ),
-                            bar_state,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
-                }
-            }
-        }
+        spike.place_cage(|pos, state| {
+            world.set_block_state(&pos, state.id, BlockFlags::NOTIFY_ALL);
+        });
 
         let entity = Entity::new(
             world.clone(),
@@ -946,15 +943,16 @@ impl DragonFight {
         );
         let crystal = Arc::new(EndCrystalEntity::new(entity));
         crystal.set_show_bottom(true);
-        crystal.set_invulnerable(false);
-        world.spawn_entity_non_save(crystal);
+        crystal.set_invulnerable(true);
+        crystal.set_beam_target(Some(BlockPos::new(0, DRAGON_SPAWN_Y, 0)));
+        world.spawn_entity(crystal);
     }
 
     pub fn reset_spike_crystals(&self, world: &Arc<World>) {
-        let spikes = Self::get_spikes();
+        let spikes = Self::get_spikes(world);
         let entities = world.entities.load();
 
-        for spike in &spikes {
+        for spike in spikes.iter().flatten() {
             let (min_x, min_y, min_z, max_x, max_y, max_z) = spike.top_bounding_box();
             for entity in entities.iter() {
                 if entity.get_entity().entity_type == &EntityType::END_CRYSTAL {
@@ -1041,47 +1039,6 @@ impl DragonFight {
                     }
                 }
             }
-        }
-    }
-
-    // ── Crystal spawning ──────────────────────────────────────────────────────
-
-    pub fn spawn_crystals(&mut self, world: &Arc<World>) {
-        let spikes = Self::get_spikes();
-        let entities = world.entities.load();
-        for spike in &spikes {
-            let bb = spike.top_bounding_box();
-            let already_has_crystal = entities.iter().any(|e| {
-                if e.get_entity().entity_type == &EntityType::END_CRYSTAL {
-                    let pos = e.get_entity().pos.load();
-                    pos.x >= bb.0
-                        && pos.x <= bb.3
-                        && pos.y >= bb.1
-                        && pos.y <= bb.4
-                        && pos.z >= bb.2
-                        && pos.z <= bb.5
-                } else {
-                    false
-                }
-            });
-
-            if already_has_crystal {
-                continue;
-            }
-
-            let crystal_entity = Entity::new(
-                world.clone(),
-                Vector3::new(
-                    spike.center_x as f64 + 0.5,
-                    (spike.height + 1) as f64,
-                    spike.center_z as f64 + 0.5,
-                ),
-                &EntityType::END_CRYSTAL,
-            );
-            let crystal = Arc::new(EndCrystalEntity::new(crystal_entity));
-            crystal.set_show_bottom(spike.guarded);
-            crystal.set_invulnerable(false);
-            world.spawn_entity(crystal);
         }
     }
 
@@ -1214,5 +1171,36 @@ impl DragonFight {
     #[must_use]
     pub const fn dragon_uuid(&self) -> Option<Uuid> {
         self.dragon_uuid
+    }
+}
+
+#[cfg(test)]
+mod spike_tests {
+    use super::DragonFight;
+    use pumpkin_world::generation::feature::features::end_spike::EndSpikeFeature;
+
+    #[test]
+    fn existing_world_supports_can_mix_layouts_but_must_be_unambiguous() {
+        let active = EndSpikeFeature::get_spikes_for_seed(12345);
+        let old = EndSpikeFeature::get_spikes_for_seed(0);
+        assert_eq!(DragonFight::resolve_spikes(0, |_| true), old.map(Some));
+        for (seed, expected) in [(12345, old), (12345, active), (0, old)] {
+            assert_eq!(
+                DragonFight::resolve_spikes(seed, |s| expected.contains(s)),
+                expected.map(Some)
+            );
+        }
+        let mut mixed = active;
+        mixed[..4].copy_from_slice(&old[..4]);
+        assert_eq!(
+            DragonFight::resolve_spikes(12345, |s| mixed.contains(s)),
+            mixed.map(Some)
+        );
+        let damaged =
+            DragonFight::resolve_spikes(12345, |s| mixed[1..].contains(s) || *s == active[1]);
+        assert_eq!(damaged[0], None);
+        assert_eq!(damaged[1], None);
+        assert_eq!(damaged[2], Some(old[2]));
+        assert_eq!(damaged[4], Some(active[4]));
     }
 }

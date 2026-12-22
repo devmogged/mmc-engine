@@ -1,5 +1,9 @@
 use pumpkin_data::{Block, BlockState, block_properties::OakFenceLikeProperties};
-use pumpkin_util::{math::position::BlockPos, random::RandomGenerator};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::{
+    math::position::BlockPos,
+    random::{RandomGenerator, RandomImpl},
+};
 
 use crate::generation::proto_chunk::GenerationCache;
 use crate::{generation::section_coords, world::WorldPortalExt};
@@ -19,6 +23,39 @@ pub struct Spike {
 }
 
 impl Spike {
+    /// Initial generation and dragon respawn use identical bar connections.
+    pub fn place_cage(&self, mut place: impl FnMut(BlockPos, &'static BlockState)) {
+        if self.guarded {
+            for dy in 0i32..=3 {
+                for dx in -2i32..=2 {
+                    for dz in -2i32..=2 {
+                        let x_wall_present = dx.abs() == 2;
+                        let z_wall_present = dz.abs() == 2;
+                        let on_top = dy == 3;
+                        if !x_wall_present && !z_wall_present && !on_top {
+                            continue;
+                        }
+
+                        let x_edge = x_wall_present || on_top;
+                        let z_edge = z_wall_present || on_top;
+
+                        let mut props = OakFenceLikeProperties::default(&Block::IRON_BARS);
+                        props.north = x_edge && dz != -2;
+                        props.south = x_edge && dz != 2;
+                        props.west = z_edge && dx != -2;
+                        props.east = z_edge && dx != 2;
+
+                        let bar_state = BlockState::from_id(props.to_state_id(&Block::IRON_BARS));
+                        place(
+                            BlockPos::new(self.center_x + dx, self.height + dy, self.center_z + dz),
+                            bar_state,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub const fn is_in_chunk(&self, pos: &BlockPos) -> bool {
         section_coords::block_to_section(pos.0.x) == section_coords::block_to_section(self.center_x)
@@ -134,20 +171,42 @@ impl EndSpikeFeature {
         _min_y: i8,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
-        _random: &mut RandomGenerator,
+        random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+        let generated;
         let spikes = if self.spikes.is_empty() {
-            Self::get_spikes_for_seed(0).to_vec()
+            generated = Self::get_spikes_for_seed(chunk.get_center_chunk().world_seed);
+            generated.as_slice()
         } else {
-            self.spikes.clone()
+            self.spikes.as_slice()
         };
 
         for spike in spikes {
             if !spike.is_center_within_chunk(&pos) {
                 continue;
             }
-            Self::gen_spike(&spike, chunk);
+            Self::gen_spike(spike, chunk);
+
+            // The crystal belongs to the generated spike. A later arena scan
+            // cannot tell an ungenerated crystal from one a player destroyed.
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:end_crystal".to_owned());
+            nbt.put_list(
+                "Pos",
+                vec![
+                    (f64::from(spike.center_x) + 0.5).into(),
+                    f64::from(spike.height + 1).into(),
+                    (f64::from(spike.center_z) + 0.5).into(),
+                ],
+            );
+            nbt.put_list(
+                "Rotation",
+                vec![(random.next_f32() * 360.0).into(), 0.0_f32.into()],
+            );
+            nbt.put_bool("ShowBottom", true);
+            nbt.put_bool("Invulnerable", self.crystal_invulnerable);
+            chunk.get_center_chunk_mut().add_structure_entity(nbt);
         }
 
         true
@@ -199,38 +258,120 @@ impl EndSpikeFeature {
             Block::FIRE.default_state,
         );
 
-        if spike.guarded {
-            for dy in 0i32..=3 {
-                for dx in -2i32..=2 {
-                    for dz in -2i32..=2 {
-                        let x_wall_present = dx.abs() == 2;
-                        let z_wall_present = dz.abs() == 2;
-                        let on_top = dy == 3;
-                        if !x_wall_present && !z_wall_present && !on_top {
-                            continue;
-                        }
+        spike.place_cage(|pos, state| chunk.set_block_state(&pos.0, state));
+    }
+}
 
-                        let x_edge = x_wall_present || on_top;
-                        let z_edge = z_wall_present || on_top;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ProtoChunk,
+        chunk::ChunkData,
+        chunk_system::{Chunk, StagedChunkEnum},
+        generation::{get_world_gen, proto_chunk_test::stage_parity::TestBlockRegistry},
+    };
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{dimension::Dimension, placed_feature::PlacedFeature};
+    use pumpkin_util::{
+        math::{vector2::Vector2, vector3::Vector3},
+        random::legacy_rand::LegacyRand,
+        world_seed::Seed,
+    };
 
-                        let mut props = OakFenceLikeProperties::default(&Block::IRON_BARS);
-                        props.north = x_edge && dz != -2;
-                        props.south = x_edge && dz != 2;
-                        props.west = z_edge && dx != -2;
-                        props.east = z_edge && dx != 2;
+    fn place(seed: u64, spikes: Vec<Spike>) -> ProtoChunk {
+        let generator = get_world_gen(Seed(seed), Dimension::THE_END, false, vec![], String::new());
+        let mut chunk = ProtoChunk::new(2, 1, &generator);
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(17));
+        let feature = EndSpikeFeature {
+            crystal_invulnerable: false,
+            spikes,
+        };
+        let (bottom, height) = (chunk.bottom_y(), chunk.height());
+        assert!(feature.generate(
+            &mut chunk,
+            &TestBlockRegistry,
+            bottom,
+            height,
+            PlacedFeature::Runtime("minecraft:end_spike"),
+            &mut random,
+            BlockPos::new(32, 0, 16),
+        ));
+        chunk.stage = StagedChunkEnum::Features;
+        chunk
+    }
 
-                        let bar_state = BlockState::from_id(props.to_state_id(&Block::IRON_BARS));
-                        chunk.set_block_state(
-                            &pumpkin_util::math::vector3::Vector3::new(
-                                spike.center_x + dx,
-                                spike.height + dy,
-                                spike.center_z + dz,
-                            ),
-                            bar_state,
-                        );
-                    }
-                }
-            }
+    #[test]
+    fn default_layout_follows_the_world_and_respects_explicit_spikes() {
+        let explicit = Spike {
+            center_x: 33,
+            center_z: 24,
+            height: 87,
+            radius: 2,
+            guarded: true,
+        };
+        for (mut chunk, top) in [
+            (place(12345, vec![]), 103),
+            (place(0, vec![]), 91),
+            (place(12345, vec![explicit]), 87),
+        ] {
+            assert_eq!(
+                chunk.get_block_state(&Vector3::new(33, top, 24)),
+                Block::BEDROCK.default_state.id
+            );
+            let crystals = chunk.take_pending_structure_entities();
+            assert_eq!(crystals.len(), 1);
+            let entity = &crystals[0];
+            assert_eq!(entity.get_string("id"), Some("minecraft:end_crystal"));
+            assert_eq!(entity.get_bool("ShowBottom"), Some(true));
+            let pos = entity.get_list("Pos").expect("crystal position");
+            assert_eq!(pos[0].extract_double(), Some(33.5));
+            assert_eq!(pos[1].extract_double(), Some(f64::from(top + 1)));
+            assert_eq!(pos[2].extract_double(), Some(24.5));
         }
+        assert!(
+            place(
+                12345,
+                vec![Spike {
+                    center_x: -34,
+                    ..explicit
+                }]
+            )
+            .take_pending_structure_entities()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn pending_crystal_survives_partial_save_and_is_consumed_once() {
+        let generator = get_world_gen(
+            Seed(12345),
+            Dimension::THE_END,
+            false,
+            vec![],
+            String::new(),
+        );
+        let mut proto = place(12345, vec![]);
+        for pump in [false, true] {
+            let mut chunk = Chunk::Proto(Box::new(proto));
+            chunk.upgrade_to_level_chunk(&Dimension::THE_END, &LightingEngineConfig::Default);
+            let Chunk::Level(data) = chunk else {
+                unreachable!()
+            };
+            let coord = Vector2::new(2, 1);
+            let loaded = if pump {
+                ChunkData::internal_from_pump_bytes(&data.internal_to_pump_bytes(), coord)
+                    .expect("partial Pump chunk")
+            } else {
+                ChunkData::internal_from_bytes(&data.internal_to_bytes(), coord)
+                    .expect("partial Anvil chunk")
+            };
+            proto = ProtoChunk::from_chunk_data(&loaded, &generator);
+            assert_eq!(proto.stage, StagedChunkEnum::Features);
+        }
+        let crystals = proto.take_pending_structure_entities();
+        assert_eq!(crystals.len(), 1);
+        assert_eq!(crystals[0].get_string("id"), Some("minecraft:end_crystal"));
+        assert!(proto.take_pending_structure_entities().is_empty());
     }
 }
