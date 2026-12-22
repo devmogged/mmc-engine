@@ -126,6 +126,7 @@ impl PendingConnection {
             };
             let url = resource_config.url.replace("{host}", &host);
             let uuid = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, url.as_bytes());
+            self.reset_configuration_pack_transfer();
             self.pending_pack = Some(uuid);
             let resource_pack = CConfigAddResourcePack::new(
                 &uuid,
