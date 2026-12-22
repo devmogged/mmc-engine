@@ -48,6 +48,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     "yPos",
     "zPos",
     "Status",
+    "status",
     "Heightmaps",
     "sections",
     "block_entities",
@@ -324,6 +325,42 @@ where
         position: BlockPos::new(x, y, z),
         value,
     })
+}
+
+/// Metadata read without activating or generating a terrain chunk.
+/// Live chunks have no implied save time. PUMP has a versioned binary header,
+/// not the optional NBT fields of a Java terrain record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerrainSource {
+    Memory,
+    Pump,
+    Nbt {
+        has_light_tag: bool,
+        positive_last_update: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerrainInfo {
+    pub status: ChunkStatus,
+    pub source: TerrainSource,
+    pub current_version: bool,
+}
+
+impl TerrainInfo {
+    pub(crate) const fn in_memory(status: ChunkStatus) -> Self {
+        Self {
+            status,
+            source: TerrainSource::Memory,
+            current_version: false,
+        }
+    }
+}
+
+fn nbt_terrain_status(root: &NbtCompound) -> Option<ChunkStatus> {
+    root.get_string("Status")
+        .or_else(|| root.get_string("status"))
+        .and_then(terrain_status)
 }
 
 fn terrain_status(status: &str) -> Option<ChunkStatus> {
@@ -633,19 +670,27 @@ impl ChunkData {
         Self::decode(bytes, position, true).map_err(ChunkReadingError::ParsingError)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[cfg(test)]
     pub(crate) fn stored_status(data: &[u8], pos: Vector2<i32>) -> Option<ChunkStatus> {
+        Self::stored_info(data, pos).map(|info| info.status)
+    }
+
+    pub(crate) fn stored_info(data: &[u8], pos: Vector2<i32>) -> Option<TerrainInfo> {
         if data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
             let mut header = data.get(4..31)?;
-            if header.get_u8() != 1 {
+            if !matches!(header.get_u8(), 1 | 2) {
                 return None;
             }
-            let _data_version = header.get_i32();
+            let data_version = header.get_i32();
             if header.get_i32() != pos.x || header.get_i32() != pos.y {
                 return None;
             }
             let _min_y = header.get_i32();
-            return pump_terrain_status(header.get_u8());
+            return Some(TerrainInfo {
+                status: pump_terrain_status(header.get_u8())?,
+                current_version: data_version >= WORLD_DATA_VERSION,
+                source: TerrainSource::Pump,
+            });
         }
         let mut cursor = std::io::Cursor::new(data);
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
@@ -659,7 +704,16 @@ impl ChunkData {
         if root.get_int("xPos")? != pos.x || root.get_int("zPos")? != pos.y {
             return None;
         }
-        terrain_status(root.get_string("Status")?)
+        Some(TerrainInfo {
+            status: nbt_terrain_status(&root)?,
+            source: TerrainSource::Nbt {
+                has_light_tag: root.get("isLightOn").is_some(),
+                positive_last_update: root.get_long("LastUpdate").is_some_and(|tick| tick > 0),
+            },
+            current_version: root
+                .get_int("DataVersion")
+                .is_some_and(|v| v >= WORLD_DATA_VERSION),
+        })
     }
 
     fn decode(
@@ -721,10 +775,7 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status = root_tag
-            .get_string("Status")
-            .and_then(terrain_status)
-            .unwrap_or(ChunkStatus::Empty);
+        let status = nbt_terrain_status(&root_tag).unwrap_or(ChunkStatus::Empty);
 
         let post_processing =
             PostProcessing::from_nbt(root_tag.get_list("PostProcessing"), section.count);
@@ -2038,5 +2089,85 @@ impl LightContainer {
 impl Default for LightContainer {
     fn default() -> Self {
         Self::new_empty(15)
+    }
+}
+
+#[cfg(test)]
+mod terrain_info_tests {
+    use super::*;
+
+    fn inspect(root: NbtCompound) -> Option<TerrainInfo> {
+        let data = pumpkin_nbt::Nbt::new(String::new(), root).write_unnamed();
+        ChunkData::stored_info(&data, Vector2::new(-1, 32))
+    }
+
+    #[test]
+    fn saved_fields_are_independent_and_coordinates_are_checked() {
+        let mut root = NbtCompound::new();
+        root.put_int("xPos", -1);
+        root.put_int("zPos", 32);
+        root.put_string("Status", "minecraft:full".into());
+        let mut info = TerrainInfo {
+            status: ChunkStatus::Full,
+            current_version: false,
+            source: TerrainSource::Nbt {
+                has_light_tag: false,
+                positive_last_update: false,
+            },
+        };
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_int("LastUpdate", 17);
+        root.put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_bool("isLightOn", false);
+        info.source = TerrainSource::Nbt {
+            has_light_tag: true,
+            positive_last_update: false,
+        };
+        for tick in [-1, 0] {
+            root.put_long("LastUpdate", tick);
+            assert_eq!(inspect(root.clone()), Some(info));
+        }
+        root.put_long("LastUpdate", 17);
+        info.source = TerrainSource::Nbt {
+            has_light_tag: true,
+            positive_last_update: true,
+        };
+        assert_eq!(inspect(root.clone()), Some(info));
+        info.current_version = true;
+        for version in [WORLD_DATA_VERSION, WORLD_DATA_VERSION + 1] {
+            root.put_int("DataVersion", version);
+            assert_eq!(inspect(root.clone()), Some(info));
+        }
+        root.child_tags.remove("Status");
+        root.put_string("status", "full".into());
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_int("xPos", 1);
+        assert_eq!(inspect(root.clone()), None);
+        root.put_int("xPos", -1);
+        root.put_int("zPos", -32);
+        assert_eq!(inspect(root), None);
+    }
+
+    #[test]
+    fn pump_headers_keep_native_provenance_and_both_tick_encodings() {
+        let chunk = ChunkData::empty(-1, 32);
+        let mut bytes = chunk.internal_to_pump_bytes().to_vec();
+        let pos = Vector2::new(-1, 32);
+        for version in [1, 2] {
+            bytes[4] = version;
+            assert_eq!(
+                ChunkData::stored_info(&bytes, pos),
+                Some(TerrainInfo {
+                    status: ChunkStatus::Full,
+                    current_version: true,
+                    source: TerrainSource::Pump,
+                })
+            );
+            assert_eq!(ChunkData::stored_info(&bytes, Vector2::new(0, 32)), None);
+            assert_eq!(ChunkData::stored_info(&bytes[..30], pos), None);
+        }
+        bytes[4] = 3;
+        assert_eq!(ChunkData::stored_info(&bytes, pos), None);
     }
 }
