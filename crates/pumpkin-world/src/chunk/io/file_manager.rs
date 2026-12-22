@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::chunk::format::TerrainInfo;
 use futures::future::join_all;
+#[cfg(test)]
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
@@ -889,7 +891,7 @@ where
     }
 }
 
-type RegionStatuses = [Option<Option<ChunkStatus>>; CHUNK_COUNT];
+type RegionInfo = [Option<Option<TerrainInfo>>; CHUNK_COUNT];
 
 impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
     async fn saved_chunk_timestamp(
@@ -925,11 +927,7 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
         .flatten()
     }
 
-    async fn region_chunk_statuses(
-        &self,
-        folder: &LevelFolder,
-        region: Vector2<i32>,
-    ) -> RegionStatuses {
+    async fn region_chunk_info(&self, folder: &LevelFolder, region: Vector2<i32>) -> RegionInfo {
         let path = ChunkData::file_path(folder, &R::file_name(region));
         let entry = self.entry(region, path);
         let _save = entry.save_lock.lock().await;
@@ -943,7 +941,7 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (&index, chunk) in pending.iter() {
-                statuses[index] = Some(Some(chunk.status));
+                statuses[index] = Some(Some(TerrainInfo::in_memory(chunk.status)));
             }
         }
         let reader = entry.clone();
@@ -967,7 +965,7 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
                         region.y * 32 + (index / 32) as i32,
                     );
                     statuses[index] = payload.map_or(Some(None), |bytes| {
-                        ChunkData::stored_status(&bytes, pos).map(Some)
+                        ChunkData::stored_info(&bytes, pos).map(Some)
                     });
                 });
             statuses
@@ -996,15 +994,15 @@ impl LevelFileIO<ChunkData> {
         }
     }
 
-    pub(crate) async fn region_chunk_statuses(
+    pub(crate) async fn region_chunk_info(
         &self,
         folder: &LevelFolder,
         region: Vector2<i32>,
-    ) -> RegionStatuses {
+    ) -> RegionInfo {
         match self {
-            Self::Linear(io) => io.region_chunk_statuses(folder, region).await,
-            Self::Anvil(io) => io.region_chunk_statuses(folder, region).await,
-            Self::Pump(io) => io.region_chunk_statuses(folder, region).await,
+            Self::Linear(io) => io.region_chunk_info(folder, region).await,
+            Self::Anvil(io) => io.region_chunk_info(folder, region).await,
+            Self::Pump(io) => io.region_chunk_info(folder, region).await,
         }
     }
 }
@@ -1161,8 +1159,12 @@ mod region_status_tests {
 
         let manager = ChunkFileManager::<PumpFile, ChunkData>::new(());
         assert_eq!(
-            manager.region_chunk_statuses(&folder, origin).await[0],
-            Some(Some(ChunkStatus::Full))
+            manager.region_chunk_info(&folder, origin).await[0],
+            Some(Some(TerrainInfo {
+                status: ChunkStatus::Full,
+                source: crate::chunk::format::TerrainSource::Pump,
+                current_version: true,
+            }))
         );
         let entry = manager.entry(
             origin,
@@ -1172,7 +1174,7 @@ mod region_status_tests {
         let mut pending = ChunkData::empty(0, 0);
         pending.status = ChunkStatus::Spawn;
         pending.dirty.store(true, Ordering::Relaxed);
-        let snapshot = manager.region_chunk_statuses(&folder, origin);
+        let snapshot = manager.region_chunk_info(&folder, origin);
         tokio::pin!(snapshot);
         assert!(futures::poll!(&mut snapshot).is_pending());
         let save = manager.save_chunks(&folder, vec![(origin, Arc::new(pending))]);
@@ -1182,7 +1184,10 @@ mod region_status_tests {
 
         // Tokio's FIFO lock lets the already-queued snapshot acquire first.
         let pending_snapshot = snapshot.await;
-        assert_eq!(pending_snapshot[0], Some(Some(ChunkStatus::Spawn)));
+        assert_eq!(
+            pending_snapshot[0],
+            Some(Some(TerrainInfo::in_memory(ChunkStatus::Spawn)))
+        );
         assert!(pending_snapshot[1..].iter().all(|s| *s == Some(None)));
         save.await.unwrap();
     }
