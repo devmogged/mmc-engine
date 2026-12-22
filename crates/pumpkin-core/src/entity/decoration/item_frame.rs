@@ -127,6 +127,17 @@ impl ItemFrameEntity {
         let index = facing.to_index();
         self.facing.store(index, Ordering::Relaxed);
         self.entity.data.store(i32::from(index), Ordering::Relaxed);
+        // ItemFrame.setDirection derives the body angle from the supporting
+        // face. The displayed item's eighth turns are independent.
+        let (yaw, pitch) = match facing {
+            BlockDirection::Down => (0.0, 90.0),
+            BlockDirection::Up => (0.0, -90.0),
+            BlockDirection::South => (0.0, 0.0),
+            BlockDirection::West => (90.0, 0.0),
+            BlockDirection::North => (180.0, 0.0),
+            BlockDirection::East => (270.0, 0.0),
+        };
+        self.entity.set_rotation(yaw, pitch);
     }
 
     pub fn get_item(&self) -> ItemStack {
@@ -567,9 +578,7 @@ impl EntityBase for ItemFrameEntity {
             Ordering::Relaxed,
         );
         let facing = nbt.get_byte("Facing").unwrap_or(0) as u8 % 6;
-        self.facing.store(facing, Ordering::Relaxed);
-        // The spawn packet's data field carries the frame's direction.
-        self.entity.data.store(i32::from(facing), Ordering::Relaxed);
+        self.set_facing(BlockDirection::from_index(facing).unwrap_or(BlockDirection::Down));
         self.item_drop_chance
             .store(nbt.get_float("ItemDropChance").unwrap_or(1.0));
         self.invisible.store(

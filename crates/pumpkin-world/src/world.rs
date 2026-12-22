@@ -57,6 +57,11 @@ impl std::fmt::Display for GetBlockError {
 }
 
 pub trait WorldPortalExt: Send + Sync {
+    /// Absolute game ticks, where a live level clock is available.
+    fn game_time(&self) -> Option<i64> {
+        None
+    }
+
     fn can_place_at(
         &self,
         block: &Block,

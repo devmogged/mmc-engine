@@ -16731,6 +16731,10 @@ pub struct WorldPortal(pub Arc<World>);
 
 // Pure Beauty :cap:
 impl WorldPortalExt for WorldPortal {
+    fn game_time(&self) -> Option<i64> {
+        Some(self.0.get_world_age())
+    }
+
     fn can_place_at(
         &self,
         block: &pumpkin_data::Block,

@@ -6,7 +6,7 @@ use crate::world_info::data_files::read_world_gen_settings;
 use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
-        format::anvil::SingleChunkDataSerializer,
+        format::{TerrainInfo, anvil::SingleChunkDataSerializer},
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
@@ -1452,16 +1452,28 @@ impl Level {
         &self,
         region: Vector2<i32>,
     ) -> [Option<Option<pumpkin_data::chunk::ChunkStatus>>; 1024] {
+        self.region_chunk_info(region)
+            .await
+            .map(|slot| slot.map(|chunk| chunk.map(|info| info.status)))
+    }
+
+    /// As for `region_chunk_statuses`, including save metadata and whether
+    /// a loaded or queued chunk superseded the underlying record.
+    pub async fn region_chunk_info(
+        &self,
+        region: Vector2<i32>,
+    ) -> [Option<Option<TerrainInfo>>; 1024] {
         use crate::chunk::io::region_chunk_index;
         let mut statuses = self
             .chunk_saver
-            .region_chunk_statuses(&self.level_folder, region)
+            .region_chunk_info(&self.level_folder, region)
             .await;
         for z in 0..32 {
             for x in 0..32 {
                 let pos = Vector2::new(region.x * 32 + x, region.y * 32 + z);
                 if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                    statuses[region_chunk_index(pos)] = Some(Some(chunk.status));
+                    statuses[region_chunk_index(pos)] =
+                        Some(Some(TerrainInfo::in_memory(chunk.status)));
                 }
             }
         }
@@ -1886,6 +1898,7 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
+        self.set_save_time(terrain.iter().map(|(_, chunk)| chunk));
         self.chunk_saver
             .save_chunks(&self.level_folder, terrain)
             .await?;
@@ -1894,11 +1907,31 @@ impl Level {
             .await
     }
 
+    /// Record the game's clock once per terrain save batch. PUMP has no
+    /// `LastUpdate` field. Keep its binary format and hot write path unchanged.
+    fn set_save_time<'a>(&self, chunks: impl Iterator<Item = &'a SyncChunk>) {
+        if matches!(self.chunk_saver.as_ref(), LevelFileIO::Pump(_)) {
+            return;
+        }
+        let portal = self.world_portal.load_full();
+        let Some(tick) = portal.as_ref().as_ref().and_then(|world| world.game_time()) else {
+            return;
+        };
+        for chunk in chunks {
+            chunk
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put_long("LastUpdate", tick);
+        }
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
         }
 
+        self.set_save_time(chunks_to_write.iter().map(|(_, chunk)| chunk));
         let chunk_saver = self.chunk_saver.clone();
         let level_folder = self.level_folder.clone();
 
@@ -2015,6 +2048,7 @@ impl Level {
         pos: Vector2<i32>,
         chunk: SyncChunk,
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        self.set_save_time(std::iter::once(&chunk));
         self.chunk_saver
             .save_chunk_durable(&self.level_folder, pos, chunk)
             .await
