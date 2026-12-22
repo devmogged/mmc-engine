@@ -2105,6 +2105,12 @@ impl Player {
                 victim.as_ref(),
                 primary_damage,
             );
+        } else if !is_spin_attack && !item_stack.is_empty() {
+            primary_damage = crate::item::registry::vanilla_primary_melee_damage(
+                item_stack.item,
+                victim.as_ref(),
+                primary_damage,
+            );
         }
 
         let old_movement = victim_entity.velocity.load();

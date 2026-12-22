@@ -22,6 +22,31 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
 
+/// Optional host adjustment of a normal direct primary hit with a nonempty vanilla item.
+/// This is independent of custom-item and successful-hit callbacks.
+pub type VanillaPrimaryMeleeDamage = fn(&Item, &dyn EntityBase, f32) -> f32;
+static VANILLA_PRIMARY_MELEE_DAMAGE: std::sync::OnceLock<VanillaPrimaryMeleeDamage> =
+    std::sync::OnceLock::new();
+
+pub fn install_vanilla_primary_melee_damage(hook: VanillaPrimaryMeleeDamage) -> bool {
+    VANILLA_PRIMARY_MELEE_DAMAGE.set(hook).is_ok()
+}
+
+pub(crate) fn vanilla_primary_melee_damage(
+    item: &Item,
+    target: &dyn EntityBase,
+    damage: f32,
+) -> f32 {
+    VANILLA_PRIMARY_MELEE_DAMAGE.get().map_or(damage, |hook| {
+        let value = hook(item, target, damage);
+        if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            damage
+        }
+    })
+}
+
 /// Native inventory observers receive the item ID, vanilla player inventory index and count.
 pub type InventoryTickHook = fn(&Player, u16, u8, u8);
 type InventoryTickFilter = fn(u16) -> bool;
