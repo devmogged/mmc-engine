@@ -61,8 +61,11 @@ pub struct ConfigurationPackFrame {
 }
 
 pub type ConfigurationPackFrames = Box<dyn Iterator<Item = ConfigurationPackFrame> + Send>;
+/// A host-stable content identity and its frames. Retrying the same bytes with
+/// a different wire request ID is not new progress toward an assembled pack.
+pub type ConfigurationPackObject = ([u8; 32], ConfigurationPackFrames);
 pub type ConfigurationPackResponse =
-    Pin<Box<dyn Future<Output = Option<ConfigurationPackFrames>> + Send>>;
+    Pin<Box<dyn Future<Output = Option<ConfigurationPackObject>> + Send>>;
 
 pub struct JavaConfigurationPackTransfer {
     pub channel: &'static str,
@@ -83,6 +86,8 @@ const PACK_TRANSFER_LIFETIME: Duration = Duration::from_mins(20);
 const PACK_TRANSFER_NO_PROGRESS: Duration = Duration::from_secs(20);
 // The client may verify a warm cache or assemble a ZIP locally without asking for bytes.
 const PACK_CLIENT_VERIFY_GRACE: Duration = Duration::from_secs(90);
+// A changed catalog can require rebuilding thousands of already-cached files on disk.
+const PACK_CLIENT_ASSEMBLY_GRACE: Duration = Duration::from_mins(5);
 const PACK_APPLY_LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
@@ -98,6 +103,8 @@ enum PackTransferPhase {
 
 #[derive(Default)]
 struct PackTransferState {
+    // Populated only after bytes actually leave the server; bounded by MAX_PACK_REQUESTS.
+    delivered: std::collections::HashSet<[u8; 32]>,
     phase: PackTransferPhase,
     requests: u32,
     bytes: u64,
@@ -129,8 +136,12 @@ impl PackTransferState {
             && now < *absolute
             && now < *progress
         {
-            *progress = now + PACK_CLIENT_VERIFY_GRACE;
+            *progress = now + PACK_CLIENT_ASSEMBLY_GRACE;
         }
+    }
+
+    fn first_delivery(&self, key: &[u8; 32]) -> bool {
+        !self.delivered.contains(key)
     }
 
     fn packet_budget(&self, now: Instant) -> Duration {
@@ -166,6 +177,7 @@ impl PackTransferState {
         // Reload has its own bounded window; it must not consume the final seconds
         // of download time. Repeated status packets cannot extend either phase.
         if !matches!(self.phase, PackTransferPhase::Applying(_)) {
+            self.delivered = std::collections::HashSet::new();
             self.phase = PackTransferPhase::Applying(now + PACK_APPLY_LIFETIME);
         }
     }
@@ -967,7 +979,7 @@ impl PendingConnection {
             () = closed.cancelled() => return false,
             result = tokio::time::timeout(stage, response) => result,
         };
-        let frames = match prepare {
+        let (object, frames) = match prepare {
             Ok(Some(frames)) => frames,
             Ok(None) => {
                 self.kick(TextComponent::text("Invalid game resource pack request"))
@@ -979,6 +991,10 @@ impl PendingConnection {
                 return false;
             }
         };
+        // Frames and request IDs can be replayed for legitimate repairs. Only a
+        // previously unseen content object earns disk time; the absolute cap never moves.
+        let first_delivery = self.pack_transfer.first_delivery(&object);
+        let mut served_content = false;
         for frame in frames {
             let length = frame.data.len();
             let stage = self
@@ -1006,9 +1022,15 @@ impl PendingConnection {
             }
             if frame.content_bytes > 0 {
                 last_content = Instant::now();
-                self.pack_transfer
-                    .sent_content(frame.content_bytes, last_content);
+                if first_delivery {
+                    self.pack_transfer
+                        .sent_content(frame.content_bytes, last_content);
+                    served_content = true;
+                }
             }
+        }
+        if served_content {
+            self.pack_transfer.delivered.insert(object);
         }
         true
     }
@@ -1171,6 +1193,35 @@ mod config_pack_tests {
         assert_eq!(
             silent.read_deadline(),
             Some(start + super::PACK_CLIENT_VERIFY_GRACE)
+        );
+    }
+
+    #[test]
+    fn distinct_content_grants_bounded_disk_time_not_more_network_wait() {
+        use std::time::Duration;
+
+        let now = Instant::now();
+        let mut state = PackTransferState::default();
+        state.accepted(now);
+        let payload = now + Duration::from_secs(1);
+        let distinct = [7; 32];
+        assert!(state.first_delivery(&distinct));
+        state.sent_content(51, payload);
+        state.delivered.insert(distinct);
+        let after_work = payload + Duration::from_secs(110);
+        assert!(state.request_allowed(37, after_work));
+        assert!(!state.first_delivery(&distinct));
+        state.accepted(after_work);
+        state.sent_content(0, after_work);
+        assert_eq!(
+            state.read_deadline(),
+            Some(payload + super::PACK_CLIENT_ASSEMBLY_GRACE)
+        );
+        assert!(state.stage_budget(after_work, payload).is_zero());
+        assert!(
+            state
+                .packet_budget(payload + super::PACK_CLIENT_ASSEMBLY_GRACE)
+                .is_zero()
         );
     }
 
