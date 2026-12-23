@@ -116,6 +116,7 @@ pub mod r#type;
 pub mod vehicle;
 pub mod velocity_transfer;
 pub mod weak_slot;
+pub mod worn_fluid;
 
 pub use lightning::LightningBoltEntity;
 
@@ -1209,10 +1210,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.interact_with_hand(player, item_stack, hand)
     }
 
+    fn fire_immune(&self) -> bool {
+        self.get_entity().is_fire_immune()
+            || self
+                .get_living_entity()
+                .is_some_and(living::armor_set_grants_fire_immunity)
+    }
+
     fn set_on_fire_for(&self, seconds: f32) {
-        let entity = self.get_entity();
-        // Exclude fire-immune entities (ex. certain items) from burn damage
-        if !entity.is_fire_immune() {
+        // Exclude inherently or currently equipped fire-immune entities.
+        if !self.fire_immune() {
             self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
         }
     }
@@ -9021,7 +9028,7 @@ impl Entity {
         let fire_ticks = self.fire_ticks.load(Ordering::Relaxed);
 
         // Check for fire immunity (or if the specific entity is)
-        let is_immune = self.is_fire_immune();
+        let is_immune = caller.fire_immune();
         if fire_ticks > 0 {
             if is_immune {
                 self.fire_ticks.store(fire_ticks - 4, Ordering::Relaxed);
