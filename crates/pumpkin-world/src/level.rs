@@ -835,7 +835,7 @@ impl Level {
                 .chunk_loading
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .retains_entities(chunk)
+                .retains_entities(*chunk)
     }
 
     pub fn clean_entity_chunks(
@@ -855,7 +855,7 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.retains_entities(pos) {
+                if loading.retains_entities(*pos) {
                     return None;
                 }
 
@@ -893,7 +893,7 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.retains_entities(&pos)
+                if loading.retains_entities(pos)
                     || saved_chunk.live.load(Ordering::Acquire)
                     || saved_chunk.is_dirty()
                 {
@@ -1203,7 +1203,7 @@ impl Level {
                 .chunk_loading
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            entity_chunks_to_remove.retain(|pos| !loading.retains_entities(pos));
+            entity_chunks_to_remove.retain(|pos| !loading.retains_entities(*pos));
         }
 
         // We do not clean them here because we want the caller to save any active entities in them first.
