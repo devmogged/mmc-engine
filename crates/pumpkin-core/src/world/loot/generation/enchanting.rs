@@ -55,7 +55,13 @@ fn select(
     let mut power = ((adjusted + adjusted * spread).round() as i32).max(1);
     let mut available: Vec<Choice> = candidates(options)
         .into_iter()
-        .filter(|e| item.item == &Item::BOOK || e.is_primary_item(item.item))
+        .filter(|enchantment| {
+            if item.item == &Item::BOOK {
+                tag_overlay::allows_book_acquisition(enchantment.id)
+            } else {
+                enchantment.is_primary_item(item.item)
+            }
+        })
         .filter_map(|e| {
             (1..=e.max_level)
                 .rev()
