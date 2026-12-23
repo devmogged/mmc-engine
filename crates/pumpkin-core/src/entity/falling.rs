@@ -734,7 +734,7 @@ impl EntityBase for FallingEntity {
 
         // TODO: vanilla treats concrete powder in water as still falling (`isStuckInWater`, plus a source-fluid clip above speed 1).
         entity.move_entity(caller, velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
         let world = entity.world.load();
         let landing_pos = entity.block_pos.load();
         let support_pos = if falls_upward {

@@ -6741,14 +6741,13 @@ impl Player {
     ) -> u32 {
         std::mem::take(transition).cancel();
         // Ignore confirmations of the old world's last position during respawn.
-        {
-            let mut pending = self
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.next_teleport_id();
-            *pending = None;
-        }
+        let mut pending = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.next_teleport_id();
+        *pending = None;
+        drop(pending);
         self.last_sent_health.store(-1, Ordering::Relaxed);
         self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
         self.last_sent_xp.store(-1, Ordering::Relaxed);

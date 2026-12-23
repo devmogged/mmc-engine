@@ -23,7 +23,7 @@ pub struct SnowballEntity {
 }
 
 impl SnowballEntity {
-    pub fn new(entity: Entity) -> Self {
+    pub const fn new(entity: Entity) -> Self {
         let thrown = ThrownItemEntity {
             entity,
             owner: ProjectileOwner::none(),

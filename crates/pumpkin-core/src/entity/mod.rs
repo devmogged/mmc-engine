@@ -4486,10 +4486,6 @@ impl Entity {
     /// Vanilla `applyEffectsFromBlocks`: `stepOn` for the block under the feet, then the blocks
     /// the entity is inside. Returns whether the eyes are inside a suffocating block.
     // TODO: vanilla checks the blocks along every move of the tick, not only the final box.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "mirrors vanilla applyEffectsFromBlocks with single-chunk block scan"
-    )]
     pub fn apply_effects_from_blocks(&self, caller: &dyn EntityBase) -> bool {
         if !caller.is_affected_by_blocks() {
             return false;
@@ -4500,9 +4496,8 @@ impl Entity {
             let effect_pos = self.get_on_pos_legacy();
             let (effect_block, effect_state) = world.get_block_and_state(&effect_pos);
             if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(effect_block.id) {
-                let world_arc = self.world.load_full();
                 pumpkin_block.on_entity_step(crate::block::OnEntityStepArgs {
-                    world: &world_arc,
+                    world: &world,
                     block: effect_block,
                     state: effect_state,
                     position: &effect_pos,
@@ -4511,12 +4506,15 @@ impl Entity {
             }
         }
 
-        let bounding_box = self.bounding_box.load();
-        let aabb = bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7);
+        self.check_inside_blocks(caller, &world)
+    }
 
-        let min = aabb.min_block_pos();
-        let max = aabb.max_block_pos();
+    /// Native interaction carriers check the blocks they occupy without stepping on the floor.
+    fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
+        self.is_affected_by_blocks() && self.check_inside_blocks(caller, &self.world.load())
+    }
 
+    fn suffocation_eye_box(&self, aabb: BoundingBox) -> BoundingBox {
         let eye_height = self.get_eye_height();
         let eye_width = f64::from(self.width()) * 0.8;
         let mut eye_level_box = aabb;
@@ -4528,14 +4526,24 @@ impl Entity {
         eye_level_box.max.z -= shrink_z;
         eye_level_box.min.y += eye_height;
         eye_level_box.max.y = eye_level_box.min.y;
+        eye_level_box
+    }
 
-        // Vanilla `Entity.isInWall` returns false whenever `noPhysics` is set, even if
-        // `isAffectedByBlocks` still runs block-inside effects (e.g. Vex).
-        let can_suffocate = !self.no_physics.load(Relaxed);
+    fn check_inside_blocks(&self, caller: &dyn EntityBase, world: &Arc<World>) -> bool {
+        let bounding_box = self.bounding_box.load();
+        let aabb = bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7);
+
+        let min = aabb.min_block_pos();
+        let max = aabb.max_block_pos();
+
+        let eye_level_box = self.suffocation_eye_box(aabb);
+
         let mut suffocating = false;
+        let player = caller.get_player();
+        let mut last_entered = None;
+        let can_suffocate = !self.no_physics.load(Relaxed);
         let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
-            let block = Block::from_state_id(state_id);
-            let state = BlockState::from_id(state_id);
+            let (block, state) = BlockState::from_id_with_block(state_id);
 
             if can_suffocate
                 && !suffocating
@@ -4565,118 +4573,7 @@ impl Entity {
             } else if let Some(pumpkin_block) = pumpkin_block {
                 pumpkin_block.get_inside_collision_shape(
                     crate::block::GetInsideCollisionShapeArgs {
-                        world: &world,
-                        block,
-                        state,
-                        position: &pos,
-                    },
-                )
-            } else {
-                BoundingBox::full_block()
-            };
-
-            if bounding_box.intersects(&collision_shape.at_pos(pos)) {
-                if is_powder_snow {
-                    self.is_in_powder_snow.store(true, Relaxed);
-                }
-                if let Some(pumpkin_block) = pumpkin_block
-                    && let Some(server_arc) = world.server.upgrade()
-                {
-                    pumpkin_block.on_entity_collision(crate::block::OnEntityCollisionArgs {
-                        server: &server_arc,
-                        world: &world,
-                        block,
-                        state,
-                        position: &pos,
-                        entity: caller,
-                    });
-                }
-            }
-        };
-
-        if let Some(Some((blocks, count))) =
-            world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
-                state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
-            })
-        {
-            for &(pos, state_id) in &blocks[..count] {
-                handle_block(pos, state_id);
-            }
-        } else {
-            for pos in BlockPos::iterate(min, max) {
-                let state_id = world.get_block_state_id(&pos);
-                if state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
-                {
-                    continue;
-                }
-                handle_block(pos, state_id);
-            }
-        }
-
-        suffocating
-    }
-
-    // TODO: vanilla `applyEffectsFromBlocks` checks the blocks along every move of the tick,
-    // not only the final box.
-    pub fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
-        if !self.is_affected_by_blocks() {
-            return false;
-        }
-
-        let bounding_box = self.bounding_box.load();
-        let aabb = bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7);
-
-        let min = aabb.min_block_pos();
-        let max = aabb.max_block_pos();
-
-        let eye_height = self.get_eye_height();
-        let eye_width = f64::from(self.width()) * 0.8;
-        let mut eye_level_box = aabb;
-        let shrink_x = (aabb.max.x - aabb.min.x - eye_width) / 2.0;
-        let shrink_z = (aabb.max.z - aabb.min.z - eye_width) / 2.0;
-        eye_level_box.min.x += shrink_x;
-        eye_level_box.max.x -= shrink_x;
-        eye_level_box.min.z += shrink_z;
-        eye_level_box.max.z -= shrink_z;
-        eye_level_box.min.y += eye_height;
-        eye_level_box.max.y = eye_level_box.min.y;
-
-        let mut suffocating = false;
-        let player = caller.get_player();
-        let mut last_entered = None;
-        let world = self.world.load();
-        let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
-            let block = Block::from_state_id(state_id);
-            let state = BlockState::from_id(state_id);
-
-            if !suffocating
-                && state.is_suffocating()
-                && self.pass_through_block.load() != Some(block.id.as_u16())
-            {
-                World::check_collision(
-                    &bounding_box,
-                    pos,
-                    state,
-                    true,
-                    |collision_shape: &BoundingBox| {
-                        if collision_shape.intersects(&eye_level_box) {
-                            suffocating = true;
-                        }
-                    },
-                );
-            }
-
-            let is_powder_snow = block == &Block::POWDER_SNOW;
-            let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
-            if !is_powder_snow && pumpkin_block.is_none() {
-                return;
-            }
-            let collision_shape = if is_powder_snow {
-                crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
-            } else if let Some(pumpkin_block) = pumpkin_block {
-                pumpkin_block.get_inside_collision_shape(
-                    crate::block::GetInsideCollisionShapeArgs {
-                        world: &world,
+                        world,
                         block,
                         state,
                         position: &pos,
@@ -4703,7 +4600,7 @@ impl Entity {
                 {
                     pumpkin_block.on_entity_collision(crate::block::OnEntityCollisionArgs {
                         server: &server_arc,
-                        world: &world,
+                        world,
                         block,
                         state,
                         position: &pos,

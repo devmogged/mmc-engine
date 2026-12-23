@@ -124,16 +124,16 @@ impl MapManager {
             .iter()
             .map(|map| (*map.key(), map.value().clone()))
             .collect();
-        let mut error = None;
-        if self.index_dirty.swap(false, Ordering::AcqRel)
+        let mut error = if self.index_dirty.swap(false, Ordering::AcqRel)
             && let Err(err) = write_map_index(
                 &storage.world_path,
                 self.last_map_id.load(Ordering::Acquire),
-            )
-        {
+            ) {
             self.index_dirty.store(true, Ordering::Release);
-            error = Some(io::Error::other(err.to_string()));
-        }
+            Some(io::Error::other(err.to_string()))
+        } else {
+            None
+        };
         for (id, map) in maps {
             let payload = {
                 let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);

@@ -88,20 +88,10 @@ impl BreathManager {
             };
             let mut new_air = (prev - depletion).max(minimum);
             if new_air != prev {
-                let server = player.world().server.upgrade();
-                if let Some(server) = server {
-                    let mut event = crate::plugin::api::events::entity::entity_air_change::EntityAirChangeEvent::new(
-                        player.entity_id(),
-                        new_air,
-                    );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled || player.living_entity.health.load() <= 0.0 {
-                        return;
-                    }
-                    new_air = event.amount.clamp(minimum, MAX_AIR);
-                }
-                self.air_supply.store(new_air, Ordering::Relaxed);
-                self.send_air_supply(player);
+                let Some(air) = self.change_air(player, new_air, minimum) else {
+                    return;
+                };
+                new_air = air;
             }
 
             if blocks_recovery {
@@ -123,29 +113,35 @@ impl BreathManager {
                 }
             }
         } else {
-            let mut new_air = if blocks_recovery {
+            let new_air = if blocks_recovery {
                 prev
             } else {
                 (prev + AIR_RECOVERY_RATE).min(MAX_AIR)
             };
-            if new_air != prev {
-                let server = player.world().server.upgrade();
-                if let Some(server) = server {
-                    let mut event = crate::plugin::api::events::entity::entity_air_change::EntityAirChangeEvent::new(
-                        player.entity_id(),
-                        new_air,
-                    );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled || player.living_entity.health.load() <= 0.0 {
-                        return;
-                    }
-                    new_air = event.amount.clamp(0, MAX_AIR);
-                }
-                self.air_supply.store(new_air, Ordering::Relaxed);
-                self.send_air_supply(player);
+            if new_air != prev && self.change_air(player, new_air, 0).is_none() {
+                return;
             }
             self.drowning_tick.store(0, Ordering::Relaxed);
         }
+    }
+
+    fn change_air(&self, player: &Player, mut new_air: i32, minimum: i32) -> Option<i32> {
+        let server = player.world().server.upgrade();
+        if let Some(server) = server {
+            let mut event =
+                crate::plugin::api::events::entity::entity_air_change::EntityAirChangeEvent::new(
+                    player.entity_id(),
+                    new_air,
+                );
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled || player.living_entity.health.load() <= 0.0 {
+                return None;
+            }
+            new_air = event.amount.clamp(minimum, MAX_AIR);
+        }
+        self.air_supply.store(new_air, Ordering::Relaxed);
+        self.send_air_supply(player);
+        Some(new_air)
     }
 
     /// Set the signed native air counter for an active living effect.

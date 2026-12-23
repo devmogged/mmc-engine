@@ -735,6 +735,7 @@ struct PendingPortalTeleport {
 
 /// Only the primary mining action fires player mining callbacks. Distant
 /// abilities carry their own tool and have no client-predicted break.
+#[derive(Clone, Copy)]
 enum BlockBreakAction<'a> {
     Indirect,
     Mining,
@@ -13208,22 +13209,22 @@ impl World {
             );
         }
 
-        let (broken_state_id, new_state_id) = if let Some(removed) = removed {
-            removed
-        } else if let Some((previous, replacement)) = committed {
-            (
+        let (broken_state_id, new_state_id) = match (removed, committed) {
+            (Some(pair), _) => pair,
+            (None, Some((previous, replacement))) => (
                 self.on_block_state_set(position, previous, replacement, flags, false),
                 replacement,
-            )
-        } else {
-            // Level.destroyBlock: the fluid's legacy block, air when empty.
-            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-                .1
-                .block_state_id;
-            (
-                self.set_block_state(position, replacement, flags),
-                replacement,
-            )
+            ),
+            (None, None) => {
+                // Level.destroyBlock: the fluid's legacy block, air when empty.
+                let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+                    .1
+                    .block_state_id;
+                (
+                    self.set_block_state(position, replacement, flags),
+                    replacement,
+                )
+            }
         };
         if let (Some(hook), Some(mut drops), Some(player), Some(tool)) =
             (mining_hook, mined_loot, cause, tool.as_ref())

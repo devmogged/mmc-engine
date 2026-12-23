@@ -2560,7 +2560,7 @@ fn level_open_propagates_storage_errors_without_overwriting_a_file() -> std::io:
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn saved_pump_chunk_waits_for_its_custom_biome() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{biome::custom, chunk::palette::BiomePalette};
     use std::time::Duration;

@@ -542,15 +542,14 @@ impl DatapackManager {
                 &self.get_dynamic_registry_entries("minecraft:enchantment"),
             );
         }
-        {
-            let damage_types = self
-                .damage_types
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            tag_loader::publish_overlay(&all_tags, |name| {
-                damage_type_loader::registry_id(&damage_types, name)
-            })
-        };
+        let damage_types = self
+            .damage_types
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tag_loader::publish_overlay(&all_tags, |name| {
+            damage_type_loader::registry_id(&damage_types, name)
+        });
+        drop(damage_types);
         *self
             .loot_tables
             .write()

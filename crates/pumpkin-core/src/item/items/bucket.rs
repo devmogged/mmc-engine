@@ -595,10 +595,6 @@ struct PlacedLiquid {
 
 /// Simulate or commit one exact native-fluid placement. A handled placement consumes
 /// the offered amount and applies its effects without creating a source block.
-#[expect(
-    clippy::too_many_lines,
-    reason = "validation, simulation and commit share one ordered snapshot"
-)]
 pub fn place_native_fluid(
     world: &Arc<World>,
     fluid: &'static Fluid,

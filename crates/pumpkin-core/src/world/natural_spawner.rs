@@ -461,7 +461,7 @@ struct GenerationCandidate {
 }
 
 /// The fork lights generated chunks as they join the level. Use those blocks
-/// and lights with WorldGenRegion's daylight and block-only collision rules.
+/// and lights with `WorldGenRegion`'s daylight and block-only collision rules.
 /// The generator supplied the biome before the chunk was made visible.
 struct SpawnRegion<'a> {
     world: &'a World,
