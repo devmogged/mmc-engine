@@ -7819,6 +7819,8 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
+        use crate::entity::player::advancement::trigger::criterion_entity_type;
+
         let allowed = vehicle.passenger_seats(passenger.as_ref());
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
@@ -7900,7 +7902,6 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
 
-        use crate::entity::player::advancement::trigger::criterion_entity_type;
         if let Some(player) = passenger.get_player() {
             player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
