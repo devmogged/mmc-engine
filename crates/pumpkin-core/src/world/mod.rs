@@ -8681,6 +8681,7 @@ impl World {
                     && entity.get_projectile_owner().and_then(|owner| owner.uuid())
                         == record.get_uuid("Owner"))
                 || crate::entity::projectile::firework_rocket::FireworkRocketEntity::is_durable_machine_record(record)
+                || crate::entity::projectile::mounted_payload::is_durable_mounted_record(record)
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
