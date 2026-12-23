@@ -268,6 +268,7 @@ impl NormalSlot {
     }
 
     /// Use the target inventory's insertion rule for cursor, swap and shift-click.
+    #[must_use]
     pub const fn with_inventory_filter(mut self) -> Self {
         self.validate_inventory = true;
         self
