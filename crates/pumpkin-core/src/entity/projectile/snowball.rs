@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::entity::projectile::owner::ProjectileOwner;
 
 use crate::entity::projectile::ProjectileHit;
@@ -9,15 +11,15 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use std::sync::RwLock;
 
 const GRAVITY: f64 = 0.03;
 
 pub struct SnowballEntity {
     pub thrown: ThrownItemEntity,
-    pub item_stack: RwLock<ItemStack>,
+    flight_item: OnceLock<ItemStack>,
 }
 
 impl SnowballEntity {
@@ -30,7 +32,7 @@ impl SnowballEntity {
 
         Self {
             thrown,
-            item_stack: RwLock::new(ItemStack::new(1, &Item::SNOWBALL)),
+            flight_item: OnceLock::new(),
         }
     }
 
@@ -38,27 +40,44 @@ impl SnowballEntity {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
         Self {
             thrown,
-            item_stack: RwLock::new(ItemStack::new(1, &Item::SNOWBALL)),
+            flight_item: OnceLock::new(),
         }
-    }
-
-    pub fn set_item_stack(&self, item_stack: ItemStack) {
-        *self
-            .item_stack
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = item_stack;
     }
 
     #[must_use]
     pub fn item(&self) -> ItemStack {
-        self.item_stack
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.flight_item
+            .get()
+            .cloned()
+            .unwrap_or_else(|| ItemStack::new(1, &Item::SNOWBALL))
+    }
+
+    /// Set the single carried item before the projectile enters the world.
+    pub fn set_flight_item(&self, mut item: ItemStack) -> bool {
+        if item.is_empty() {
+            return false;
+        }
+        item.item_count = 1;
+        self.flight_item.set(item).is_ok()
     }
 }
 
 impl EntityBase for SnowballEntity {
+    fn write_custom_nbt(&self, data: &mut NbtCompound) {
+        if let Some(item) = self.flight_item.get().and_then(ItemStack::to_nbt) {
+            data.put_compound("Item", item);
+        }
+    }
+
+    fn read_custom_nbt(&self, data: &NbtCompound) {
+        if let Some(item) = data
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+        {
+            self.set_flight_item(item);
+        }
+    }
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }

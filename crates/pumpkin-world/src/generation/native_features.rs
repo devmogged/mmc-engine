@@ -227,12 +227,36 @@ pub(crate) fn initialize_native_entity(
     pos: Vector3<i32>,
     old: BlockStateId,
     new: BlockStateId,
-    mut payload: NbtCompound,
+    payload: NbtCompound,
 ) -> bool {
+    if chunk.pending_block_entities.iter().any(|nbt| {
+        nbt.get_int("x") == Some(pos.x)
+            && nbt.get_int("y") == Some(pos.y)
+            && nbt.get_int("z") == Some(pos.z)
+    }) {
+        return false;
+    }
+    let Some(payload) = native_entity_payload(pos, old, new, payload) else {
+        return false;
+    };
+    chunk.set_generation_block_state(&pos, new.to_state());
+    chunk.add_block_entity(payload);
+    true
+}
+
+/// Derive initialization metadata from the new state and owned coordinates.
+/// An existing vanilla or native block entity is never an initialization target.
+#[must_use]
+pub fn native_entity_payload(
+    pos: Vector3<i32>,
+    old: BlockStateId,
+    new: BlockStateId,
+    mut payload: NbtCompound,
+) -> Option<NbtCompound> {
     if old.to_state().has_block_entity()
         || pumpkin_data::content::state(old.as_u32()).is_some_and(|entry| entry.entity.is_some())
     {
-        return false;
+        return None;
     }
     let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
         || {
@@ -241,24 +265,12 @@ pub(crate) fn initialize_native_entity(
                 .map(|name| format!("minecraft:{name}"))
         },
         |entry| entry.entity.map(str::to_owned),
-    );
-    let Some(id) = id else {
-        return false;
-    };
-    if chunk.pending_block_entities.iter().any(|nbt| {
-        nbt.get_int("x") == Some(pos.x)
-            && nbt.get_int("y") == Some(pos.y)
-            && nbt.get_int("z") == Some(pos.z)
-    }) {
-        return false;
-    }
+    )?;
     payload.put_string("id", id);
     payload.put_int("x", pos.x);
     payload.put_int("y", pos.y);
     payload.put_int("z", pos.z);
-    chunk.set_generation_block_state(&pos, new.to_state());
-    chunk.add_block_entity(payload);
-    true
+    Some(payload)
 }
 
 pub(crate) fn replace_native_state(

@@ -300,6 +300,16 @@ fn counted_spawn_cost<'a>(biome: &'a Biome, entity: &dyn EntityBase) -> Option<&
 }
 
 impl SpawnEntry {
+    /// A registered mob declares the real spawning category. Its wire carrier
+    /// may be a vanilla non-natural entity; its isolated vanilla entry may not.
+    fn admits_natural_pool(self, category: &'static MobCategory) -> bool {
+        category != &MobCategory::MISC
+            && match self {
+                Self::Vanilla(_, entity_type) => entity_type.category != &MobCategory::MISC,
+                Self::Embedder(spawn) => spawn.category == category,
+            }
+    }
+
     const fn cost_name(self) -> Option<&'static str> {
         match self {
             Self::Vanilla(..) => None,
@@ -1228,7 +1238,10 @@ impl SpawnState {
         pos: &BlockPos,
         world: &Arc<World>,
     ) -> bool {
-        if !SpawnCosts::applies_to(carrier) && registered.is_none() && EMBEDDER_SPAWNS.get().is_none() {
+        if !SpawnCosts::applies_to(carrier)
+            && registered.is_none()
+            && EMBEDDER_SPAWNS.get().is_none()
+        {
             return true;
         }
         let biome = world.get_biome(pos);
@@ -2014,7 +2027,8 @@ fn spawn_category_for_position_fast(
                             f64::from(spawn_category(entity.as_ref()).despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
-                            && (!entry.uses_carrier_rules() || mob.check_spawn_rules(world.as_ref()))
+                            && (!entry.uses_carrier_rules()
+                                || mob.check_spawn_rules(world.as_ref()))
                             && mob.check_spawn_obstruction(world.as_ref())
                     });
 
@@ -2071,8 +2085,11 @@ pub fn get_nearest_player(pos: &Vector3<f64>, player_positions: &[Vector3<f64>])
 
 pub(super) fn spawn_origin(world: &World) -> Option<(i32, i32, i32)> {
     let info = world.level_info.load();
-    (info.spawn_dimension == world.dimension.minecraft_name)
-        .then_some((info.spawn_x, info.spawn_y, info.spawn_z))
+    (info.spawn_dimension == world.dimension.minecraft_name).then_some((
+        info.spawn_x,
+        info.spawn_y,
+        info.spawn_z,
+    ))
 }
 
 pub fn is_right_distance_to_player_and_spawn_point(
@@ -2343,7 +2360,10 @@ pub fn is_valid_spawn_position_for_type(
     is_thundering: bool,
 ) -> bool {
     structure_spawn_pool_at(world, category, block_pos)
-        .map_or_else(|| pool(world.get_biome(block_pos), category), |structure| structure.vanilla)
+        .map_or_else(
+            || pool(world.get_biome(block_pos), category),
+            |structure| structure.vanilla,
+        )
         .iter()
         .find(|spawner| spawner.r#type == spawner_type)
         .is_some_and(|spawner| {
@@ -2430,7 +2450,12 @@ fn spawn_biome(
 ) -> &'static Biome {
     same_chunk.map_or_else(
         || world.get_biome(block_pos),
-        |chunk| world.level.biome_in_chunk(block_pos, chunk).unwrap_or(&Biome::PLAINS),
+        |chunk| {
+            world
+                .level
+                .biome_in_chunk(block_pos, chunk)
+                .unwrap_or(&Biome::PLAINS)
+        },
     )
 }
 
@@ -2510,7 +2535,7 @@ fn is_valid_spawn_position_for_entry_fast(
     just_chosen: bool,
 ) -> bool {
     let entity_type = entry.entity_type();
-    if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
+    if !entry.admits_natural_pool(category) {
         return false;
     }
     let (entry_category, can_spawn_far) = match entry {
@@ -2997,6 +3022,35 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod natural_spawner_hotpath_tests {
     use super::*;
+
+    #[test]
+    fn natural_pool_honors_the_registered_category_not_the_carrier_category() {
+        const TYPE: &EntityType = &EntityType::IRON_GOLEM;
+        const VANILLA: &Spawner = &Spawner {
+            r#type: "minecraft:iron_golem",
+            min_count: 1,
+            max_count: 1,
+            weight: 80,
+        };
+        assert_eq!(TYPE.category, &MobCategory::MISC);
+        let registered = SpawnEntry::Embedder(EmbedderSpawn {
+            id: "sample:ground_monster",
+            index: 0,
+            carrier: TYPE,
+            dimensions: None,
+            category: &MobCategory::MONSTER,
+            location: &SpawnLocation::OnGround,
+            weight: 80,
+            min_count: 1,
+            max_count: 1,
+            carrier_rules: false,
+            default_ground_placement: true,
+        });
+        assert!(registered.admits_natural_pool(&MobCategory::MONSTER));
+        assert!(!registered.admits_natural_pool(&MobCategory::CREATURE));
+        assert!(!registered.admits_natural_pool(&MobCategory::MISC));
+        assert!(!SpawnEntry::Vanilla(VANILLA, TYPE).admits_natural_pool(&MobCategory::MONSTER));
+    }
 
     #[test]
     fn named_spawn_costs_override_carriers_at_the_native_energy_boundary() {

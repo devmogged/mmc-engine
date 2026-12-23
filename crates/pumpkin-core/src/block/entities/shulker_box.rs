@@ -1,8 +1,7 @@
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, fits_inside_container_items};
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -403,7 +402,7 @@ impl ShulkerBoxBlockEntity {
             });
         }
         let (block, state) = world.get_block_and_state(&self.position);
-        if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+        if !block.id.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
             return;
         }
         if finished || (opening && old == 0.0) || (!opening && old == 1.0) {
@@ -562,9 +561,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
-        !stack
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+        fits_inside_container_items(stack.item)
     }
 
     fn is_sided(&self) -> bool {

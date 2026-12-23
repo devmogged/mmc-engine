@@ -54,7 +54,7 @@ pub struct CreeperEntity {
     pub explosion_radius: AtomicI32,
     pub ignited: AtomicBool,
     pub charged: AtomicBool,
-    dropped_skulls: AtomicBool,
+    charged_head_paid: AtomicBool,
 }
 
 impl CreeperEntity {
@@ -88,7 +88,7 @@ impl CreeperEntity {
             explosion_radius: AtomicI32::new(DEFAULT_EXPLOSION_RADIUS),
             ignited: AtomicBool::new(false),
             charged: AtomicBool::new(false),
-            dropped_skulls: AtomicBool::new(false),
+            charged_head_paid: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(entity);
         let mob_weak: Weak<dyn Mob> = {
@@ -120,6 +120,46 @@ impl CreeperEntity {
         };
 
         mob_arc
+    }
+
+    /// Roll the 26.4 loot table once per eligible blast. Use the victim's
+    /// drop sink so delayed deaths and native drop options still apply.
+    pub(crate) fn drop_explosion_loot(
+        &self,
+        killed: &dyn EntityBase,
+        mut drop_stack: impl FnMut(ItemStack),
+    ) {
+        if !self.is_charged()
+            || self.charged_head_paid.load(Ordering::Relaxed)
+            || !Mob::should_drop_loot(self)
+            || crate::entity::named_entity::type_name(self.get_entity()).is_some()
+            || crate::entity::named_entity::type_name(killed.get_entity()).is_some()
+        {
+            return;
+        }
+        let victim = killed.get_entity();
+        let world = victim.world.load();
+        let Some(table) = world.get_loot_table("minecraft:charged_creeper/root") else {
+            return;
+        };
+        let params = LootContextParameters {
+            world: Some(&world),
+            this_entity: Some(killed),
+            killer_entity: Some(self),
+            direct_killer_entity: Some(self),
+            killed_by_player: Some(false),
+            damage_type: killed
+                .get_living_entity()
+                .and_then(LivingEntity::get_last_damage_type),
+            position: Some(victim.pos.load()),
+            ..Default::default()
+        };
+        let stacks = generate_loot_from_handle(&table, rand::random(), &params);
+        if !stacks.is_empty() && !self.charged_head_paid.swap(true, Ordering::Relaxed) {
+            for stack in stacks {
+                drop_stack(stack);
+            }
+        }
     }
 
     pub fn set_fuse_speed(&self, speed: i32) {
@@ -196,6 +236,32 @@ impl CreeperEntity {
             .trigger_on_death_mob_effects(DamageType::PLAYER_EXPLOSION);
         entity.remove();
     }
+}
+
+/// Inherent custom mob-head payout under a charged Creeper death source.
+///
+/// This does not reroll loot, equipment, or experience. A registered native
+/// actor uses its own logical identity, not the head of its vanilla carrier.
+pub fn charged_creeper_head(victim: &dyn EntityBase) -> Option<ItemStack> {
+    victim.get_mob()?;
+    let entity = victim.get_entity();
+    if crate::entity::named_entity::type_name(entity).is_some() {
+        return None;
+    }
+    Some(ItemStack::new(1, head_for_kind(entity.entity_type)?))
+}
+
+fn head_for_kind(kind: &EntityType) -> Option<&'static Item> {
+    const HEADS: [(&EntityType, &Item); 5] = [
+        (&EntityType::CREEPER, &Item::CREEPER_HEAD),
+        (&EntityType::SKELETON, &Item::SKELETON_SKULL),
+        (&EntityType::WITHER_SKELETON, &Item::WITHER_SKELETON_SKULL),
+        (&EntityType::ZOMBIE, &Item::ZOMBIE_HEAD),
+        (&EntityType::PIGLIN, &Item::PIGLIN_HEAD),
+    ];
+    HEADS
+        .into_iter()
+        .find_map(|(eligible, item)| (eligible == kind).then_some(item))
 }
 
 impl Mob for CreeperEntity {
@@ -390,38 +456,6 @@ impl Mob for CreeperEntity {
     fn do_hurt_target(&self, _target: &dyn EntityBase) -> bool {
         true
     }
-
-    fn killed_entity(&self, killed: &dyn EntityBase) -> bool {
-        if !self.is_charged()
-            || self.dropped_skulls.load(Ordering::Relaxed)
-            || !Mob::should_drop_loot(self)
-        {
-            return true;
-        }
-        let victim = killed.get_entity();
-        let world = victim.world.load();
-        let Some(table) = world.get_loot_table("minecraft:charged_creeper/root") else {
-            return true;
-        };
-        let params = LootContextParameters {
-            world: Some(&world),
-            this_entity: Some(killed),
-            killer_entity: Some(self),
-            direct_killer_entity: Some(self),
-            killed_by_player: Some(false),
-            damage_type: killed
-                .get_living_entity()
-                .and_then(LivingEntity::get_last_damage_type),
-            position: Some(victim.pos.load()),
-            ..Default::default()
-        };
-        for stack in generate_loot_from_handle(&table, rand::random(), &params) {
-            if victim.try_spawn_at_location(stack) {
-                self.dropped_skulls.store(true, Ordering::Relaxed);
-            }
-        }
-        true
-    }
 }
 
 impl CreeperEntity {
@@ -531,7 +565,9 @@ mod tests {
         killer.set_charged(true);
         for kind in [&EntityType::COW, &EntityType::ZOMBIE, &EntityType::SKELETON] {
             let victim = from_type(kind, POS, &world, Uuid::new_v4());
-            assert!(killer.killed_entity(&*victim));
+            killer.drop_explosion_loot(&*victim, |stack| {
+                victim.get_entity().spawn_at_location(stack);
+            });
         }
         let drops = world.get_nearby_entities(POS, 2.0);
         let mut items = drops

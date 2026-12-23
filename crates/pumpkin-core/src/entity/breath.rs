@@ -37,9 +37,10 @@ impl BreathManager {
         }
 
         let mode = player.gamemode.load();
+        let blocks_recovery = super::effect::suppresses_air_recovery(&player.living_entity);
 
         if matches!(mode, GameMode::Creative | GameMode::Spectator) {
-            if self.air_supply.load(Ordering::Relaxed) != MAX_AIR {
+            if !blocks_recovery && self.air_supply.load(Ordering::Relaxed) != MAX_AIR {
                 self.air_supply.store(MAX_AIR, Ordering::Relaxed);
                 self.send_air_supply(player);
             }
@@ -54,8 +55,12 @@ impl BreathManager {
         if player
             .living_entity
             .has_effect(&StatusEffect::WATER_BREATHING)
+            || (blocks_recovery
+                && player
+                    .living_entity
+                    .has_effect(&StatusEffect::CONDUIT_POWER))
         {
-            if self.air_supply.swap(MAX_AIR, Ordering::Relaxed) != MAX_AIR {
+            if !blocks_recovery && self.air_supply.swap(MAX_AIR, Ordering::Relaxed) != MAX_AIR {
                 self.send_air_supply(player);
             }
             self.drowning_tick.store(0, Ordering::Relaxed);
@@ -76,7 +81,12 @@ impl BreathManager {
             } else {
                 AIR_DEPLETION_RATE
             };
-            let mut new_air = (prev - depletion).max(0);
+            let minimum = if blocks_recovery {
+                -DROWNING_INTERVAL
+            } else {
+                0
+            };
+            let mut new_air = (prev - depletion).max(minimum);
             if new_air != prev {
                 let server = player.world().server.upgrade();
                 if let Some(server) = server {
@@ -88,13 +98,21 @@ impl BreathManager {
                     if event.cancelled || player.living_entity.health.load() <= 0.0 {
                         return;
                     }
-                    new_air = event.amount.clamp(0, MAX_AIR);
+                    new_air = event.amount.clamp(minimum, MAX_AIR);
                 }
                 self.air_supply.store(new_air, Ordering::Relaxed);
                 self.send_air_supply(player);
             }
 
-            if new_air <= 0 && depletion > 0 {
+            if blocks_recovery {
+                self.drowning_tick.store(0, Ordering::Relaxed);
+                if new_air <= minimum {
+                    self.set_effect_air_supply(player, 0);
+                    player
+                        .living_entity
+                        .damage(player, DROWNING_DAMAGE, DamageType::DROWN);
+                }
+            } else if new_air <= 0 && depletion > 0 {
                 let t = self.drowning_tick.fetch_add(1, Ordering::Relaxed) + 1;
 
                 if t >= DROWNING_INTERVAL {
@@ -105,7 +123,11 @@ impl BreathManager {
                 }
             }
         } else {
-            let mut new_air = (prev + AIR_RECOVERY_RATE).min(MAX_AIR);
+            let mut new_air = if blocks_recovery {
+                prev
+            } else {
+                (prev + AIR_RECOVERY_RATE).min(MAX_AIR)
+            };
             if new_air != prev {
                 let server = player.world().server.upgrade();
                 if let Some(server) = server {
@@ -126,14 +148,27 @@ impl BreathManager {
         }
     }
 
+    /// Set the signed native air counter for an active living effect.
+    pub fn set_effect_air_supply(&self, player: &Player, air: i32) {
+        let air = air.clamp(-DROWNING_INTERVAL, MAX_AIR);
+        if self.air_supply.swap(air, Ordering::Relaxed) != air {
+            self.send_air_supply(player);
+        }
+    }
+
     pub fn send_air_supply(&self, player: &Player) {
-        let air = self.air_supply.load(Ordering::Relaxed).clamp(0, MAX_AIR);
+        let air = self
+            .air_supply
+            .load(Ordering::Relaxed)
+            .clamp(-DROWNING_INTERVAL, MAX_AIR);
 
         let mut bedrock_meta =
             pumpkin_protocol::bedrock::client::set_actor_data::SyncedActorDataList::new();
         bedrock_meta.set(
             pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key::AIR_SUPPLY,
-            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Short(air as i16),
+            pumpkin_protocol::bedrock::client::set_actor_data::MetadataValue::Short(
+                air.max(0) as i16
+            ),
         );
 
         player.get_entity().set_synced_data(

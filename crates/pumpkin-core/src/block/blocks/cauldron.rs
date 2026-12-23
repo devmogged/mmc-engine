@@ -666,7 +666,7 @@ impl BlockBehaviour for CauldronBlock {
             }
             BlockId::LAVA_CAULDRON => {
                 base_entity.set_frozen_ticks(0);
-                if !base_entity.is_fire_immune() {
+                if !args.entity.fire_immune() {
                     args.entity.set_on_fire_for(15.0);
                     if args.entity.damage(args.entity, 4.0, DamageType::LAVA) {
                         let pitch = 2.0 + rand::rng().random::<f32>() * 0.4;

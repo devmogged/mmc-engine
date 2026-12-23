@@ -29,7 +29,7 @@ use crate::entity::{
     custom_sound::CustomSound,
     living::LivingEntity,
     mob::{
-        Mob, MobEntity, RangedAttackMob,
+        Mob, MobEntity, RangedAttackMob, carrier_behavior,
         patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
         raider::{
             ObtainRaidLeaderBannerGoal, PathfindToRaidGoal, Raider, RaiderCelebrationGoal,
@@ -481,6 +481,12 @@ impl Mob for WitchEntity {
 
     /// Vanilla `Witch.aiStep`.
     fn mob_tick(&self, _caller: &dyn EntityBase) {
+        if self
+            .mob_entity
+            .carrier_behavior_disabled(carrier_behavior::WITCH_SELF_DRINK)
+        {
+            return;
+        }
         let living = &self.mob_entity.living_entity;
         if !living.is_alive() {
             return;

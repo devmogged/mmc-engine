@@ -125,6 +125,19 @@ pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
     RECIPE_TAKEN_HOOK.set(hook).is_ok()
 }
 
+/// A paid native result handler claims one actual packet under the active menu identity.
+type PaidCraftingTakeHook =
+    fn(&Player, &Arc<Mutex<dyn ScreenHandler>>, u8, i32, &SlotActionType, i32) -> bool;
+static PAID_CRAFTING_TAKE_HOOK: OnceLock<PaidCraftingTakeHook> = OnceLock::new();
+
+/// An opted-in recipe takes over its real result gesture before native extraction.
+///
+/// A claimed refusal never falls through to the vanilla slot mutation, and the
+/// hook is always called outside the screen lock. Ordinary recipes are untouched.
+pub fn install_paid_crafting_take_hook(hook: PaidCraftingTakeHook) -> bool {
+    PAID_CRAFTING_TAKE_HOOK.set(hook).is_ok()
+}
+
 type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
 static RECIPE_PERMISSION_HOOK: OnceLock<RecipePermissionHook> = OnceLock::new();
 
@@ -890,6 +903,8 @@ pub struct Player {
     pub(crate) menu_save_lock: std::sync::Mutex<()>,
     /// Serializes cursor movement between handlers with ordinary snapshots.
     pub(crate) menu_cursor_transition: std::sync::Mutex<()>,
+    pub(crate) paid_crafting_screen: Mutex<Option<Weak<Mutex<dyn ScreenHandler>>>>,
+    pub(crate) paid_crafting_recovery: Mutex<Vec<ItemStack>>,
     pub menu_checkpoint: AtomicCell<(i64, [u8; 32])>,
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
@@ -949,6 +964,8 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
+    /// Last complete held-map raster queued to each hand on this connection.
+    map_rasters: [Mutex<Option<(i32, u64)>>; 2],
     pub mining_pos: AtomicCell<BlockPos>,
     /// Face of the block being mined (vanilla `Direction` ordinal), for the mining world events.
     pub mining_face: AtomicU8,
@@ -1366,6 +1383,7 @@ impl Player {
             entered_lava_pos: AtomicCell::new(None),
             entered_nether_position: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
+            map_rasters: std::array::from_fn(|_| Mutex::new(None)),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
             pending_riding_jump: AtomicCell::new(None),
@@ -1431,6 +1449,8 @@ impl Player {
             inventory,
             menu_save_lock: std::sync::Mutex::new(()),
             menu_cursor_transition: std::sync::Mutex::new(()),
+            paid_crafting_screen: Mutex::new(None),
+            paid_crafting_recovery: Mutex::new(Vec::new()),
             menu_checkpoint: AtomicCell::new((0, [0; 32])),
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
@@ -4671,8 +4691,10 @@ impl Player {
             self.complete_checkpointed_food_effects();
         }
 
+        let previous_position = self.get_entity().last_pos.load();
         self.living_entity.tick(self, server);
-        melee_admission::tick(self);
+        let swinging = melee_admission::tick(self);
+        self.tick_body_yaw(previous_position, swinging);
 
         self.breath_manager.tick(self);
 
@@ -4851,7 +4873,16 @@ impl Player {
         block: &Block,
         gamemode: GameMode,
     ) -> bool {
-        let held = self.inventory().held_item();
+        self.cannot_mine_block_with_tool(server, block, gamemode, &self.inventory().held_item())
+    }
+
+    pub(crate) fn cannot_mine_block_with_tool(
+        &self,
+        server: Option<&Server>,
+        block: &Block,
+        gamemode: GameMode,
+        held: &ItemStack,
+    ) -> bool {
         let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
         !can_mine_item
             || gamemode == GameMode::Spectator
@@ -7219,7 +7250,9 @@ impl Player {
         pitch: f32,
     ) {
         // Java switches the view when it acknowledges the new teleport id.
-        if self.client.java().is_none() && let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
+        if self.client.java().is_none()
+            && let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+        {
             crate::world::chunker::update_position(&player);
         }
         let entity = self.get_entity();
@@ -7244,6 +7277,7 @@ impl Player {
         let entity = self.get_entity();
         entity.set_pos(position);
         entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
         self.send_teleport_correction(position, yaw, pitch);
     }
 
@@ -7845,7 +7879,9 @@ impl Player {
         if invulnerable {
             return false;
         }
-        if !self.get_entity().is_invulnerable_to(&damage_type, cause)
+        if !self
+            .living_entity
+            .is_invulnerable_to_with_armor(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
             self.release_shoulders();
@@ -8589,26 +8625,24 @@ impl Player {
             .block_registry
             .broken(world, block, self, position, &server, state);
         if !creative && Arc::ptr_eq(&self.world(), world) {
-            let used_item = held
-                .get_data_component::<ToolImpl>()
-                .is_some()
-                .then_some(held.item.id);
             self.damage_mining_tool(state, slot, &held);
-            // Vanilla `Item.mineBlock`: only tools count as used.
-            if let Some(item_id) = used_item {
-                self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
-            }
-            // Vanilla `Block.playerDestroy`, which runs only with the right tool.
-            if block_drop {
-                self.increment_stat(
-                    statistics::StatisticCategory::Mined,
-                    block.id.as_u16() as i32,
-                    1,
-                );
-                self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-            }
+            self.record_survival_mine(block, &held, block_drop);
         }
         true
+    }
+
+    pub(crate) fn record_survival_mine(&self, block: &Block, tool: &ItemStack, harvested: bool) {
+        if tool.get_data_component::<ToolImpl>().is_some() {
+            self.increment_stat(statistics::StatisticCategory::Used, tool.item.id as i32, 1);
+        }
+        if harvested {
+            self.increment_stat(
+                statistics::StatisticCategory::Mined,
+                block.id.as_u16() as i32,
+                1,
+            );
+            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
+        }
     }
 
     pub fn get_mining_speed(&self, block: &'static Block) -> f32 {
@@ -8647,6 +8681,58 @@ impl Player {
                 as f32;
         }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
+            speed /= 5.0;
+        }
+        speed
+    }
+
+    /// Legacy ability mining follows the acting body's environment but keeps the
+    /// controlling player's efficiency, potion effects and Aqua Affinity.
+    #[must_use]
+    pub fn actor_tool_mining_speed(
+        &self,
+        actor: &Entity,
+        tool: &ItemStack,
+        block: &'static Block,
+    ) -> f32 {
+        let mut speed = tool.get_speed(block);
+        let efficiency = self
+            .inventory()
+            .held_item()
+            .get_enchantment_level(&Enchantment::EFFICIENCY);
+        if speed > 1.0 && efficiency > 0 && !tool.is_empty() {
+            speed += efficiency.wrapping_mul(efficiency).wrapping_add(1) as f32;
+        }
+        if self.living_entity.has_effect(&StatusEffect::HASTE)
+            || self.living_entity.has_effect(&StatusEffect::CONDUIT_POWER)
+        {
+            speed *= 1.0 + (self.get_haste_amplifier() + 1) as f32 * 0.2;
+        }
+        if let Some(fatigue) = self.living_entity.get_effect(&StatusEffect::MINING_FATIGUE) {
+            speed *= match fatigue.amplifier {
+                0 => 0.3,
+                1 => 0.09,
+                2 => 0.0027,
+                _ => 0.00081,
+            };
+        }
+        if actor.is_submerged_in_water() {
+            let gear = self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let aqua_affinity = gear
+                .equipment
+                .get(&EquipmentSlot::HEAD)
+                .is_some_and(|helmet| {
+                    helmet.get_enchantment_level(&Enchantment::AQUA_AFFINITY) > 0
+                });
+            if !aqua_affinity {
+                speed /= 5.0;
+            }
+        }
+        if !actor.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
         speed
@@ -8952,91 +9038,96 @@ impl Player {
         use pumpkin_data::tag::{self, Taggable};
 
         self.tick_inventory_item_components(server);
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
 
-        for hand in Hand::all() {
+        for (hand, receipt) in Hand::all().into_iter().zip(&self.map_rasters) {
             let stack = self.inventory().get_stack_in_hand(hand);
 
             if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
                 && let Some(map_id_comp) = stack.get_data_component::<MapIdImpl>()
             {
                 let map_id = map_id_comp.id;
-                let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
-                    let mut map_data = map_data_arc.try_lock().ok()?;
+                if let Some(map_data_arc) = server.map_manager.get_map(map_id)
+                    && let Ok(mut map_data) = map_data_arc.try_lock()
+                {
                     if !map_data.locked {
                         map_data.update(self);
                     }
 
+                    let revision = (map_id, map_data.raster_revision());
+                    let mut receipt = receipt
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let send_raster = *receipt != Some(revision);
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    let colors = map_data.take_colors_for(self.entity_id());
-                    if colors.is_none() && tick_count % 10 != 0 {
-                        return None;
-                    }
-
-                    let mut icons = Vec::new();
-                    if map_data.tracking_position && self.world().dimension == map_data.dimension {
-                        let scale = 1 << map_data.scale;
-                        let pos = self.position();
-                        let fx = (pos.x - map_data.center_x as f64) / scale as f64;
-                        let fz = (pos.z - map_data.center_z as f64) / scale as f64;
-
-                        let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
-                        let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
-
-                        let yaw = self.living_entity.entity.yaw.load();
-                        let icon_direction =
-                            ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
-
-                        let decoration_type = if (-63.0..=63.0).contains(&fx)
-                            && (-63.0..=63.0).contains(&fz)
+                    if send_raster || tick_count % 10 == 0 {
+                        let mut icons = Vec::new();
+                        if map_data.tracking_position
+                            && self.world().dimension.minecraft_name == map_data.dimension
                         {
-                            Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER)
-                        } else if fx.abs() <= 320.0 && fz.abs() <= 320.0 {
-                            Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP)
-                        } else if map_data.unlimited_tracking {
-                            Some(
-                                &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_LIMITS,
-                            )
-                        } else {
-                            None
-                        };
+                            let scale = 1 << map_data.scale;
+                            let pos = self.position();
+                            let fx = (pos.x - map_data.center_x as f64) / scale as f64;
+                            let fz = (pos.z - map_data.center_z as f64) / scale as f64;
 
-                        if let Some(decoration_type) = decoration_type {
-                            icons.push(MapIcon {
-                                icon_type: VarInt(decoration_type.id as i32),
-                                x: icon_x,
-                                z: icon_z,
-                                direction: icon_direction,
-                                display_name: None,
-                            });
+                            let icon_x = (fx * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
+                            let icon_z = (fz * 2.0 + 0.5).floor().clamp(-128.0, 127.0) as i8;
+
+                            let yaw = self.living_entity.entity.yaw.load();
+                            let icon_direction =
+                                ((((yaw * 16.0 / 360.0).round() as i32 + 8) % 16 + 16) % 16) as i8;
+
+                            let decoration_type = if (-63.0..=63.0).contains(&fx)
+                                && (-63.0..=63.0).contains(&fz)
+                            {
+                                Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER)
+                            } else if fx.abs() <= 320.0 && fz.abs() <= 320.0 {
+                                Some(&pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_MAP)
+                            } else if map_data.unlimited_tracking {
+                                Some(
+                                    &pumpkin_data::map_decoration::MapDecorationType::PLAYER_OFF_LIMITS,
+                                )
+                            } else {
+                                None
+                            };
+
+                            if let Some(decoration_type) = decoration_type {
+                                icons.push(MapIcon {
+                                    icon_type: VarInt(decoration_type.id as i32),
+                                    x: icon_x,
+                                    z: icon_z,
+                                    direction: icon_direction,
+                                    display_name: None,
+                                });
+                            }
+                        }
+                        icons.extend(map_data.decoration_icons());
+
+                        let data = send_raster.then(|| MapPatch {
+                            columns: 128,
+                            rows: 128,
+                            x: 0,
+                            z: 0,
+                            data: &*map_data.colors,
+                        });
+
+                        let packet = CMapItemData {
+                            map_id: VarInt(map_id),
+                            scale: map_data.scale,
+                            tracking_position: map_data.tracking_position,
+                            locked: map_data.locked,
+                            icons: Some(&icons),
+                            data,
+                        };
+                        if let Ok(bytes) = client.serialize_packet(&packet)
+                            && client.try_enqueue_packet_data(bytes)
+                            && send_raster
+                        {
+                            *receipt = Some(revision);
                         }
                     }
-                    icons.extend(map_data.decoration_icons());
-
-                    Some((
-                        map_data.scale,
-                        map_data.tracking_position,
-                        map_data.locked,
-                        icons,
-                        colors,
-                    ))
-                });
-
-                if let Some((scale, tracking_position, locked, icons, colors)) = packet_payload {
-                    let data = colors.as_ref().map(|bytes| MapPatch {
-                        columns: 128,
-                        rows: 128,
-                        x: 0,
-                        z: 0,
-                        data: &**bytes,
-                    });
-                    self.try_send_client_packet(&CMapItemData {
-                        map_id: VarInt(map_id),
-                        scale,
-                        tracking_position,
-                        locked,
-                        icons: Some(&icons),
-                        data,
-                    });
                 }
             }
         }
@@ -9742,10 +9833,39 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
     }
 
+    /// Start tracking the actual grid only for a paid native crafting view.
+    pub fn track_paid_crafting_screen(&self, screen: &Arc<Mutex<dyn ScreenHandler>>) {
+        *self
+            .paid_crafting_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(screen));
+    }
+
+    /// Finish delivering any previously recovered grid stacks before paying another grid.
+    pub fn has_unclaimed_paid_crafting(&self) -> bool {
+        !self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    fn recover_paid_crafting_ingredients(&self) {
+        let mut recovery = self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        recovery.retain_mut(|stack| {
+            self.inventory.insert_stack_anywhere(stack);
+            !stack.is_empty()
+        });
+    }
+
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
         &self,
         screen_handler: &std::sync::Mutex<T>,
     ) {
+        self.recover_paid_crafting_ingredients();
         let mut screen_handler = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -10397,6 +10517,19 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if slot == 0
+            && let Some(take) = PAID_CRAFTING_TAKE_HOOK.get()
+            && take(
+                self,
+                &screen_handler_arc,
+                sync_id,
+                packet.revision.0,
+                &packet.mode,
+                i32::from(packet.button),
+            )
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -11305,7 +11438,7 @@ impl EntityBase for Player {
             .breath_manager
             .air_supply
             .load(Ordering::Relaxed)
-            .clamp(0, super::breath::MAX_AIR);
+            .clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR);
         nbt.put_short("Air", air_supply as i16);
         nbt.put_int("AirSupply", air_supply);
         nbt.put_int(
@@ -11408,6 +11541,22 @@ impl EntityBase for Player {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        }
+        if let Some(compounds) = nbt.get_list(crate::data::player_server::PAID_CRAFTING_RECOVERY)
+            && compounds.len() <= 9
+            && let Some(stacks) = compounds
+                .iter()
+                .map(|tag| match tag {
+                    NbtTag::Compound(compound) => ItemStack::read_item_stack(compound),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            *self
+                .paid_crafting_recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = stacks;
+            self.recover_paid_crafting_ingredients();
         }
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
@@ -11534,9 +11683,10 @@ impl EntityBase for Player {
             .map(i32::from)
             .or_else(|| nbt.get_int("AirSupply"))
         {
-            self.breath_manager
-                .air_supply
-                .store(air.clamp(0, super::breath::MAX_AIR), Ordering::Relaxed);
+            self.breath_manager.air_supply.store(
+                air.clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR),
+                Ordering::Relaxed,
+            );
         }
         if let Some(tick) = nbt.get_int("DrowningTick") {
             self.breath_manager.drowning_tick.store(
@@ -12087,6 +12237,14 @@ impl InventoryPlayer for Player {
 
     fn record_durable_menu_drop(&self, item: &ItemStack) {
         self.record_drop_stats(item);
+    }
+
+    fn record_committed_menu_inventory(
+        &self,
+        before: &pumpkin_inventory::native_menu::PlayerSnapshot,
+        after: &pumpkin_inventory::native_menu::PlayerSnapshot,
+    ) {
+        self.inventory_changes.record_committed(before, after);
     }
 
     fn has_infinite_materials(&self) -> bool {

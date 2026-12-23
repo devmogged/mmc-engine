@@ -43,6 +43,37 @@ type CustomEffectTick = fn(&dyn EntityBase, &Effect) -> bool;
 static CUSTOM_EFFECT_TICK: OnceLock<CustomEffectTick> = OnceLock::new();
 static ALWAYS_EAT_EFFECTS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
 static CURE_IMMUNE_EFFECTS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
+static AIR_RECOVERY_BLOCKERS: OnceLock<RwLock<Vec<&'static StatusEffect>>> = OnceLock::new();
+
+/// A registered custom effect can leave native air recovery at its current value.
+/// Underwater depletion still uses the native breathing phase.
+pub fn suppress_air_recovery_for(effect: &'static StatusEffect) {
+    if is_custom_effect(effect) {
+        AIR_RECOVERY_BLOCKERS
+            .get_or_init(RwLock::default)
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(effect);
+    }
+}
+
+pub(crate) fn suppresses_air_recovery(living: &LivingEntity) -> bool {
+    let Some(blockers) = AIR_RECOVERY_BLOCKERS.get() else {
+        return false;
+    };
+    if !living.has_active_effects() {
+        return false;
+    }
+    let active = living
+        .active_effects
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    blockers
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|effect| active.contains_key(effect))
+}
 
 /// Exclude a custom effect from ordinary consumable clear-all cures, such as milk.
 /// Explicit removal, expiration and death protection remain unaffected.

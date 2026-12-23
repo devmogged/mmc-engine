@@ -81,6 +81,11 @@ impl BlockBehaviour for CampfireBlock {
                 CookingRecipeKind::CampfireCooking,
             )
         {
+            // A real hand and an automation decision cannot use the same last
+            // cooking slot while either still holds its before-image.
+            let Some(_cooking) = args.world.try_block_entity_tick_checkpoint() else {
+                return BlockActionResult::Consume;
+            };
             for slot in 0..CampfireBlockEntity::SLOT_COUNT {
                 let mut stored = campfire.items[slot]
                     .lock()

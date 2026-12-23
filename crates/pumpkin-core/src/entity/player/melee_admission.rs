@@ -1,6 +1,7 @@
 //! Admission for native player melee attempts and arm swings.
 
 use super::{EntityBase, Hand, Player, StatusEffect};
+use crate::net::ClientPlatform;
 use std::sync::{OnceLock, PoisonError};
 
 type PlayerAttackPermission = fn(&Player, &dyn EntityBase) -> bool;
@@ -32,8 +33,11 @@ pub(super) fn permits_attack(player: &Player, target: &dyn EntityBase) -> bool {
         .is_none_or(|hook| hook(player, target))
 }
 
-fn tracking() -> bool {
-    ATTACK_PERMISSION.get().is_some() || SWING_POLICY.get().is_some()
+fn tracking(player: &Player) -> bool {
+    // Java's native torso uses the vanilla swing even without a custom melee policy.
+    matches!(player.client.as_ref(), ClientPlatform::Java(_))
+        || ATTACK_PERMISSION.get().is_some()
+        || SWING_POLICY.get().is_some()
 }
 
 #[derive(Default)]
@@ -93,7 +97,7 @@ pub fn player_swing_progress(player: &Player) -> f32 {
 }
 
 pub(super) fn begin_swing(player: &Player, hand: Hand) -> bool {
-    if !tracking() {
+    if !tracking(player) {
         return true;
     }
     let decision = SWING_POLICY
@@ -111,16 +115,18 @@ pub(super) fn begin_swing(player: &Player, hand: Hand) -> bool {
     true
 }
 
-pub(super) fn tick(player: &Player) {
-    if tracking() {
-        let animation = &mut *player
-            .swing_animation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if animation.swinging || animation.progress != 0. {
-            animation.tick(swing_duration(player));
-        }
+pub(super) fn tick(player: &Player) -> bool {
+    if !tracking(player) {
+        return false;
     }
+    let animation = &mut *player
+        .swing_animation
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if animation.swinging || animation.progress != 0. {
+        animation.tick(swing_duration(player));
+    }
+    animation.progress > 0.0
 }
 
 #[cfg(test)]

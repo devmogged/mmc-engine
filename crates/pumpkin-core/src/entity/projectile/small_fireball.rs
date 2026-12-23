@@ -1,7 +1,7 @@
 use crate::entity::projectile::owner::ProjectileOwner;
-use std::sync::atomic::Ordering;
+use std::sync::{RwLock, atomic::Ordering};
 
-use pumpkin_data::damage::DamageType;
+use pumpkin_data::{damage::DamageType, item::Item, item_stack::ItemStack};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -17,6 +17,7 @@ use crate::{
 
 pub struct SmallFireballEntity {
     pub thrown: HurtingProjectile,
+    item_stack: RwLock<Option<ItemStack>>,
 }
 
 impl SmallFireballEntity {
@@ -29,6 +30,7 @@ impl SmallFireballEntity {
         };
         Self {
             thrown: HurtingProjectile::new(thrown, HurtingProjectile::DEFAULT_ACCELERATION_POWER),
+            item_stack: RwLock::new(None),
         }
     }
 
@@ -39,7 +41,19 @@ impl SmallFireballEntity {
             HurtingProjectile::DEFAULT_ACCELERATION_POWER,
         );
         thrown.assign_directional_movement(direction);
-        Self { thrown }
+        Self {
+            thrown,
+            item_stack: RwLock::new(None),
+        }
+    }
+
+    pub fn set_item_stack(&self, stack: ItemStack) {
+        if stack.item == &Item::FIRE_CHARGE && stack.item_count == 1 {
+            *self
+                .item_stack
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stack);
+        }
     }
 }
 
@@ -58,10 +72,41 @@ impl EntityBase for SmallFireballEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
+        if let Some(stack) = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(ItemStack::to_nbt)
+        {
+            nbt.put_compound("Item", stack);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrown.read_nbt(nbt);
+        if let Some(stack) = nbt
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+        {
+            self.set_item_stack(stack);
+        }
+    }
+
+    fn init_data_tracker(&self) {
+        if let Some(stack) = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            self.get_entity().set_synced_data(
+                pumpkin_data::tracked_data::small_fireball::DATA_ITEM_STACK,
+                pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer::from(
+                    stack.clone(),
+                ),
+            );
+        }
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {

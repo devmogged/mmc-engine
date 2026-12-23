@@ -1624,7 +1624,8 @@ pub(crate) fn partition_reaches(
     passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<Islands> {
     debug_assert!(ids.is_empty() || ids.len() == reaches.len());
-    if passive_writes.is_empty() && reaches.len() >= 512
+    if passive_writes.is_empty()
+        && reaches.len() >= 512
         && (flags.has_entity_reads || flags.has_block_writes || flags.has_links)
         && let ParallelPartition::Partitioned(result) =
             partition_reaches_parallel(ids, reaches, idle_entities, players, flags)
@@ -2184,7 +2185,8 @@ fn partition_impl<'a>(
         || (0..node_count).any(|slot| !node_at(slot).1.links.is_empty()),
         |f| f.has_links,
     );
-    let has_block_writes = !passive_writes.is_empty() || known_flags.is_none_or(|f| f.has_block_writes);
+    let has_block_writes =
+        !passive_writes.is_empty() || known_flags.is_none_or(|f| f.has_block_writes);
     let known_no_entity_reads = known_flags.is_some_and(|f| !f.has_entity_reads);
     let mut readers: Vec<usize> = Vec::new();
     if !known_no_entity_reads {
@@ -2568,7 +2570,6 @@ fn partition_impl<'a>(
             }
         }
     }
-
 
     if !passive_writes.is_empty() {
         let mut block_grid = Grid::with_capacity(node_count);
@@ -3394,8 +3395,15 @@ mod tests {
         });
         let ordinary = partition(&nodes, &idle, &[]).ok_or("ordinary nodes")?;
         assert_eq!(ordinary.len(), 4);
-        let planned = partition_impl(nodes.len(), |i| (nodes[i].0, &nodes[i].1),
-            &idle, &[], None, &writes).ok_or("passive writes exceed the budget")?;
+        let planned = partition_impl(
+            nodes.len(),
+            |i| (nodes[i].0, &nodes[i].1),
+            &idle,
+            &[],
+            None,
+            &writes,
+        )
+        .ok_or("passive writes exceed the budget")?;
         assert_eq!(planned.len(), 2);
         assert_eq!(planned.island(0), &[0, 1, 3]);
         assert_eq!(planned.island(1), &[2]);

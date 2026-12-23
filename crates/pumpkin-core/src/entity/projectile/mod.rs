@@ -32,6 +32,7 @@ pub mod fishing_bobber;
 pub mod ice_ball;
 pub mod lingering_potion;
 pub mod llama_spit;
+pub mod mounted_payload;
 pub mod owner;
 pub mod shulker_bullet;
 pub mod small_fireball;

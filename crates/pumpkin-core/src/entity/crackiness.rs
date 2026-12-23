@@ -47,3 +47,16 @@ impl Crackiness {
         }
     }
 }
+
+#[test]
+fn wolf_armor_crack_bands_follow_remaining_durability() {
+    assert_eq!(
+        [0, 4, 20, 44].map(|wear| Crackiness::WOLF_ARMOR.by_fraction((64 - wear) as f32 / 64.0)),
+        [
+            CrackinessLevel::None,
+            CrackinessLevel::Low,
+            CrackinessLevel::Medium,
+            CrackinessLevel::High
+        ]
+    );
+}

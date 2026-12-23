@@ -273,6 +273,15 @@ impl Player {
         true
     }
 
+    /// Evaluates the registered block identity on the existing inside-block pass.
+    /// Vanilla block names are bare; registered content keeps its namespace.
+    pub(in crate::entity) fn trigger_entered_block(&self, block_id: &str) {
+        self.trigger_criterion_event("minecraft:enter_block", |conditions| {
+            matches!(conditions, CriterionConditions::EnterBlock(pred)
+                if pred.matches(pumpkin_data::tag::RegistryKey::Block, block_id))
+        });
+    }
+
     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
     pub fn trigger_criterion_event(
         &self,
@@ -614,13 +623,7 @@ impl Player {
             }
 
             AdvancementTrigger::EnterBlock { block_id } => {
-                self.trigger_criterion_event("minecraft:enter_block", |cond| match cond {
-                    CriterionConditions::EnterBlock(pred) => {
-                        pred.matches(pumpkin_data::tag::RegistryKey::Block, &block_id)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                self.trigger_entered_block(&block_id);
             }
 
             AdvancementTrigger::FishedItem { item_id } => {

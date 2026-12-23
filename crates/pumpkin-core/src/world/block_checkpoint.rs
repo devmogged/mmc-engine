@@ -2,7 +2,12 @@
 //! entity lifecycle gate and must finish the durable decision before returning.
 use super::{BlockFlags, World, block_entity_nbt};
 use crate::block::entities::{
-    BlockEntity, barrel::BarrelBlockEntity, content::ContentBlockEntity,
+    BlockEntity,
+    barrel::BarrelBlockEntity,
+    campfire::{CampfireBlockEntity, CookingOffer},
+    content::ContentBlockEntity,
+    dispenser::DispenserBlockEntity,
+    dropper::DropperBlockEntity,
     jukebox::JukeboxBlockEntity,
 };
 use pumpkin_data::block_properties::{BarrelLikeProperties, JukeboxLikeProperties};
@@ -23,6 +28,7 @@ thread_local! {
 
 pub struct BlockEntityTickCheckpoint<'a> {
     _guard: Option<std::sync::MutexGuard<'a, ()>>,
+    world: &'a World,
 }
 
 struct SerialBlockEntityScope(*const World);
@@ -63,8 +69,20 @@ pub struct BlockCellCheckpoint<'a> {
     position: BlockPos,
     transition: Option<(BlockStateId, BlockStateId)>,
     allow_mounted_capture: bool,
-    barrel: Option<MountedBarrelCapture>,
+    mounted_inventory: Option<MountedInventoryCapture>,
     jukebox: Option<JukeboxCheckpoint>,
+    campfire: Option<CampfireCheckpoint>,
+}
+
+struct CampfireCheckpoint {
+    original: Arc<dyn BlockEntity>,
+    input: Option<CampfireInput>,
+}
+
+struct CampfireInput {
+    offer: CookingOffer,
+    stack: ItemStack,
+    image: NbtCompound,
 }
 
 struct JukeboxCheckpoint {
@@ -80,20 +98,29 @@ struct JukeboxAnnouncement {
     was_playing: bool,
 }
 
-struct MountedBarrelCapture {
+struct MountedInventoryCapture {
     original: Arc<dyn BlockEntity>,
-    access: u8,
+    barrel_access: Option<u8>,
     removed: bool,
 }
 
-impl Drop for MountedBarrelCapture {
+impl Drop for MountedInventoryCapture {
     fn drop(&mut self) {
-        if !self.removed
-            && let Some(barrel) = self.original.as_any().downcast_ref::<BarrelBlockEntity>()
+        if self.removed {
+            return;
+        }
+        let entity = self.original.as_any();
+        if let Some((barrel, access)) = entity
+            .downcast_ref::<BarrelBlockEntity>()
+            .zip(self.barrel_access)
         {
             barrel
                 .inventory_access
-                .store(self.access, std::sync::atomic::Ordering::Release);
+                .store(access, std::sync::atomic::Ordering::Release);
+        } else if let Some(dispenser) = entity.downcast_ref::<DispenserBlockEntity>() {
+            dispenser.cancel_mounted_capture();
+        } else if let Some(dropper) = entity.downcast_ref::<DropperBlockEntity>() {
+            dropper.cancel_mounted_capture();
         }
     }
 }
@@ -142,10 +169,14 @@ impl World {
     /// inventory. The serial tail already owns the fence on this thread.
     pub fn try_block_entity_tick_checkpoint(&self) -> Option<BlockEntityTickCheckpoint<'_>> {
         if SERIAL_BLOCK_ENTITY_WORLD.with(|active| active.get() == std::ptr::from_ref(self)) {
-            return Some(BlockEntityTickCheckpoint { _guard: None });
+            return Some(BlockEntityTickCheckpoint {
+                _guard: None,
+                world: self,
+            });
         }
         Some(BlockEntityTickCheckpoint {
             _guard: Some(self.block_entity_tick_gate.try_lock().ok()?),
+            world: self,
         })
     }
 
@@ -221,7 +252,7 @@ impl World {
         self.with_block_checkpoints_inner(positions, false, operation)
     }
 
-    /// Cell fence for marked carts collecting an exact native Barrel. Keep
+    /// Cell fence for marked carts collecting an exact native inventory. Keep
     /// ordinary inventory ticks excluded through the completed decision.
     pub fn with_mounted_capture_checkpoints<T>(
         &self,
@@ -267,8 +298,9 @@ impl World {
                 position,
                 transition: None,
                 allow_mounted_capture,
-                barrel: None,
+                mounted_inventory: None,
                 jukebox: None,
+                campfire: None,
             })
             .collect::<Vec<_>>();
         let result = operation(&mut checkpoints);
@@ -433,8 +465,9 @@ impl World {
                         position,
                         transition: None,
                         allow_mounted_capture: false,
-                        barrel: None,
+                        mounted_inventory: None,
                         jukebox: None,
+                        campfire: None,
                     };
                     let result = operation(&mut checkpoint);
                     (
@@ -516,8 +549,12 @@ impl BlockCellCheckpoint<'_> {
                 .map_or(0, ContentBlockEntity::incarnation);
             (incarnation, Some(block_entity_nbt(live.as_ref())))
         });
+        let admitted_campfire = self.campfire.is_some()
+            && entity.as_ref().is_some_and(|tag| {
+                CampfireBlockEntity::valid_waterlogging_image(state, self.position, tag)
+            });
         if records.get(&self.position) != entity.as_ref()
-            || !valid_entity(state, self.position, entity.as_ref())
+            || !(admitted_campfire || valid_entity(state, self.position, entity.as_ref()))
         {
             return None;
         }
@@ -528,17 +565,26 @@ impl BlockCellCheckpoint<'_> {
         })
     }
 
-    /// Reserve an exact closed, unborrowed Barrel before a capture is written
-    /// to the journal. Synchronize only its unchanged live preimage into the
-    /// chunk; an abandoned reservation leaves the barrel and its items live.
-    pub fn prepare_mounted_barrel_capture(&mut self, expected: &BlockCellSnapshot) -> Option<()> {
+    /// Reserve an exact unborrowed mounted inventory before the archive pays.
+    /// Abandoning the decision leaves the original object and inventory live.
+    pub fn prepare_mounted_inventory_capture(
+        &mut self,
+        expected: &BlockCellSnapshot,
+    ) -> Option<()> {
         let image = expected.entity.as_ref()?;
+        if !expected.state.is_vanilla() {
+            return None;
+        }
+        let block = Block::from_state_id(expected.state);
+        let admitted = if block == &Block::BARREL {
+            !BarrelLikeProperties::from_state_id(expected.state).open
+        } else {
+            block == &Block::DISPENSER || block == &Block::DROPPER
+        };
         if !self.allow_mounted_capture
-            || self.barrel.is_some()
+            || self.mounted_inventory.is_some()
             || expected.incarnation != 0
-            || !expected.state.is_vanilla()
-            || Block::from_state_id(expected.state).id != Block::BARREL.id
-            || BarrelLikeProperties::from_state_id(expected.state).open
+            || !admitted
             || self.state() != Some(expected.state)
             || self.chunk.has_pending_post_processing()
             || self
@@ -558,7 +604,6 @@ impl BlockCellCheckpoint<'_> {
         let mut records = self.chunk.pending_block_entities.lock().ok()?;
         let live = self.world.block_entities.get(&chunk_pos)?;
         let original = live.get(&self.position)?;
-        let barrel = original.as_any().downcast_ref::<BarrelBlockEntity>()?;
         let ticks = self.world.tickable_block_entities.get(&chunk_pos)?;
         // Both native indices must contain the same object. Additional Arcs
         // (including queued native ticks/automation) are conservatively refused
@@ -576,10 +621,28 @@ impl BlockCellCheckpoint<'_> {
                 return None;
             }
         }
-        let access = barrel.try_reserve_mounted_capture(image)?;
-        self.barrel = Some(MountedBarrelCapture {
+        let entity = original.as_any();
+        let barrel_access = if block == &Block::BARREL {
+            Some(
+                entity
+                    .downcast_ref::<BarrelBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?,
+            )
+        } else {
+            if block == &Block::DISPENSER {
+                entity
+                    .downcast_ref::<DispenserBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?;
+            } else {
+                entity
+                    .downcast_ref::<DropperBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?;
+            }
+            None
+        };
+        self.mounted_inventory = Some(MountedInventoryCapture {
             original: Arc::clone(original),
-            access,
+            barrel_access,
             removed: false,
         });
         if records.get(&self.position) != Some(image) {
@@ -676,6 +739,132 @@ impl BlockCellCheckpoint<'_> {
         ))
     }
 
+    /// Snapshot the native cooking inventory and timers under the tick and cell
+    /// fences. The settlement may only wet this same Campfire and retain this Arc.
+    pub fn prepare_campfire_waterlogging(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        before: BlockStateId,
+        after: BlockStateId,
+    ) -> Option<BlockCellSnapshot> {
+        if CampfireBlockEntity::waterlogged_state(before) != Some(after) {
+            return None;
+        }
+        self.pin_campfire(tick_gate, before)
+    }
+
+    /// Plan a single real cooking ingredient without allowing a caller-supplied
+    /// Campfire image. The same checkpoint also pins the original cooking data.
+    pub fn prepare_campfire_input(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        state: BlockStateId,
+        stack: &ItemStack,
+    ) -> Option<(BlockCellSnapshot, BlockCellSnapshot)> {
+        let before = self.pin_campfire(tick_gate, state)?;
+        let pin = self.campfire.as_mut()?;
+        let campfire = pin
+            .original
+            .as_any()
+            .downcast_ref::<CampfireBlockEntity>()?;
+        let offer = campfire.cooking_offer(self.world, stack)?;
+        let planned = CampfireBlockEntity::from_nbt(before.entity.as_ref()?, self.position);
+        if !planned.apply_cooking_offer(offer, stack) {
+            return None;
+        }
+        let image = block_entity_nbt(&planned);
+        pin.input = Some(CampfireInput {
+            offer,
+            stack: stack.clone(),
+            image: image.clone(),
+        });
+        Some((
+            before,
+            BlockCellSnapshot {
+                state,
+                incarnation: 0,
+                entity: Some(image),
+            },
+        ))
+    }
+
+    fn pin_campfire(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        before: BlockStateId,
+    ) -> Option<BlockCellSnapshot> {
+        if !std::ptr::eq(tick_gate.world, self.world)
+            || self.campfire.is_some()
+            || self.state() != Some(before)
+            || !CampfireBlockEntity::is_campfire(before)
+            || self
+                .world
+                .custom_block_entity_data
+                .contains_key(&self.position)
+        {
+            return None;
+        }
+        let chunk_pos = self.position.chunk_position();
+        let mut records = self.chunk.pending_block_entities.lock().ok()?;
+        let live = self.world.block_entities.get(&chunk_pos)?;
+        let original = live.get(&self.position)?;
+        original.as_any().downcast_ref::<CampfireBlockEntity>()?;
+        let ticking = self.world.tickable_block_entities.get(&chunk_pos)?;
+        if !Arc::ptr_eq(ticking.get(&self.position)?, original) || Arc::strong_count(original) != 2
+        {
+            return None;
+        }
+        let image = block_entity_nbt(original.as_ref());
+        if !CampfireBlockEntity::valid_waterlogging_image(before, self.position, &image) {
+            return None;
+        }
+        if let Some(saved) = records.get(&self.position)
+            && saved != &image
+        {
+            // Native cooking ticks dirty the chunk without rewriting its last
+            // record until needed. Only elapsed cooking progress may lag.
+            let mut synced = saved.clone();
+            synced.put("CookingTimes", image.get("CookingTimes")?.clone());
+            if synced != image {
+                return None;
+            }
+        }
+        if records.get(&self.position) != Some(&image) {
+            records.insert(self.position, image.clone());
+            self.chunk.mark_dirty(true);
+        }
+        self.campfire = Some(CampfireCheckpoint {
+            original: Arc::clone(original),
+            input: None,
+        });
+        Some(BlockCellSnapshot {
+            state: before,
+            incarnation: 0,
+            entity: Some(image),
+        })
+    }
+
+    fn admits_campfire(
+        &self,
+        expected: &BlockCellSnapshot,
+        state: BlockStateId,
+        entity: Option<&NbtCompound>,
+    ) -> bool {
+        let Some(campfire) = &self.campfire else {
+            return false;
+        };
+        if expected.incarnation != 0 || expected.entity.is_none() {
+            return false;
+        }
+        campfire.input.as_ref().map_or_else(
+            || {
+                expected.entity.as_ref() == entity
+                    && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
+            },
+            |input| expected.state == state && entity == Some(&input.image),
+        )
+    }
+
     /// Flush the pinned chunk and await region durability. The caller holds
     /// the checkpoint until the corresponding archive/player publication.
     pub async fn flush(&self) -> Result<(), String> {
@@ -692,30 +881,57 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        let mounted_barrel_removal = state == BlockStateId::AIR && entity.is_none();
+        let mounted_inventory_removal = state == BlockStateId::AIR && entity.is_none();
         let jukebox_change = self
             .jukebox
             .as_ref()
             .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
+        let campfire_edit = self.admits_campfire(expected, state, entity);
         self.snapshot().as_ref() == Some(expected)
-            && valid_entity(state, self.position, entity)
-            && (self.barrel.is_none() || mounted_barrel_removal)
+            && (campfire_edit || valid_entity(state, self.position, entity))
+            && (self.campfire.is_none() || campfire_edit)
+            && (self.mounted_inventory.is_none() || mounted_inventory_removal)
             && (self.jukebox.is_none() || jukebox_change)
             // Other settlements never replace an existing native inventory.
             && (expected.incarnation != 0
                 || expected.entity.is_none()
-                || self.barrel.is_some() && mounted_barrel_removal
-                || jukebox_change)
+                || self.mounted_inventory.is_some() && mounted_inventory_removal
+                || jukebox_change
+                || campfire_edit)
     }
 
     fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
-        self.barrel
+        self.mounted_inventory
             .as_ref()
-            .is_none_or(|barrel| live.is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
+            .is_none_or(|inventory| live.is_some_and(|live| Arc::ptr_eq(&inventory.original, live)))
             && self
                 .jukebox
                 .as_ref()
                 .is_none_or(|jukebox| live.is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
+            && self.campfire.as_ref().is_none_or(|campfire| {
+                live.is_some_and(|live| Arc::ptr_eq(&campfire.original, live))
+            })
+    }
+
+    fn replace_entity_data(
+        &self,
+        live: &dyn BlockEntity,
+        expected: &BlockCellSnapshot,
+        before: &NbtCompound,
+        after: &NbtCompound,
+    ) -> bool {
+        if let Some(input) = self.campfire.as_ref().and_then(|plan| plan.input.as_ref()) {
+            return live
+                .as_any()
+                .downcast_ref::<CampfireBlockEntity>()
+                .is_some_and(|campfire| campfire.apply_cooking_offer(input.offer, &input.stack));
+        }
+        live.as_any()
+            .downcast_ref::<ContentBlockEntity>()
+            .is_some_and(|custom| {
+                custom.incarnation() == expected.incarnation
+                    && custom.compare_data(before, after).is_some()
+            })
     }
 
     /// Apply an exact cell image after the journal decision. This only
@@ -741,15 +957,10 @@ impl BlockCellCheckpoint<'_> {
         if expected.state == state {
             match (expected.entity.as_ref(), entity) {
                 (Some(before), Some(after)) => {
-                    let Some(custom) = entities
-                        .get(&self.position)
-                        .and_then(|live| live.as_any().downcast_ref::<ContentBlockEntity>())
-                    else {
+                    let Some(live) = entities.get(&self.position) else {
                         return false;
                     };
-                    if custom.incarnation() != expected.incarnation
-                        || custom.compare_data(before, after).is_none()
-                    {
+                    if !self.replace_entity_data(live.as_ref(), expected, before, after) {
                         return false;
                     }
                     pending.insert(self.position, after.clone());
@@ -758,7 +969,9 @@ impl BlockCellCheckpoint<'_> {
                 _ => return false,
             }
         } else {
-            let next: Option<Arc<dyn BlockEntity>> = if let Some(saved) = entity {
+            let next: Option<Arc<dyn BlockEntity>> = if self.campfire.is_some() {
+                None
+            } else if let Some(saved) = entity {
                 if let Some(kind) = custom_kind(state) {
                     Some(Arc::new(ContentBlockEntity::from_saved(
                         kind,
@@ -792,21 +1005,23 @@ impl BlockCellCheckpoint<'_> {
             {
                 return false;
             }
-            entities.remove(&self.position);
-            if let Some(barrel) = &mut self.barrel {
-                barrel.removed = true;
-            }
-            self.world
-                .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
-            if let Some(next) = next {
-                entities.insert(self.position, next);
+            if self.campfire.is_none() {
+                entities.remove(&self.position);
+                if let Some(inventory) = &mut self.mounted_inventory {
+                    inventory.removed = true;
+                }
+                self.world
+                    .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
+                if let Some(next) = next {
+                    entities.insert(self.position, next);
+                }
+                self.world.clear_block_entity_metadata(&self.position);
             }
             if let Some(saved) = entity {
                 pending.insert(self.position, saved.clone());
             } else {
                 pending.remove(&self.position);
             }
-            self.world.clear_block_entity_metadata(&self.position);
             self.transition = Some((expected.state, state));
             self.chunk
                 .light_populated

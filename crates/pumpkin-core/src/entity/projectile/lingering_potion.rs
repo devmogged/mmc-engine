@@ -10,7 +10,8 @@ use crate::{
     server::Server,
 };
 use pumpkin_data::entity::EntityStatus;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::java::client::play::CWorldEvent;
 use pumpkin_util::math::position::BlockPos;
@@ -65,6 +66,27 @@ impl LingeringPotionEntity {
 }
 
 impl EntityBase for LingeringPotionEntity {
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        if let Some(stack) = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt()
+        {
+            nbt.put_compound("Item", stack);
+        }
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(stack) = nbt
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+            .filter(|stack| stack.item == &Item::LINGERING_POTION && stack.item_count == 1)
+        {
+            self.set_item_stack(stack);
+        }
+    }
+
     fn hurt_knockback_direction(&self, hurt: &Entity) -> Option<(f64, f64)> {
         super::knockback_away_from(self.get_entity(), hurt)
     }

@@ -10,7 +10,7 @@ use super::{
     check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::DataComponentImpl;
+use pumpkin_data::data_component_impl::{DamageImpl, DataComponentImpl};
 use pumpkin_data::effect::StatusEffect;
 
 #[derive(Clone, Copy)]
@@ -622,6 +622,59 @@ impl Generator<'_, '_> {
             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
         }
     }
+    fn limit_count(
+        &mut self,
+        count: i32,
+        min: Option<LootNumberProvider>,
+        max: Option<LootNumberProvider>,
+    ) -> i32 {
+        let count = count.max(0);
+        let min = min.map(|value| self.number_int(value));
+        let max = max.map(|value| self.number_int(value));
+        match (min, max) {
+            (Some(min), Some(max)) => {
+                if count < min {
+                    min
+                } else {
+                    count.min(max)
+                }
+            }
+            (Some(min), None) => count.max(min),
+            (None, Some(max)) => count.min(max),
+            (None, None) => count,
+        }
+    }
+
+    fn set_damage(&mut self, stack: &mut Stack, damage: LootNumberProvider, add: bool) {
+        if stack.count <= 0 {
+            return;
+        }
+        let mut item = ItemStack::new(1, stack.item);
+        item.patch = std::mem::take(&mut stack.patch);
+        // Native pack items can publish durability without an
+        // explicit zero damage default. That still represents
+        // an unworn item, unlike an explicit stack removal.
+        let native_unworn_defaults = item.item.id >= Item::VANILLA_COUNT
+            && !item
+                .patch
+                .iter()
+                .any(|(component, _)| *component == DataComponent::Damage);
+        if let Some(max) = item.get_max_damage().filter(|max| *max > 0)
+            && !item.is_unbreakable()
+            && (item.get_data_component::<DamageImpl>().is_some() || native_unworn_defaults)
+        {
+            let max = max as f32;
+            let remaining = if add {
+                1.0 - item.get_damage() as f32 / max
+            } else {
+                0.0
+            };
+            let remaining = (remaining + self.number_float(damage)).clamp(0.0, 1.0);
+            item.set_damage(((1.0 - remaining) * max).floor() as i32);
+        }
+        stack.patch = item.patch;
+    }
+
     #[allow(clippy::too_many_lines)]
     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
         for functions in functions {
@@ -665,21 +718,7 @@ impl Generator<'_, '_> {
                         }
                     }
                     LootFunctionKind::LimitCount { min, max } => {
-                        let count = stack.count.max(0);
-                        let min = min.map(|value| self.number_int(value));
-                        let max = max.map(|value| self.number_int(value));
-                        stack.count = match (min, max) {
-                            (Some(min), Some(max)) => {
-                                if count < min {
-                                    min
-                                } else {
-                                    count.min(max)
-                                }
-                            }
-                            (Some(min), None) => count.max(min),
-                            (None, Some(max)) => count.min(max),
-                            (None, None) => count,
-                        };
+                        stack.count = self.limit_count(stack.count, min, max);
                     }
                     LootFunctionKind::ExplosionDecay => {
                         if let Some(radius) = self.params.explosion_radius
@@ -701,6 +740,18 @@ impl Generator<'_, '_> {
                     LootFunctionKind::EnchantWithLevels { levels, options } => {
                         let level = self.number_int(levels);
                         enchanting::apply(&mut stack, &mut self.rng, level, &options);
+                    }
+                    LootFunctionKind::EnchantRandomly {
+                        options,
+                        only_compatible,
+                    } => enchanting::apply_randomly(
+                        &mut stack,
+                        &mut self.rng,
+                        &options,
+                        only_compatible,
+                    ),
+                    LootFunctionKind::SetDamage { damage, add } => {
+                        self.set_damage(&mut stack, damage, add);
                     }
                     LootFunctionKind::SetStewEffect(effects) => {
                         if stack.item != &Item::SUSPICIOUS_STEW || effects.is_empty() {
@@ -799,29 +850,6 @@ impl Generator<'_, '_> {
                                 .to_dyn(),
                             );
                         }
-                    }
-                    LootFunctionKind::SetDamage { damage, add } => {
-                        use pumpkin_data::data_component_impl::{DamageImpl, MaxDamageImpl};
-
-                        let mut template = ItemStack::new(1, stack.item);
-                        template.patch = std::mem::take(&mut stack.patch);
-                        let max_damage = template
-                            .get_data_component::<MaxDamageImpl>()
-                            .map_or(0, |d| d.max_damage);
-                        if max_damage > 0 {
-                            let base = if add {
-                                let cur = template
-                                    .get_data_component::<DamageImpl>()
-                                    .map_or(0, |d| d.damage);
-                                1.0 - (cur as f32 / max_damage as f32)
-                            } else {
-                                0.0
-                            };
-                            let remaining = (self.number_float(damage) + base).clamp(0.0, 1.0);
-                            let new_damage = ((1.0 - remaining) * max_damage as f32).floor() as i32;
-                            template.set_data_component(DamageImpl { damage: new_damage });
-                        }
-                        stack.patch = template.patch;
                     }
                     LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
                         use pumpkin_data::data_component::DataComponent;
@@ -956,26 +984,6 @@ impl Generator<'_, '_> {
                         }
                         stack.patch = template.patch;
                     }
-                    LootFunctionKind::EnchantRandomly {
-                        options,
-                        only_compatible,
-                    } => {
-                        let is_book = stack.item == &Item::BOOK;
-                        let candidates: Vec<&'static pumpkin_data::Enchantment> =
-                            resolve_enchantment_options(&options)
-                                .into_iter()
-                                .filter(|enc| {
-                                    is_book || !only_compatible || enc.can_enchant(stack.item)
-                                })
-                                .collect();
-                        if candidates.is_empty() {
-                            continue;
-                        }
-                        let enc =
-                            candidates[self.rng.next_bounded_i32(candidates.len() as i32) as usize];
-                        let level = 1 + self.rng.next_bounded_i32(enc.max_level.max(1));
-                        apply_loot_enchantment(&mut stack, enc, level, false);
-                    }
                     LootFunctionKind::SetEnchantments { enchantments, add } => {
                         for (name, level_provider) in enchantments.iter() {
                             let Some(enc) = pumpkin_data::Enchantment::from_name(name.as_ref())
@@ -1003,37 +1011,6 @@ fn set_patch_component(
 ) {
     patch.retain(|(id, _)| *id != key);
     patch.push((key, Some(value)));
-}
-
-fn resolve_enchantment_options(
-    options: &[std::borrow::Cow<'static, str>],
-) -> Vec<&'static pumpkin_data::Enchantment> {
-    use pumpkin_data::Enchantment;
-    use pumpkin_data::tag::{self, RegistryKey};
-
-    if options.is_empty() {
-        return Enchantment::ALL.to_vec();
-    }
-    let mut result = Vec::new();
-    for entry in options {
-        if let Some(raw_tag) = entry.strip_prefix('#') {
-            let tag_key = if raw_tag.contains(':') {
-                raw_tag.to_string()
-            } else {
-                format!("minecraft:{raw_tag}")
-            };
-            if let Some(names) = tag::get_tag_values(RegistryKey::Enchantment, &tag_key) {
-                for name in names {
-                    if let Some(enc) = Enchantment::from_name(name) {
-                        result.push(enc);
-                    }
-                }
-            }
-        } else if let Some(enc) = Enchantment::from_name(entry.as_ref()) {
-            result.push(enc);
-        }
-    }
-    result
 }
 
 fn apply_loot_enchantment(

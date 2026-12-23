@@ -48,11 +48,30 @@ pub fn prepare_record(record: &mut NbtCompound, key: &str, dimension: &str) -> b
 }
 
 fn ordinary(record: &NbtCompound) -> bool {
-    record.get_string("id") == Some("minecraft:minecart")
+    let no_furnace_state = || {
+        ["Fuel", "PushX", "PushZ"]
+            .iter()
+            .all(|field| record.get(field).is_none())
+    };
+    let fresh_chassis = match record.get_string("id") {
+        Some("minecraft:minecart") => record.get("Items").is_none() && no_furnace_state(),
+        Some("minecraft:chest_minecart") => {
+            record.get_list("Items").is_some_and(<[_]>::is_empty) && no_furnace_state()
+        }
+        Some("minecraft:furnace_minecart") => {
+            record.get("Items").is_none()
+                && record.get_short("Fuel") == Some(0)
+                && record.get_double("PushX") == Some(0.0)
+                && record.get_double("PushZ") == Some(0.0)
+        }
+        _ => false,
+    };
+    fresh_chassis
         && [
             "Passengers",
-            "Items",
             "LootTable",
+            "LootTableSeed",
+            "PumpkinPrivateContainerOwner",
             "DisplayState",
             "DisplayOffset",
             "Tags",
@@ -133,5 +152,44 @@ mod tests {
         assert!(!matches_record(&occupied, None));
         cart.put_string("id", "minecraft:chest_minecart".into());
         assert!(!matches_record(&cart, None));
+    }
+
+    #[test]
+    fn fresh_chassis_admits_empty_chest_and_unlit_furnace_only() {
+        let mut base = NbtCompound::new();
+        base.put_uuid("UUID", Uuid::from_u128(77));
+        base.put_list("Motion", vec![NbtTag::Double(0.0); 3]);
+
+        let mut chest = base.clone();
+        chest.put_string("id", "minecraft:chest_minecart".into());
+        chest.put_list("Items", vec![]);
+        assert!(prepare_record(
+            &mut chest,
+            "test:cargo",
+            "minecraft:overworld"
+        ));
+        assert!(matches_record(&chest, Some("minecraft:overworld")));
+        let mut seeded = chest.clone();
+        seeded.put_string("LootTable", "minecraft:chests/simple_dungeon".into());
+        assert!(!matches_record(&seeded, None));
+        chest.put_list("Items", vec![NbtTag::Compound(NbtCompound::new())]);
+        assert!(!matches_record(&chest, None));
+
+        let mut furnace = base;
+        furnace.put_string("id", "minecraft:furnace_minecart".into());
+        furnace.put_short("Fuel", 0);
+        furnace.put_double("PushX", 0.0);
+        furnace.put_double("PushZ", 0.0);
+        assert!(prepare_record(
+            &mut furnace,
+            "test:cargo",
+            "minecraft:overworld"
+        ));
+        assert!(matches_record(&furnace, Some("minecraft:overworld")));
+        furnace.put_short("Fuel", 3600);
+        assert!(!matches_record(&furnace, None));
+        furnace.put_short("Fuel", 0);
+        furnace.put_double("PushX", 1.0);
+        assert!(!matches_record(&furnace, None));
     }
 }

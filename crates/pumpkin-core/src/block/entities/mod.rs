@@ -77,6 +77,57 @@ pub(crate) fn write_checkpoint_items(items: &[ItemStack], nbt: &mut NbtCompound)
     pumpkin_inventory::sync_write_items_to_nbt(items, nbt);
 }
 
+/// A durable snapshot reads actual slots even while their gameplay access is
+/// fenced. Share this complete representation between the exact capture and
+/// ordinary chunk saves, rather than reading each slot through gameplay APIs.
+fn write_native_private_inventory<const N: usize>(
+    items: &std::sync::RwLock<Option<Box<[ItemStack; N]>>>,
+    nbt: &mut NbtCompound,
+) {
+    let guard = items
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_checkpoint_items(guard.as_deref().map_or(&[], |items| &items[..]), nbt);
+}
+
+/// Freeze the ordinary nine-slot actor while the existing mounted cargo
+/// decision settles. The saved block entity still serializes its full preimage.
+fn reserve_mounted_private_inventory<const N: usize>(
+    entity: &dyn BlockEntity,
+    items: &std::sync::RwLock<Option<Box<[ItemStack; N]>>>,
+    metadata: &ContainerMetadata,
+    mounted: &std::sync::atomic::AtomicBool,
+    expected: &NbtCompound,
+) -> Option<()> {
+    use std::sync::atomic::Ordering;
+
+    let guard = items.try_write().ok()?;
+    let mut exact = NbtCompound::new();
+    entity.write_identity(&mut exact);
+    write_checkpoint_items(guard.as_deref().map_or(&[], |items| &items[..]), &mut exact);
+    metadata.write_nbt(&mut exact);
+    if &exact != expected || !plain_mounted_private_inventory(&exact) {
+        return None;
+    }
+    mounted
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| ())
+}
+
+fn plain_mounted_private_inventory(tag: &NbtCompound) -> bool {
+    [
+        "lock",
+        "LootTable",
+        "LootTableSeed",
+        "PumpkinCustomData",
+        "BukkitValues",
+    ]
+    .iter()
+    .all(|key| tag.get(key).is_none())
+}
+
+//TODO: We need a mark_dirty for chests
 pub trait BlockEntity: Any + Send + Sync {
     fn write_nbt(&self, nbt: &mut NbtCompound);
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
@@ -717,7 +768,12 @@ pub fn valid_journaled_vanilla_entity(
     let Some(id) = tag.get_string("id") else {
         return false;
     };
-    if !journaled_vanilla_entity_kind(state, id) {
+    let block = state.to_block();
+    let movable_private_inventory = ((block == &Block::DISPENSER
+        && id == dispenser::DispenserBlockEntity::ID)
+        || (block == &Block::DROPPER && id == dropper::DropperBlockEntity::ID))
+        && plain_mounted_private_inventory(tag);
+    if !journaled_vanilla_entity_kind(state, id) && !movable_private_inventory {
         let Some(default) = create_block_entity_for_state(state, position) else {
             return false;
         };
@@ -890,5 +946,63 @@ mod test {
                 state, position, &nonempty
             ));
         }
+    }
+
+    #[test]
+    fn mounted_private_inventory_freezes_paid_slots_until_release() -> Result<(), &'static str> {
+        use pumpkin_data::Block;
+
+        let position = BlockPos::new(4, 114, 7);
+        for block in [&Block::DISPENSER, &Block::DROPPER] {
+            let state = block.default_state.id;
+            let entity =
+                super::create_block_entity_for_state(state, position).ok_or("native actor")?;
+            let inventory = Arc::clone(&entity)
+                .get_inventory()
+                .ok_or("native inventory")?;
+            inventory.set_stack(4, ItemStack::new(2, &Item::DIAMOND));
+            let mut exact = NbtCompound::new();
+            entity.write_internal(&mut exact);
+            assert!(super::valid_journaled_vanilla_entity(
+                state, position, &exact
+            ));
+            let mut plain_refused = exact.clone();
+            plain_refused.put_string("LootTable", "minecraft:chests/simple_dungeon".into());
+            assert!(!super::valid_journaled_vanilla_entity(
+                state,
+                position,
+                &plain_refused
+            ));
+            let as_any = entity.as_any();
+            if let Some(dispenser) = as_any.downcast_ref::<super::dispenser::DispenserBlockEntity>()
+            {
+                dispenser
+                    .try_reserve_mounted_capture(&exact)
+                    .ok_or("dispenser capture")?;
+            } else {
+                as_any
+                    .downcast_ref::<super::dropper::DropperBlockEntity>()
+                    .ok_or("dropper")?
+                    .try_reserve_mounted_capture(&exact)
+                    .ok_or("dropper capture")?;
+            }
+            assert!(Arc::clone(&entity).get_inventory().is_none());
+            assert!(inventory.remove_stack(4).is_empty());
+            inventory.set_stack(4, ItemStack::new(1, &Item::STICK));
+            let mut reserved = NbtCompound::new();
+            entity.write_internal(&mut reserved);
+            assert_eq!(exact, reserved);
+            if let Some(dispenser) = as_any.downcast_ref::<super::dispenser::DispenserBlockEntity>()
+            {
+                dispenser.cancel_mounted_capture();
+            } else {
+                as_any
+                    .downcast_ref::<super::dropper::DropperBlockEntity>()
+                    .ok_or("dropper")?
+                    .cancel_mounted_capture();
+            }
+            assert_eq!(inventory.get_stack(4).item_count, 2);
+        }
+        Ok(())
     }
 }

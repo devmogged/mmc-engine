@@ -1262,17 +1262,30 @@ mod advancement_tests {
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Archer")?;
-        player.advancements.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
-        let two = Advancement::from_name("adventure/two_birds_one_arrow").ok_or("missing Two Birds")?;
+        let two =
+            Advancement::from_name("adventure/two_birds_one_arrow").ok_or("missing Two Birds")?;
         let five = Advancement::from_name("adventure/arbalistic").ok_or("missing Arbalistic")?;
-        let shot = |weapon| ArrowEntity::new_shot_with_weapon(
-            Entity::new(world.clone(), player.position(), &EntityType::ARROW), player.get_entity(),
-            &ItemStack::new(1, &Item::ARROW), &ItemStack::new(1, weapon), ArrowPickup::Allowed,
-        );
+        let shot = |weapon| {
+            ArrowEntity::new_shot_with_weapon(
+                Entity::new(world.clone(), player.position(), &EntityType::ARROW),
+                player.get_entity(),
+                &ItemStack::new(1, &Item::ARROW),
+                &ItemStack::new(1, weapon),
+                ArrowPickup::Allowed,
+            )
+        };
         let kill = |arrow: &ArrowEntity, victim| {
-            arrow.record_killed_by_arrow(Some(player.clone()), 4,
-                Some(KilledArrowVictim::from_type(victim)), arrow.get_weapon_item());
+            arrow.record_killed_by_arrow(
+                Some(player.clone()),
+                4,
+                Some(KilledArrowVictim::from_type(victim)),
+                arrow.get_weapon_item(),
+            );
         };
         let bow = shot(&Item::BOW);
         kill(&bow, &EntityType::PHANTOM);
@@ -1289,7 +1302,12 @@ mod advancement_tests {
         }
         assert!(!player.has_advancement(five));
         let arrow = shot(&Item::CROSSBOW);
-        for victim in [&EntityType::PIG, &EntityType::COW, &EntityType::ZOMBIE, &EntityType::SKELETON] {
+        for victim in [
+            &EntityType::PIG,
+            &EntityType::COW,
+            &EntityType::ZOMBIE,
+            &EntityType::SKELETON,
+        ] {
             kill(&arrow, victim);
         }
         assert!(!player.has_advancement(five));
@@ -1307,9 +1325,13 @@ mod advancement_tests {
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sniper")?;
-        player.advancements.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
-        let sniper = Advancement::from_name("adventure/sniper_duel").ok_or("missing Sniper Duel")?;
+        let sniper =
+            Advancement::from_name("adventure/sniper_duel").ok_or("missing Sniper Duel")?;
         let kill = |kind: &str, distance, damage_type| {
             player.trigger_advancement(AdvancementTrigger::PlayerKilledEntity {
                 entity_type_resource: kind.into(),
@@ -1326,7 +1348,8 @@ mod advancement_tests {
         kill("minecraft:skeleton", 50.0, DamageType::ARROW);
         assert!(player.has_advancement(sniper));
         let shoot = Advancement::from_name("adventure/shoot_arrow").ok_or("missing Shoot Arrow")?;
-        let trident = Advancement::from_name("adventure/throw_trident").ok_or("missing Throw Trident")?;
+        let trident =
+            Advancement::from_name("adventure/throw_trident").ok_or("missing Throw Trident")?;
         let hit = |projectile: &str| {
             player.trigger_advancement(AdvancementTrigger::PlayerHurtEntity {
                 is_blocked: false,

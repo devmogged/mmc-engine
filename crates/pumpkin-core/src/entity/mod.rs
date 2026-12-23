@@ -120,6 +120,7 @@ pub mod r#type;
 pub mod vehicle;
 pub mod velocity_transfer;
 pub mod weak_slot;
+pub mod worn_fluid;
 
 pub use lightning::LightningBoltEntity;
 
@@ -487,6 +488,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn increase_air_supply(&self, current: i32) -> i32 {
+        if self
+            .get_living_entity()
+            .is_some_and(effect::suppresses_air_recovery)
+        {
+            return current;
+        }
         self.get_mob().map_or_else(
             || {
                 current
@@ -1463,10 +1470,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.interact_with_hand(player, item_stack, hand)
     }
 
+    fn fire_immune(&self) -> bool {
+        self.get_entity().is_fire_immune()
+            || self
+                .get_living_entity()
+                .is_some_and(living::armor_set_grants_fire_immunity)
+    }
+
     fn set_on_fire_for(&self, seconds: f32) {
-        let entity = self.get_entity();
-        // Exclude fire-immune entities (ex. certain items) from burn damage
-        if !entity.is_fire_immune() {
+        // Exclude inherently or currently equipped fire-immune entities.
+        if !self.fire_immune() {
             self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
         }
     }
@@ -4629,6 +4642,8 @@ impl Entity {
         eye_level_box.max.y = eye_level_box.min.y;
 
         let mut suffocating = false;
+        let player = caller.get_player();
+        let mut last_entered = None;
         let world = self.world.load();
         let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
             let block = Block::from_state_id(state_id);
@@ -4674,6 +4689,14 @@ impl Entity {
             if bounding_box.intersects(&collision_shape.at_pos(pos)) {
                 if is_powder_snow {
                     self.is_in_powder_snow.store(true, Relaxed);
+                }
+                // This is the same loaded inside-shape intersection that
+                // applies vanilla block effects; adjacent cells never match.
+                if let Some(player) = player
+                    && last_entered != Some(block.name)
+                {
+                    last_entered = Some(block.name);
+                    player.trigger_entered_block(block.name);
                 }
                 if let Some(pumpkin_block) = pumpkin_block
                     && let Some(server_arc) = world.server.upgrade()
@@ -6099,6 +6122,14 @@ impl Entity {
 
     /// Sets the `Entity` yaw & pitch rotation
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
+        self.set_look_rotation(yaw, pitch);
+        if self.entity_type == &EntityType::PLAYER {
+            self.body_yaw.store(yaw);
+        }
+    }
+
+    /// Apply a player's live look without snapping their separate torso.
+    fn set_look_rotation(&self, yaw: f32, pitch: f32) {
         let _mutation = self.checkpoint_mutation();
         // TODO
         self.yaw.store(yaw);
@@ -10343,7 +10374,7 @@ impl Entity {
         let fire_ticks = self.fire_ticks.load(Ordering::Relaxed);
 
         // Check for fire immunity (or if the specific entity is)
-        let is_immune = self.is_fire_immune();
+        let is_immune = caller.fire_immune();
         if fire_ticks > 0 {
             if is_immune {
                 self.fire_ticks.store(fire_ticks - 4, Ordering::Relaxed);

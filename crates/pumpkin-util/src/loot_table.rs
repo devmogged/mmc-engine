@@ -175,6 +175,14 @@ pub enum LootFunctionKind {
         levels: LootNumberProvider,
         options: LootEnchantments,
     },
+    EnchantRandomly {
+        options: LootEnchantments,
+        only_compatible: bool,
+    },
+    SetDamage {
+        damage: LootNumberProvider,
+        add: bool,
+    },
     SetCount {
         count: LootNumberProvider,
         add: bool,
@@ -200,10 +208,6 @@ pub enum LootFunctionKind {
     },
     DiscardWithoutMapId,
     SetPotion(Cow<'static, str>),
-    SetDamage {
-        damage: LootNumberProvider,
-        add: bool,
-    },
     SetOminousBottleAmplifier(LootNumberProvider),
     SetInstrument(Cow<'static, str>),
     SetName {
@@ -214,10 +218,6 @@ pub enum LootFunctionKind {
     CopyState {
         block: Cow<'static, str>,
         properties: Cow<'static, [Cow<'static, str>]>,
-    },
-    EnchantRandomly {
-        options: Cow<'static, [Cow<'static, str>]>,
-        only_compatible: bool,
     },
     SetEnchantments {
         enchantments: Cow<'static, [(Cow<'static, str>, LootNumberProvider)]>,

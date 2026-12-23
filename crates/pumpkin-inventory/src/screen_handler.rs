@@ -162,6 +162,14 @@ pub trait InventoryPlayer: Send + Sync {
     /// statistics without spawning another entity.
     fn record_durable_menu_drop(&self, _item: &ItemStack) {}
 
+    /// Witness a successful live owned-slot commit, never a trial or cursor.
+    fn record_committed_menu_inventory(
+        &self,
+        _before: &crate::native_menu::PlayerSnapshot,
+        _after: &crate::native_menu::PlayerSnapshot,
+    ) {
+    }
+
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
@@ -400,6 +408,31 @@ static STACK_INTERACTION: OnceLock<StackInteractionHook> = OnceLock::new();
 
 pub fn install_stack_interaction(hook: StackInteractionHook) {
     let _ = STACK_INTERACTION.set(hook);
+}
+
+// Additive: old item hooks remain loadable; only the opt-in hook sees the actor.
+pub type PlayerStackInteractionHook =
+    fn(&dyn InventoryPlayer, &ItemStack, &ItemStack, &MouseClick) -> Option<StackInteraction>;
+static PLAYER_STACK_INTERACTION: OnceLock<PlayerStackInteractionHook> = OnceLock::new();
+
+pub fn install_player_stack_interaction(hook: PlayerStackInteractionHook) {
+    let _ = PLAYER_STACK_INTERACTION.set(hook);
+}
+
+fn stack_interaction(
+    player: &dyn InventoryPlayer,
+    cursor: &ItemStack,
+    slot: &ItemStack,
+    button: &MouseClick,
+) -> Option<StackInteraction> {
+    PLAYER_STACK_INTERACTION
+        .get()
+        .and_then(|hook| hook(player, cursor, slot, button))
+        .or_else(|| {
+            STACK_INTERACTION
+                .get()
+                .and_then(|hook| hook(cursor, slot, button))
+        })
 }
 
 #[test]
@@ -1310,11 +1343,11 @@ pub trait ScreenHandler: Send + Sync {
 
                 // Item overrides can run against trial inventories. Keep even sound effects
                 // out of the proposal until the container and cursor are committed together.
-                if let Some(hook) = STACK_INTERACTION.get()
-                    && can_put
+                if can_put
                     && can_grab
                     && !slot.is_recipe_result()
-                    && let Some(change) = hook(&cursor_stack, &slot_stack, &click_type)
+                    && let Some(change) =
+                        stack_interaction(player, &cursor_stack, &slot_stack, &click_type)
                     && slot.allow_modification(player)
                     && change.fits(slot.as_ref())
                 {
@@ -1366,16 +1399,14 @@ pub trait ScreenHandler: Send + Sync {
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
                         if can_put
                             && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                            && let Some(extracted) = bundle.try_extract()
                         {
-                            let mut remainder = if slot.can_insert(&extracted) {
-                                slot.insert_stack(extracted)
-                            } else {
-                                extracted
-                            };
-                            if !remainder.is_empty() {
-                                bundle.try_insert(&mut remainder);
-                            }
+                            bundle.move_selected_into(|extracted| {
+                                if slot.can_insert(&extracted) {
+                                    slot.insert_stack(extracted)
+                                } else {
+                                    extracted
+                                }
+                            });
                         }
                         slot.mark_dirty();
                         return;

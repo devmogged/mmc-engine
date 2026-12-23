@@ -1,176 +1,193 @@
 use crate::command::commands::locate::structure_set_containing;
 use crate::entity::player::Player;
 use crate::world::World;
-use dashmap::DashMap;
 use pumpkin_data::{
-    dimension::Dimension,
     map_color::MapColor,
     structures::{StructureKeys, StructurePlacementType, StructureSet},
     tag::{self, RegistryKey, WorldgenBiome},
 };
-use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_util::text::TextComponent;
 use pumpkin_world::{
     generation::generator::structure_finder::{
         StructureSearch, find_nearest_structure, find_nearest_structure_start,
     },
-    world_info::{
-        WorldInfoError,
-        data_files::{
-            MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
-            NO_MAP_ID, read_map_data, read_map_index, write_map_data, write_map_index,
-        },
-    },
+    world_info::data_files::{MAP_COLORS_LEN, MAX_MAP_SCALE, NO_MAP_ID, read_map_index, write_map_index},
 };
-use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, Ordering},
-    },
-};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use tracing::warn;
-
 const MAP_BRIGHTNESS_LOW: u8 = 0;
 const MAP_BRIGHTNESS_NORMAL: u8 = 1;
 const MAP_BRIGHTNESS_HIGH: u8 = 2;
 const MAP_BRIGHTNESS_LOWEST: u8 = 3;
 
+use dashmap::DashMap;
+use pumpkin_data::{dimension::Dimension, map_decoration::MapDecorationType};
+use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
+use pumpkin_util::{
+    math::{position::BlockPos, vector2::Vector2},
+    text::TextComponent,
+};
+use rustc_hash::FxBuildHasher;
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use pumpkin_nbt::NbtCompound;
+
+mod storage;
+use storage::MapStorage;
+
 pub struct MapManager {
-    world_path: PathBuf,
-    pub maps: DashMap<i32, Option<Arc<Mutex<MapData>>>>,
+    pub maps: DashMap<i32, Arc<Mutex<MapData>>, FxBuildHasher>,
+    storage: Option<MapStorage>,
     last_map_id: AtomicI32,
     index_dirty: AtomicBool,
 }
 
+impl Default for MapManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MapManager {
     #[must_use]
-    pub fn new(world_path: PathBuf, legacy_next_map_id: i32) -> Self {
-        let (last_map_id, index_dirty) = match read_map_index(&world_path) {
-            Ok(Some(id)) => (id, false),
-            Ok(None) if legacy_next_map_id > 0 => (legacy_next_map_id - 1, true),
-            Ok(None) => (NO_MAP_ID, false),
-            Err(err) => {
-                warn!("Failed to load maps/last_id.dat, starting from empty map index: {err}");
-                (NO_MAP_ID, false)
-            }
-        };
+    pub fn new() -> Self {
         Self {
-            world_path,
-            maps: DashMap::new(),
-            last_map_id: AtomicI32::new(last_map_id),
-            index_dirty: AtomicBool::new(index_dirty),
+            maps: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            storage: None,
+            last_map_id: AtomicI32::new(NO_MAP_ID),
+            index_dirty: AtomicBool::new(false),
         }
     }
 
-    pub fn next_map_id(&self) -> i32 {
-        let id = self.last_map_id.fetch_add(1, Ordering::SeqCst) + 1;
-        self.index_dirty.store(true, Ordering::Release);
-        id
+    #[must_use]
+    pub fn for_world(path: &Path, legacy_next_map_id: i32) -> Self {
+        let storage = MapStorage::new(path);
+        let saved = read_map_index(path)
+            .unwrap_or_else(|err| {
+                warn!("Failed to load maps/last_id.dat, using existing maps: {err}");
+                None
+            })
+            .unwrap_or(NO_MAP_ID);
+        // An interrupted index save or legacy world must never reuse an existing ID.
+        let last = saved
+            .max(legacy_next_map_id.saturating_sub(1))
+            .max(storage.highest_id());
+        Self {
+            storage: Some(storage),
+            last_map_id: AtomicI32::new(last),
+            index_dirty: AtomicBool::new(last != saved),
+            ..Self::new()
+        }
     }
 
     #[must_use]
     pub fn get_map(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
-        if let Some(cached) = self.maps.get(&id) {
-            return cached.value().clone();
+        if let Some(map) = self.maps.get(&id) {
+            return Some(map.clone());
         }
-        let loaded = match read_map_data(&self.world_path, id) {
-            Ok(Some(saved)) => {
-                let Some(map_data) = MapData::from_saved_data(saved) else {
-                    self.maps.insert(id, None);
-                    return None;
-                };
-                Some(Arc::new(Mutex::new(map_data)))
-            }
-            Ok(None) => None,
-            Err(err) => {
-                warn!("Failed to load map {id}: {err}");
-                None
-            }
+        let saved = self.storage.as_ref()?.read(id)?;
+        Some(
+            self.maps
+                .entry(id)
+                .or_insert_with(|| Arc::new(Mutex::new(saved)))
+                .clone(),
+        )
+    }
+
+    /// An existing map file can be ahead of level metadata after an interrupted save.
+    #[must_use]
+    pub fn next_map_id(&self) -> Option<i32> {
+        let last = self
+            .last_map_id
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .ok()?;
+        self.index_dirty.store(true, Ordering::Release);
+        Some(last + 1)
+    }
+
+    pub fn save_dirty(&self) -> io::Result<()> {
+        let Some(storage) = &self.storage else {
+            return Ok(());
         };
-        self.maps.insert(id, loaded.clone());
-        loaded
+        let _save_gate = storage
+            .save_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Do not hold a map or table lock while compressing and writing a save.
+        let maps: Vec<_> = self
+            .maps
+            .iter()
+            .map(|map| (*map.key(), map.value().clone()))
+            .collect();
+        let mut error = None;
+        if self.index_dirty.swap(false, Ordering::AcqRel)
+            && let Err(err) = write_map_index(
+                &storage.world_path,
+                self.last_map_id.load(Ordering::Acquire),
+            )
+        {
+            self.index_dirty.store(true, Ordering::Release);
+            error = Some(io::Error::other(err.to_string()));
+        }
+        for (id, map) in maps {
+            let payload = {
+                let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+                if !std::mem::take(&mut data.save_dirty) {
+                    continue;
+                }
+                storage::encode(&data)
+            };
+            if let Err(write_error) = storage.write(id, payload) {
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .save_dirty = true;
+                error.get_or_insert(write_error);
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 
     #[must_use]
     pub fn create_map(
         &self,
         id: i32,
-        dimension: Dimension,
+        dimension: &Dimension,
         x: i32,
         z: i32,
         scale: i8,
     ) -> Arc<Mutex<MapData>> {
-        let map = Arc::new(Mutex::new(MapData::new(dimension, x, z, scale)));
-        self.maps.insert(id, Some(map.clone()));
-        map
+        self.create_named_map(id, dimension.minecraft_name.to_owned(), x, z, scale)
     }
 
     #[must_use]
     pub fn create_fresh_map(
         &self,
         id: i32,
-        dimension: Dimension,
+        dimension: String,
         x: f64,
         z: f64,
         scale: i8,
     ) -> Arc<Mutex<MapData>> {
         let map = Arc::new(Mutex::new(MapData::create_fresh(dimension, x, z, scale)));
-        self.maps.insert(id, Some(map.clone()));
+        self.maps.insert(id, map.clone());
         map
     }
 
-    pub fn save_all(&self) -> Result<(), WorldInfoError> {
-        let mut first_err: Option<WorldInfoError> = None;
-
-        if self.index_dirty.swap(false, Ordering::AcqRel) {
-            let last_id = self.last_map_id.load(Ordering::Acquire);
-            if let Err(err) = write_map_index(&self.world_path, last_id) {
-                self.index_dirty.store(true, Ordering::Release);
-                first_err = Some(err);
-            }
-        }
-
-        let entries: Vec<(i32, Arc<Mutex<MapData>>)> = self
-            .maps
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .value()
-                    .as_ref()
-                    .map(|map| (*entry.key(), map.clone()))
-            })
-            .collect();
-
-        for (id, map_arc) in entries {
-            let snapshot = {
-                let mut map = map_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !map.save_dirty {
-                    continue;
-                }
-                map.save_dirty = false;
-                map.to_saved_data()
-            };
-
-            if let Err(err) = write_map_data(&self.world_path, id, &snapshot) {
-                let mut map = map_arc
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                map.save_dirty = true;
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
-
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        Ok(())
+    fn create_named_map(
+        &self,
+        id: i32,
+        dimension: String,
+        x: i32,
+        z: i32,
+        scale: i8,
+    ) -> Arc<Mutex<MapData>> {
+        let map = Arc::new(Mutex::new(MapData::new_named(dimension, x, z, scale)));
+        self.maps.insert(id, map.clone());
+        map
     }
 }
 
@@ -179,50 +196,49 @@ pub struct MapData {
     pub locked: bool,
     pub tracking_position: bool,
     pub unlimited_tracking: bool,
-    pub dimension: Dimension,
+    pub dimension: String,
+    frame_viewers: HashSet<i32>,
     pub center_x: i32,
     pub center_z: i32,
-    pub colors: Box<[u8; MAP_COLORS_LEN]>,
+    pub colors: Box<[u8; 128 * 128]>,
     pub decorations: Vec<MapDecoration>,
-    pub banners: Vec<MapBannerSaveData>,
-    pub frames: Vec<MapFrameSaveData>,
-    pub dirty: bool,
-    pub save_dirty: bool,
+    overlays: Vec<MapOverlay>,
+    raster_revision: u64,
     pub fully_updated: bool,
-    pub synced_players: HashSet<i32>,
+    save_dirty: bool,
+    extra: NbtCompound,
 }
 
 impl MapData {
-    #[must_use]
-    pub fn new(dimension: Dimension, x: i32, z: i32, scale: i8) -> Self {
+    fn new_named(dimension: String, x: i32, z: i32, scale: i8) -> Self {
         Self {
             scale: scale.clamp(0, MAX_MAP_SCALE),
             locked: false,
             tracking_position: true,
             unlimited_tracking: false,
+            frame_viewers: HashSet::new(),
             dimension,
             center_x: x,
             center_z: z,
-            colors: Box::new([0; MAP_COLORS_LEN]),
+            colors: Box::new([0; 128 * 128]),
             decorations: Vec::new(),
-            banners: Vec::new(),
-            frames: Vec::new(),
-            dirty: true,
-            save_dirty: true,
+            overlays: Vec::new(),
+            raster_revision: 0,
             fully_updated: false,
-            synced_players: HashSet::new(),
+            save_dirty: true,
+            extra: NbtCompound::new(),
         }
     }
 
     #[must_use]
-    pub fn create_fresh(dimension: Dimension, x: f64, z: f64, scale: i8) -> Self {
+    pub fn create_fresh(dimension: String, x: f64, z: f64, scale: i8) -> Self {
         let scale = scale.clamp(0, MAX_MAP_SCALE);
         let size = 128 * (1 << scale);
         let grid_x = ((x + 64.0) / f64::from(size)).floor() as i32;
         let grid_z = ((z + 64.0) / f64::from(size)).floor() as i32;
         let center_x = grid_x * size + size / 2 - 64;
         let center_z = grid_z * size + size / 2 - 64;
-        Self::new(dimension, center_x, center_z, scale)
+        Self::new_named(dimension, center_x, center_z, scale)
     }
 
     pub fn add_target_decoration(&mut self, target: BlockPos, icon_type: i32) {
@@ -238,12 +254,13 @@ impl MapData {
             direction: 8,
             display_name: None,
         });
-        self.dirty = true;
+        self.frame_viewers.clear();
+        self.save_dirty = true;
     }
 
     /// Ports vanilla `MapItem.renderBiomePreviewMap`.
     pub fn render_biome_preview(&mut self, world: &World) {
-        if world.dimension != self.dimension {
+        if world.dimension.minecraft_name != self.dimension {
             return;
         }
         let scale = 1 << self.scale;
@@ -316,65 +333,26 @@ impl MapData {
         self.fully_updated = true;
     }
 
-    #[must_use]
-    pub fn from_saved_data(saved: MapSavedData) -> Option<Self> {
-        let dimension = Dimension::from_name(&saved.dimension)?.clone();
-        Some(Self {
-            scale: saved.scale.clamp(0, MAX_MAP_SCALE),
-            locked: saved.locked,
-            tracking_position: saved.tracking_position,
-            unlimited_tracking: saved.unlimited_tracking,
-            dimension,
-            center_x: saved.center_x,
-            center_z: saved.center_z,
-            colors: saved.colors,
-            decorations: Vec::new(),
-            banners: saved.banners,
-            frames: saved.frames,
-            dirty: true,
-            save_dirty: false,
-            fully_updated: true,
-            synced_players: HashSet::new(),
-        })
-    }
-
-    #[must_use]
-    pub fn to_saved_data(&self) -> MapSavedData {
-        MapSavedData {
-            dimension: self.dimension.minecraft_name.to_string(),
-            center_x: self.center_x,
-            center_z: self.center_z,
-            scale: self.scale.clamp(0, MAX_MAP_SCALE),
-            colors: self.colors.clone(),
-            tracking_position: self.tracking_position,
-            unlimited_tracking: self.unlimited_tracking,
-            locked: self.locked,
-            banners: self.banners.clone(),
-            frames: self.frames.clone(),
-        }
-    }
-
-    /// Returns the full color data if `player_id` has not received the current colors yet.
-    pub fn take_colors_for(&mut self, player_id: i32) -> Option<Box<[u8; MAP_COLORS_LEN]>> {
-        if !self.dirty && self.synced_players.contains(&player_id) {
-            return None;
-        }
-        self.synced_players.insert(player_id);
-        self.dirty = false;
-        Some(self.colors.clone())
+    pub(crate) fn take_colors_for(&mut self, player_id: i32) -> Option<Box<[u8; 128 * 128]>> {
+        self.frame_viewers
+            .insert(player_id)
+            .then(|| self.colors.clone())
     }
 
     pub fn decoration_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
-        self.decorations.iter().map(|decoration| MapIcon {
-            icon_type: VarInt(decoration.icon_type),
-            x: decoration.x,
-            z: decoration.z,
-            direction: decoration.direction,
-            display_name: decoration
-                .display_name
-                .as_ref()
-                .map(|name| TextComponent::text(name.clone())),
-        })
+        self.decorations
+            .iter()
+            .map(|decoration| MapIcon {
+                icon_type: VarInt(decoration.icon_type),
+                x: decoration.x,
+                z: decoration.z,
+                direction: decoration.direction,
+                display_name: decoration
+                    .display_name
+                    .as_ref()
+                    .map(|name| TextComponent::text(name.clone())),
+            })
+            .chain(self.overlay_icons())
     }
 
     pub fn set_color(&mut self, x: usize, z: usize, color: u8) {
@@ -382,16 +360,82 @@ impl MapData {
             let idx = z * 128 + x;
             if self.colors[idx] != color {
                 self.colors[idx] = color;
-                self.dirty = true;
+                self.raster_revision = self.raster_revision.wrapping_add(1);
+                self.frame_viewers.clear();
                 self.save_dirty = true;
-                self.synced_players.clear();
             }
         }
     }
 
+    /// A viewer advances its own receipt only when its raster packet is queued.
+    pub(crate) const fn raster_revision(&self) -> u64 {
+        self.raster_revision
+    }
+
+    /// The exact source is toggled independently of its icon position.
+    /// A station next to its track, for example, draws at the track.
+    #[must_use]
+    pub fn toggle_overlay(&mut self, marker: MapOverlay) -> bool {
+        if !marker.valid() || self.project_marker(marker.source, 0.5).is_none() {
+            return false;
+        }
+        if let Some(index) = self
+            .overlays
+            .iter()
+            .position(|saved| saved.source == marker.source && saved.kind == marker.kind)
+        {
+            self.overlays.remove(index);
+        } else {
+            let tracked_native = self
+                .decorations
+                .iter()
+                .filter(|icon| {
+                    u32::try_from(icon.icon_type)
+                        .ok()
+                        .and_then(MapDecorationType::from_id)
+                        .is_some_and(|kind| kind.track_count)
+                })
+                .count();
+            if self.overlays.len() + tracked_native >= MAX_MAP_MARKERS {
+                return false;
+            }
+            self.overlays.push(marker);
+        }
+        self.frame_viewers.clear();
+        self.save_dirty = true;
+        true
+    }
+
+    fn project_marker(&self, pos: BlockPos, center: f64) -> Option<(i8, i8)> {
+        let units_per_pixel = f64::from(1 << self.scale);
+        let x = (f64::from(pos.0.x) - f64::from(self.center_x) + center) / units_per_pixel;
+        let z = (f64::from(pos.0.z) - f64::from(self.center_z) + center) / units_per_pixel;
+        ((-63.0..=63.0).contains(&x) && (-63.0..=63.0).contains(&z))
+            .then_some(((x * 2.0 + 0.5) as i8, (z * 2.0 + 0.5) as i8))
+    }
+
+    pub(crate) fn overlay_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
+        self.overlays.iter().filter_map(|overlay| {
+            let (x, z) = self.project_marker(overlay.anchor, 0.0)?;
+            // Java 26.4.1 has a built-in-only decoration registry. Unmodified
+            // clients get a real native waypoint and can read the ordinary
+            // caption. A renderer can recognize the typed sprite in its style.
+            Some(MapIcon {
+                icon_type: VarInt(MapDecorationType::RED_X.id as i32),
+                x,
+                z,
+                direction: 0,
+                display_name: Some(
+                    TextComponent::text(overlay.caption.clone())
+                        .insertion(format!("moddedmc:map_overlay/{}", overlay.kind)),
+                ),
+            })
+        })
+    }
+
     pub fn update(&mut self, player: &Player) {
         let world = player.world();
-        if world.dimension != self.dimension {
+        if self.dimension != world.dimension.minecraft_name {
             return;
         }
         let scale = 1 << self.scale;
@@ -422,14 +466,6 @@ impl MapData {
                 let world_x = (img_x as i32 - 64) * scale + center_x;
                 let world_z = (img_z as i32 - 64) * scale + center_z;
 
-                if !world
-                    .level
-                    .is_chunk_loaded(&Vector2::new(world_x >> 4, world_z >> 4))
-                {
-                    prev_y = -1;
-                    continue;
-                }
-
                 let top_y = world.get_top_block(Vector2::new(world_x, world_z));
                 let state = world.get_block_state_id(&BlockPos::new(world_x, top_y, world_z));
                 let color_base = pumpkin_data::content::state_map_color(state)
@@ -449,6 +485,39 @@ impl MapData {
                 self.set_color(img_x, img_z, color);
             }
         }
+    }
+}
+
+const MAX_MAP_MARKERS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapOverlay {
+    pub kind: String,
+    pub source: BlockPos,
+    pub anchor: BlockPos,
+    pub caption: String,
+}
+
+impl MapOverlay {
+    fn valid(&self) -> bool {
+        let Some((namespace, path)) = self.kind.split_once(':') else {
+            return false;
+        };
+        self.kind.len() <= 128
+            && self.caption.len() <= 256
+            && !namespace.is_empty()
+            && !path.is_empty()
+            && namespace.bytes().all(|ch| {
+                ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-')
+            })
+            && path.split('/').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|ch| {
+                        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-')
+                    })
+            })
+            && crate::world::World::is_valid(self.source)
+            && crate::world::World::is_valid(self.anchor)
     }
 }
 
@@ -553,10 +622,10 @@ pub fn create_exploration_map(
     decoration_id: i32,
 ) -> Option<i32> {
     let server = world.server.upgrade()?;
-    let map_id = server.next_map_id();
+    let map_id = server.next_map_id()?;
     let map = server.map_manager.create_fresh_map(
         map_id,
-        world.dimension.clone(),
+        world.dimension.minecraft_name.to_owned(),
         f64::from(target.0.x),
         f64::from(target.0.z),
         zoom,
@@ -594,7 +663,9 @@ pub fn resolve_map_post_processing(
     let Ok(orig) = orig_arc.try_lock() else {
         return false;
     };
-    let new_id = server.next_map_id();
+    let Some(new_id) = server.next_map_id() else {
+        return false;
+    };
     match post {
         MapPostProcessing::Scale => {
             let new_scale = (orig.scale + 1).min(MAX_MAP_SCALE);
@@ -611,7 +682,7 @@ pub fn resolve_map_post_processing(
             }
         }
         MapPostProcessing::Lock => {
-            let new_arc = server.map_manager.create_map(
+            let new_arc = server.map_manager.create_named_map(
                 new_id,
                 orig.dimension.clone(),
                 orig.center_x,
@@ -624,9 +695,8 @@ pub fn resolve_map_post_processing(
                 new_map.unlimited_tracking = orig.unlimited_tracking;
                 *new_map.colors = *orig.colors;
                 new_map.decorations.clone_from(&orig.decorations);
-                new_map.banners.clone_from(&orig.banners);
-                new_map.frames.clone_from(&orig.frames);
-                new_map.dirty = true;
+                new_map.overlays.clone_from(&orig.overlays);
+                new_map.extra.clone_from(&orig.extra);
                 new_map.save_dirty = true;
                 new_map.fully_updated = true;
             }

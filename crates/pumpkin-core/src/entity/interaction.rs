@@ -61,6 +61,7 @@ pub struct InteractionEntity {
     named_entity_type: OnceLock<String>,
     activity: Mutex<()>,
     passenger_limit: AtomicUsize,
+    passenger_fall_damage: AtomicBool,
     projectile: OnceLock<ProjectileOwner>,
     arrow: AtomicBool,
     consumption: OnceLock<Box<QueuedConsumption>>,
@@ -157,6 +158,7 @@ impl InteractionEntity {
             named_entity_type: OnceLock::new(),
             activity: Mutex::new(()),
             passenger_limit: AtomicUsize::new(0),
+            passenger_fall_damage: AtomicBool::new(true),
             projectile: OnceLock::new(),
             arrow: AtomicBool::new(false),
             consumption: OnceLock::new(),
@@ -233,6 +235,12 @@ impl InteractionEntity {
     /// Configure the number of riders for a native vehicle. Zero restores vanilla admission.
     pub fn set_passenger_limit(&self, limit: usize) {
         self.passenger_limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// Configure whether a native actor forwards its own fall to its riders.
+    /// Ordinary interactions retain the vanilla default.
+    pub fn set_passenger_fall_damage(&self, enable: bool) {
+        self.passenger_fall_damage.store(enable, Ordering::Relaxed);
     }
 
     pub fn set_named_entity_type(&self, kind: String) {
@@ -344,6 +352,19 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn cause_fall_damage_from(
+        &self,
+        _caller: &dyn EntityBase,
+        fall_distance: f64,
+        damage_modifier: f32,
+        damage_type: DamageType,
+    ) -> bool {
+        self.passenger_fall_damage.load(Ordering::Relaxed)
+            && self
+                .entity
+                .cause_fall_damage(fall_distance, damage_modifier, damage_type)
+    }
+
     fn named_entity_type(&self) -> Option<&str> {
         self.named_entity_type.get().map(String::as_str)
     }

@@ -856,7 +856,7 @@ impl DispenserBlock {
             &EntityType::SNOWBALL,
         );
         let snowball = SnowballEntity::new(entity);
-        snowball.set_item_stack(projectile);
+        snowball.set_flight_item(projectile);
         Self::launch_thrown(ctx, &snowball.thrown, config);
         ctx.world.spawn_entity(Arc::new(snowball));
     }

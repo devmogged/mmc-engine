@@ -2379,8 +2379,11 @@ pub(crate) fn build() -> TokenStream {
             let pool: &'static str = Box::leak(pool_str.into_boxed_str());
 
             let mut slots: Vec<Option<Advancement>> = vec![None; #capacity];
+            let memberships = take_mob_advancement_memberships();
             for (idx, adv) in &STATIC_ADVANCEMENTS {
-                slots[usize::from(*idx)] = Some(adv.clone());
+                let mut adv = adv.clone();
+                extend_mob_advancement(&mut adv, &memberships);
+                slots[usize::from(*idx)] = Some(adv);
             }
 
             let mut req_strs: Vec<&'static str> = Vec::new();

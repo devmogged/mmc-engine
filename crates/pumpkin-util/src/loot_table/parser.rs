@@ -58,29 +58,61 @@ fn many(value: &Value) -> &[Value] {
         .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
 }
 
-fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
-    let options = match function.get("options") {
-        None => LootEnchantments::All,
-        Some(value) => {
-            if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
-                let id = if tag.contains(':') {
-                    tag.to_owned()
-                } else {
-                    format!("minecraft:{tag}")
-                };
-                LootEnchantments::Tag(id.into())
-            } else {
-                let ids = many(value)
-                    .iter()
-                    .map(|id| Some(id.as_str()?.to_owned().into()))
-                    .collect::<Option<Vec<_>>>()?;
-                LootEnchantments::Direct(ids.into())
-            }
-        }
+fn enchantment_options(value: Option<&Value>) -> Option<LootEnchantments> {
+    let Some(value) = value else {
+        return Some(LootEnchantments::All);
     };
+    if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
+        let id = if tag.contains(':') {
+            tag.to_owned()
+        } else {
+            format!("minecraft:{tag}")
+        };
+        return Some(LootEnchantments::Tag(id.into()));
+    }
+    let ids = many(value)
+        .iter()
+        .map(|id| Some(id.as_str()?.to_owned().into()))
+        .collect::<Option<Vec<_>>>()?;
+    Some(LootEnchantments::Direct(ids.into()))
+}
+
+fn limit_count(function: &Value) -> Option<LootFunctionKind> {
+    let limit = function.get("limit")?;
+    let (min, max) = if let Some(value) = scalar(limit) {
+        (
+            Some(LootNumberProvider::Constant(value)),
+            Some(LootNumberProvider::Constant(value)),
+        )
+    } else {
+        (
+            match limit.get("min") {
+                Some(value) => Some(provider(value)?),
+                None => None,
+            },
+            match limit.get("max") {
+                Some(value) => Some(provider(value)?),
+                None => None,
+            },
+        )
+    };
+    Some(LootFunctionKind::LimitCount { min, max })
+}
+
+fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
     Some(LootFunctionKind::EnchantWithLevels {
         levels: provider(function.get("levels")?)?,
-        options,
+        options: enchantment_options(function.get("options"))?,
+    })
+}
+
+fn enchant_randomly(function: &Value) -> Option<LootFunctionKind> {
+    let only_compatible = function
+        .get("only_compatible")
+        .map_or(Some(true), Value::as_bool)?;
+    Some(LootFunctionKind::EnchantRandomly {
+        options: enchantment_options(function.get("options"))?,
+        only_compatible,
     })
 }
 
@@ -525,6 +557,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                                 .unwrap_or(false),
                         }
                     }
+                    "set_damage" => LootFunctionKind::SetDamage {
+                        damage: provider(function.get("damage")?)?,
+                        add: function.get("add").map_or(Some(false), Value::as_bool)?,
+                    },
                     "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
                     "apply_bonus" => {
                         let formula = function.get("formula").and_then(Value::as_str)?;
@@ -560,29 +596,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                             limit: function.get("limit").and_then(number).unwrap_or(0),
                         }
                     }
-                    "limit_count" => {
-                        let limit = function.get("limit")?;
-                        let (min, max) = if let Some(value) = scalar(limit) {
-                            (
-                                Some(LootNumberProvider::Constant(value)),
-                                Some(LootNumberProvider::Constant(value)),
-                            )
-                        } else {
-                            (
-                                match limit.get("min") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                                match limit.get("max") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                            )
-                        };
-                        LootFunctionKind::LimitCount { min, max }
-                    }
+                    "limit_count" => limit_count(function)?,
                     "explosion_decay" => LootFunctionKind::ExplosionDecay,
                     "enchant_with_levels" => enchant_with_levels(function)?,
+                    "enchant_randomly" => enchant_randomly(function)?,
                     "set_stew_effect" => {
                         LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                     }
@@ -636,14 +653,6 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                         let id = function.get("id").and_then(Value::as_str)?.to_owned();
                         LootFunctionKind::SetPotion(id.into())
                     }
-                    "set_damage" => {
-                        let damage = provider(function.get("damage")?)?;
-                        let add = function
-                            .get("add")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        LootFunctionKind::SetDamage { damage, add }
-                    }
                     "set_ominous_bottle_amplifier" => {
                         let amplifier = provider(function.get("amplifier")?)?;
                         LootFunctionKind::SetOminousBottleAmplifier(amplifier)
@@ -689,17 +698,6 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                             properties: properties.into(),
                         }
                     }
-                    "enchant_randomly" => {
-                        let options = parse_string_list(function.get("options"));
-                        let only_compatible = function
-                            .get("only_compatible")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                        LootFunctionKind::EnchantRandomly {
-                            options: options.into(),
-                            only_compatible,
-                        }
-                    }
                     "set_enchantments" => {
                         let map = function.get("enchantments")?.as_object()?;
                         let mut enchantments: Vec<(
@@ -739,21 +737,4 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
             })
             .collect()
     }
-}
-
-fn parse_string_list(value: Option<&Value>) -> Vec<std::borrow::Cow<'static, str>> {
-    let Some(value) = value else {
-        return Vec::new();
-    };
-    if let Some(s) = value.as_str() {
-        return vec![s.to_owned().into()];
-    }
-    if let Some(arr) = value.as_array() {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|s| s.to_owned().into())
-            .collect();
-    }
-    Vec::new()
 }

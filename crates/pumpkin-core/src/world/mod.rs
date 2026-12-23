@@ -20,7 +20,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
@@ -524,9 +524,27 @@ enum EntityTickPlan {
     },
 }
 
+/// An embedder may record completed native ticks without scanning loaded entities.
+pub type NativeEntityTickObserver = fn(&dyn EntityBase);
+
+static NATIVE_ENTITY_TICK_OBSERVER: OnceLock<NativeEntityTickObserver> = OnceLock::new();
+
+/// Install the process-wide observer. It may run on an isolated worker: record
+/// the interested entity only and perform gameplay later on the serial tick.
+pub fn set_native_entity_tick_observer(observer: NativeEntityTickObserver) -> bool {
+    NATIVE_ENTITY_TICK_OBSERVER.set(observer).is_ok()
+}
+
+fn observe_native_entity_tick(entity: &dyn EntityBase) {
+    if let Some(observer) = NATIVE_ENTITY_TICK_OBSERVER.get() {
+        observer(entity);
+    }
+}
+
 fn tick_entity_isolated(entity: &dyn EntityBase, server: &Server) {
     entity.get_entity().tick_count.fetch_add(1, Relaxed);
     entity.tick_isolated(entity, server);
+    observe_native_entity_tick(entity);
 }
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
@@ -549,6 +567,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
         cart.tick_hopper_inventory();
     }
     crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
+    observe_native_entity_tick(entity);
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
@@ -710,6 +729,14 @@ struct PendingPortalTeleport {
     entity_id: i32,
     cause: TeleportCause,
     transition: portal::TeleportTransition,
+}
+
+/// Only the primary mining action fires player mining callbacks. Distant
+/// abilities carry their own tool and have no client-predicted break.
+enum BlockBreakAction<'a> {
+    Indirect,
+    Mining,
+    Ability(&'a ItemStack),
 }
 
 pub struct World {
@@ -4291,7 +4318,9 @@ impl World {
                 if base.entity_type != &EntityType::CREAKING {
                     continue;
                 }
-                let Some(mob) = entity.get_mob() else { continue; };
+                let Some(mob) = entity.get_mob() else {
+                    continue;
+                };
                 let active = active_loaded_chunks.contains(&base.chunk_pos.load());
                 if !active && Arc::ptr_eq(&base.world.load().level, &self.level) {
                     mob.release_chunk_tickets();
@@ -4375,7 +4404,10 @@ impl World {
                 } else {
                     EntityTickPlan::Serial
                 }
-            } else if passive_writes.is_empty() && isolated_indices.len() >= 128 && active_indices.len() * 4 <= tickable.len() {
+            } else if passive_writes.is_empty()
+                && isolated_indices.len() >= 128
+                && active_indices.len() * 4 <= tickable.len()
+            {
                 let split_result = (|| {
                     let mut reports = Vec::with_capacity(active_indices.len());
                     let mut block_write_checks = Vec::with_capacity(active_indices.len());
@@ -4495,7 +4527,10 @@ impl World {
                         }
                         isolated_indices = disjoint;
                     }
-                    let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links || !passive_writes.is_empty() {
+                    let ids: Vec<i32> = if cfg!(debug_assertions)
+                        || flags.has_links
+                        || !passive_writes.is_empty()
+                    {
                         active_indices
                             .iter()
                             .map(|&idx| tickable[idx].get_entity().entity_id)
@@ -4600,7 +4635,10 @@ impl World {
                             &passive_writes,
                         )?;
                     }
-                    let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links || !passive_writes.is_empty() {
+                    let ids: Vec<i32> = if cfg!(debug_assertions)
+                        || flags.has_links
+                        || !passive_writes.is_empty()
+                    {
                         if tickable.len() >= 32_768 {
                             tickable
                                 .par_iter()
@@ -9688,7 +9726,9 @@ impl World {
                 }
 
                 // Residual velocity from a saved item drop is stale on the client.
-                if !durable {
+                if !durable
+                    && !crate::entity::projectile::firework_rocket::FireworkRocketEntity::has_native_rocket_record(entity_nbt)
+                {
                     entity.clear_motion_on_chunk_load();
                 }
                 if self.add_entity_silent(entity.clone())
@@ -9745,6 +9785,8 @@ impl World {
                 || (is_durable_native_projectile(record)
                     && entity.get_projectile_owner().and_then(|owner| owner.uuid())
                         == record.get_uuid("Owner"))
+                || crate::entity::projectile::firework_rocket::FireworkRocketEntity::is_durable_machine_record(record)
+                || crate::entity::projectile::mounted_payload::is_durable_mounted_record(record)
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
@@ -12621,7 +12663,14 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None, None, false)
+        self.break_block_inner(
+            position,
+            cause,
+            flags,
+            None,
+            None,
+            BlockBreakAction::Indirect,
+        )
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -12636,7 +12685,14 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected), breaker, false)
+        self.break_block_inner(
+            position,
+            None,
+            flags,
+            Some(expected),
+            breaker,
+            BlockBreakAction::Indirect,
+        )
     }
 
     /// Direct player mining, excluding secondary breaks such as the other half of a door.
@@ -12645,9 +12701,20 @@ impl World {
         position: &BlockPos,
         player: &Arc<Player>,
         flags: BlockFlags,
-        _tool: &ItemStack,
+        tool: &ItemStack,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, Some(player), flags, None, None, true)
+        let broken = self.break_block_inner(
+            position,
+            Some(player),
+            flags,
+            None,
+            None,
+            BlockBreakAction::Mining,
+        )?;
+        if let Some(observe) = crate::block::registry::player_block_mining_committed_hook() {
+            observe(self, player, *position, broken, tool);
+        }
+        Some(broken)
     }
 
     pub(crate) fn remove_infested_block(
@@ -12662,6 +12729,65 @@ impl World {
         Some((previous, replacement))
     }
 
+    /// Settle a trusted ability's completed dig using its own resolved stack, without
+    /// substituting the player's hand. The caller owns range, time and tool wear.
+    pub fn mine_player_block_with_tool(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        expected: BlockStateId,
+        tool: &ItemStack,
+    ) -> Option<BlockStateId> {
+        if tool.is_empty()
+            || !Arc::ptr_eq(self, &player.world())
+            || !self.is_in_build_limit(*position)
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_block(position.0.x, position.0.z)
+            || self.get_block_state_id_if_loaded(position) != Some(expected)
+        {
+            return None;
+        }
+        let state = expected.to_state();
+        let block = Block::from_state_id(expected);
+        let mode = player.gamemode.load();
+        let server = self.server.upgrade();
+        if state.is_air()
+            || block.hardness < 0.0
+            || player.cannot_mine_block_with_tool(server.as_deref(), block, mode, tool)
+        {
+            return None;
+        }
+        let mut flags = BlockFlags::NOTIFY_ALL;
+        if mode == pumpkin_util::GameMode::Creative
+            || (state.tool_required() && !tool.is_correct_for_drops(block))
+        {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        let broken = self.break_block_inner(
+            position,
+            Some(player),
+            flags,
+            Some(expected),
+            None,
+            BlockBreakAction::Ability(tool),
+        )?;
+        if let Some(server) = &server {
+            server
+                .block_registry
+                .broken(self, block, player, position, server, state);
+        }
+        if mode != pumpkin_util::GameMode::Creative {
+            player.record_survival_mine(block, tool, !flags.contains(BlockFlags::SKIP_DROPS));
+        }
+        if let Some(observe) = crate::block::registry::player_block_mining_committed_hook() {
+            observe(self, player, *position, broken, tool);
+        }
+        Some(broken)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "keep mutation fence, callbacks, drops and block transition ordered"
@@ -12674,9 +12800,13 @@ impl World {
         expected: Option<BlockStateId>,
         // A non-player entity breaking the block, seen by loot as `this`.
         breaker: Option<&dyn EntityBase>,
-        // Direct player mining, which vanilla `Block.playerWillDestroy` reports to listeners.
-        mining: bool,
+        action: BlockBreakAction<'_>,
     ) -> Option<BlockStateId> {
+        let mining = !matches!(action, BlockBreakAction::Indirect);
+        let tool_override = match action {
+            BlockBreakAction::Ability(tool) => Some(tool),
+            _ => None,
+        };
         let mut mutation = self.block_mutation();
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
@@ -12699,6 +12829,11 @@ impl World {
             .flatten()
             .filter(|(filter, _)| filter(broken_block_state.id))
             .map(|(_, hook)| *hook);
+        // Existing custom break callbacks are handheld: they cannot consume another
+        // source's exact stack. Do not invoke one with the player's incidental held item.
+        if tool_override.is_some() && (hook.is_some() || is_protected_cell(broken_block_state.id)) {
+            return None;
+        }
         if let Some(player) = cause {
             let globally_allowed = crate::block::registry::global_player_block_allowed(
                 self,
@@ -12917,7 +13052,9 @@ impl World {
         let releases_silverfish = broken_block.id.host_by_infested().is_some()
             && !flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_none_or(|player| !player.is_creative());
-        let tool = cause.map(|player| player.inventory().held_item());
+        let tool = tool_override
+            .cloned()
+            .or_else(|| cause.map(|player| player.inventory().held_item()));
         let mining_hook = tool
             .as_ref()
             .and_then(crate::block::player_mined_loot_hook)
@@ -13059,7 +13196,12 @@ impl World {
                 tool.as_ref().unwrap_or(ItemStack::EMPTY),
             );
         }
-        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if tool_override.is_some() {
+            // A distant ability has no client-predicted hand break, including for its owner.
+            self.publish_displaced_block(position, broken_state_id, new_state_id);
+        } else {
+            self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        }
         if broken_state_id != new_state_id {
             crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
                 self,

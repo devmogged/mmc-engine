@@ -194,7 +194,9 @@ fn enchanted_book_offer_items(
     use rand::{RngExt, seq::IndexedRandom};
     use std::borrow::Cow;
 
-    let candidates = trade_enchantments(&EnchantmentTag::MINECRAFT_TRADEABLE).collect::<Vec<_>>();
+    let candidates = trade_enchantments(&EnchantmentTag::MINECRAFT_TRADEABLE)
+        .filter(|enchantment| tag_overlay::allows_book_acquisition(enchantment.id))
+        .collect::<Vec<_>>();
     let enchantment = *candidates.choose(rng)?;
     let level = rng.random_range(1..=enchantment.max_level);
     let mut emeralds = 2 + rng.random_range(0..5 + level * 10) + 3 * level;

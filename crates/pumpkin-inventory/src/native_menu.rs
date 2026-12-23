@@ -83,6 +83,7 @@ impl Slot for MenuSlot {
     }
 }
 
+#[derive(Clone)]
 pub struct PlayerSnapshot {
     main: [ItemStack; PlayerInventory::MAIN_SIZE],
     equipment: EntityEquipment,
@@ -183,6 +184,27 @@ impl PlayerSnapshot {
         }
         *main = self.main;
         *equipment = self.equipment;
+        true
+    }
+
+    /// A transactional menu projects player slots onto a trial inventory. Its
+    /// regular slot listener cannot witness them; only the accepted player
+    /// before/after images may publish one inventory-change observation.
+    #[must_use]
+    pub fn commit_with_inventory_event(
+        self,
+        inventory: &PlayerInventory,
+        expected: &Self,
+        player: &dyn InventoryPlayer,
+        persist: impl FnOnce(&Self) -> bool,
+    ) -> bool {
+        let changed = (!self.same_state(expected)).then(|| self.clone());
+        if !self.commit(inventory, expected, persist) {
+            return false;
+        }
+        if let Some(after) = changed {
+            player.record_committed_menu_inventory(expected, &after);
+        }
         true
     }
 
@@ -349,7 +371,7 @@ pub fn settle_cursor(
     let save = player.prepare_menu_save(&old);
     let mut effects = Vec::new();
     after.record_equipment_changes(&before, inventory, &mut effects);
-    if after.commit(inventory, &before, |after| {
+    if after.commit_with_inventory_event(inventory, &before, player, |after| {
         persist(
             player,
             &MenuTransfer {
@@ -826,22 +848,27 @@ impl NativeMenu {
         after.record_equipment_changes(&before, &self.player_inventory, &mut effects);
         let cursor = self.cursor_stack();
         let save = player.prepare_menu_save(&cursor);
-        if !after.commit(&self.player_inventory, &before, |after_player| {
-            (self.persist)(
-                player,
-                &MenuTransfer {
-                    before_container: &stored,
-                    after_container: &proposed,
-                    overflow: &displaced,
-                    before_player: &before,
-                    after_player,
-                    before_cursor: &cursor,
-                    after_cursor: &cursor,
-                    drops: &[],
-                    player_save: save.as_ref(),
-                },
-            )
-        }) {
+        if !after.commit_with_inventory_event(
+            &self.player_inventory,
+            &before,
+            player,
+            |after_player| {
+                (self.persist)(
+                    player,
+                    &MenuTransfer {
+                        before_container: &stored,
+                        after_container: &proposed,
+                        overflow: &displaced,
+                        before_player: &before,
+                        after_player,
+                        before_cursor: &cursor,
+                        after_cursor: &cursor,
+                        drops: &[],
+                        player_save: save.as_ref(),
+                    },
+                )
+            },
+        ) {
             drop(stored);
             self.refresh();
             return false;
@@ -1039,23 +1066,28 @@ impl ScreenHandler for NativeMenu {
                 })
         });
         let committed = owner_unchanged
-            && after.commit(&self.player_inventory, &before, |after_player| {
-                (!changed && !player_changed)
-                    || (self.persist)(
-                        player,
-                        &MenuTransfer {
-                            before_container: &stored,
-                            after_container: &proposed,
-                            overflow: &[],
-                            before_player: &before,
-                            after_player,
-                            before_cursor: &old_cursor,
-                            after_cursor: &new_cursor,
-                            drops: &drops,
-                            player_save: save.as_ref(),
-                        },
-                    )
-            });
+            && after.commit_with_inventory_event(
+                &self.player_inventory,
+                &before,
+                player,
+                |after_player| {
+                    (!changed && !player_changed)
+                        || (self.persist)(
+                            player,
+                            &MenuTransfer {
+                                before_container: &stored,
+                                after_container: &proposed,
+                                overflow: &[],
+                                before_player: &before,
+                                after_player,
+                                before_cursor: &old_cursor,
+                                after_cursor: &new_cursor,
+                                drops: &drops,
+                                player_save: save.as_ref(),
+                            },
+                        )
+                },
+            );
         if committed {
             if changed {
                 stored.clone_from(&proposed);

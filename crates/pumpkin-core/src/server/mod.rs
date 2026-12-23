@@ -534,10 +534,7 @@ impl Server {
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             players: ArcSwap::default(),
-            map_manager: Arc::new(MapManager::new(
-                world_path.clone(),
-                level_info.load().map_id,
-            )),
+            map_manager: Arc::new(MapManager::for_world(&world_path, level_info.load().map_id)),
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1546,7 +1543,7 @@ impl Server {
         }
 
         let map_manager = self.map_manager.clone();
-        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+        match tokio::task::spawn_blocking(move || map_manager.save_dirty()).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 error!("Failed to save maps: {err}");
@@ -2036,7 +2033,7 @@ impl Server {
             }
         }
         let map_manager = self.map_manager.clone();
-        match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
+        match tokio::task::spawn_blocking(move || map_manager.save_dirty()).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
             Err(err) => error!("Failed to join map save task during shutdown: {err}"),
@@ -2417,7 +2414,7 @@ impl Server {
     }
 
     /// Generates a new map id.
-    pub fn next_map_id(&self) -> i32 {
+    pub fn next_map_id(&self) -> Option<i32> {
         self.map_manager.next_map_id()
     }
 

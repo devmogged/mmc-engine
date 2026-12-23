@@ -18,7 +18,8 @@ use pumpkin_world::{
     chunk::ChunkHeightmapType,
     generation::{
         blender::blending_data::BlendingData, configured_feature_by_name,
-        height_limit::HeightLimitView, proto_chunk::GenerationCache,
+        height_limit::HeightLimitView, native_features::native_entity_payload,
+        proto_chunk::GenerationCache,
     },
     tick::ScheduledTick,
     world::{BlockAccessor, BlockFlags},
@@ -33,7 +34,7 @@ pub struct WorldGenerationCache {
     center: ProtoChunk,
     pending: Vec<(BlockPos, BlockStateId)>,
     overlay: FxHashMap<BlockPos, BlockStateId>,
-    block_entities: Vec<NbtCompound>,
+    block_entities: Vec<(Option<BlockStateId>, NbtCompound)>,
 }
 
 impl WorldGenerationCache {
@@ -133,9 +134,20 @@ impl WorldGenerationCache {
                 tick.priority,
             );
         }
-        for nbt in self.block_entities {
+        for (target, nbt) in self.block_entities {
             if !current() {
                 return;
+            }
+            if let Some(expected) = target {
+                let (Some(x), Some(y), Some(z)) =
+                    (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+                else {
+                    continue;
+                };
+                let pos = BlockPos(Vector3::new(x, y, z));
+                if self.world.get_block_state_id_if_loaded(&pos) != Some(expected) {
+                    continue;
+                }
             }
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
                 self.world.add_block_entity(block_entity);
@@ -226,6 +238,28 @@ impl GenerationCache for WorldGenerationCache {
         true
     }
 
+    fn native_feature_replace_with_block_entity(
+        &mut self,
+        pos: Vector3<i32>,
+        current: BlockStateId,
+        next: BlockStateId,
+        payload: NbtCompound,
+    ) -> bool {
+        if self.block_entities.iter().any(|(_, nbt)| {
+            nbt.get_int("x") == Some(pos.x)
+                && nbt.get_int("y") == Some(pos.y)
+                && nbt.get_int("z") == Some(pos.z)
+        }) {
+            return false;
+        }
+        let Some(payload) = native_entity_payload(pos, current, next, payload) else {
+            return false;
+        };
+        self.set_block_state(&pos, next.to_state());
+        self.block_entities.push((Some(next), payload));
+        true
+    }
+
     fn native_feature_ocean_floor_height(&self, x: i32, z: i32) -> Option<i32> {
         let bottom = i32::from(self.bottom_y());
         self.native_feature_state(&Vector3::new(x, bottom, z))?;
@@ -263,7 +297,7 @@ impl GenerationCache for WorldGenerationCache {
         nbt.put_int("x", pos.x);
         nbt.put_int("y", pos.y);
         nbt.put_int("z", pos.z);
-        self.block_entities.push(nbt);
+        self.block_entities.push((None, nbt));
     }
 
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {

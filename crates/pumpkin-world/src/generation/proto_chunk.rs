@@ -111,6 +111,23 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
             })
     }
 
+    /// Initialize one new block entity on the current owned placement cache.
+    fn native_feature_replace_with_block_entity(
+        &mut self,
+        pos: Vector3<i32>,
+        current: BlockStateId,
+        next: BlockStateId,
+        payload: NbtCompound,
+    ) -> bool {
+        self.get_chunk_mut(pos.x >> 4, pos.z >> 4)
+            .is_some_and(|chunk| {
+                chunk.stage == StagedChunkEnum::Carvers
+                    && super::native_features::initialize_native_entity(
+                        chunk, pos, current, next, payload,
+                    )
+            })
+    }
+
     fn prepared_structure_floor(
         &self,
         _id: super::structure::native::prepared::PieceId,

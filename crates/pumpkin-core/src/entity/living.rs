@@ -77,6 +77,41 @@ use rand::RngExt;
 mod potion_checkpoint;
 pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
 
+/// Composition rule for a complete, actually worn armor set in head/chest/legs/feet order.
+/// It must be read-only. No equipment lock is held while invoking it.
+pub type ArmorSetFireImmunityHook = fn(&[ItemStack; 4]) -> bool;
+
+static ARMOR_SET_FIRE_IMMUNITY: std::sync::OnceLock<ArmorSetFireImmunityHook> =
+    std::sync::OnceLock::new();
+
+pub fn install_armor_set_fire_immunity_hook(hook: ArmorSetFireImmunityHook) -> bool {
+    ARMOR_SET_FIRE_IMMUNITY.set(hook).is_ok()
+}
+
+pub(super) fn armor_set_grants_fire_immunity(living: &LivingEntity) -> bool {
+    let Some(hook) = ARMOR_SET_FIRE_IMMUNITY.get() else {
+        return false;
+    };
+    let equipment = living
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let slots = [
+        EquipmentSlot::HEAD,
+        EquipmentSlot::CHEST,
+        EquipmentSlot::LEGS,
+        EquipmentSlot::FEET,
+    ];
+    let [Some(head), Some(chest), Some(legs), Some(feet)] =
+        slots.map(|slot| equipment.equipment.get(&slot))
+    else {
+        return false;
+    };
+    let armor = [head.clone(), chest.clone(), legs.clone(), feet.clone()];
+    drop(equipment);
+    hook(&armor)
+}
+
 pub(super) fn same_equipped_stack(stack: &ItemStack, expected: &[u8]) -> bool {
     stack
         .to_nbt()
@@ -399,6 +434,7 @@ pub struct LivingEntity {
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
 
     pub jumping: AtomicBool,
+    pub(super) worn_lava_floor: AtomicBool,
     /// Air movement keeps its horizontal speed and skips drag, used during long jumps.
     pub discard_friction: AtomicBool,
 
@@ -939,6 +975,7 @@ impl LivingEntity {
             equipment_drop_chances: std::sync::Mutex::new(FxHashMap::default()),
             equipment_slots: default_equipment_slots(),
             jumping: AtomicBool::new(false),
+            worn_lava_floor: AtomicBool::new(false),
             discard_friction: AtomicBool::new(false),
             jumping_cooldown: AtomicU8::new(0),
             climbing: AtomicBool::new(false),
@@ -3286,6 +3323,11 @@ impl LivingEntity {
         self.entity.update_velocity_from_input(movement_input, 0.02);
 
         self.make_move(caller);
+        super::worn_fluid::adjust(
+            self,
+            caller,
+            super::worn_fluid::FluidTravelPhase::LavaAfterMove,
+        );
 
         let mut velo = self.entity.velocity.load();
 
@@ -4061,6 +4103,16 @@ impl LivingEntity {
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
                 self.drop_loot(&*dyn_self, &params, &mut drop_stack);
+                if (damage_type == DamageType::EXPLOSION
+                    || damage_type == DamageType::PLAYER_EXPLOSION)
+                    && let Some(creeper) = source.and_then(|direct| {
+                        direct
+                            .cast_any()
+                            .downcast_ref::<crate::entity::mob::creeper::CreeperEntity>()
+                    })
+                {
+                    creeper.drop_explosion_loot(dyn_self.as_ref(), &mut drop_stack);
+                }
             }
 
             // Award experience
@@ -4928,6 +4980,16 @@ impl LivingEntity {
             return player.damage_item_in_slot(slot, amount);
         }
         self.damage_mob_equipment(world, slot, amount, None)
+    }
+
+    pub(crate) fn is_invulnerable_to_with_armor(
+        &self,
+        damage_type: &DamageType,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.entity.is_invulnerable_to(damage_type, cause)
+            || (damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE)
+                && armor_set_grants_fire_immunity(self))
     }
 
     fn damage_mob_equipment(
@@ -5892,7 +5954,10 @@ impl LivingEntity {
         }
 
         // Check invulnerability before applying damage
-        if caller.is_invulnerable_to(&damage_type, source, cause) {
+        if caller.is_invulnerable_to(&damage_type, source, cause)
+            || (damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE)
+                && armor_set_grants_fire_immunity(self))
+        {
             return false;
         }
 
@@ -6453,6 +6518,13 @@ impl EntityBase for LivingEntity {
             } else {
                 self.cold_active.fetch_and(!Self::COLD_IMPULSE, Relaxed);
             }
+        }
+        if is_alive {
+            super::worn_fluid::adjust(
+                self,
+                caller,
+                super::worn_fluid::FluidTravelPhase::WaterBeforeTravel,
+            );
         }
         if (is_alive || in_death_animation) && !is_player {
             let before_travel_box = self.entity.bounding_box.load();
