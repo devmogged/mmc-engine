@@ -2303,14 +2303,7 @@ impl CriterionConditions {
             "minecraft:slept_in_bed" => Self::SleptInBed,
             "minecraft:consume_item" => Self::ConsumeItem(parse_item_pred(&val)),
             "minecraft:placed_block" => Self::PlacedBlock(PlacedBlockPredicate::from_value(&val)),
-            "minecraft:enter_block" => {
-                let block = val
-                    .get("blocks")
-                    .or_else(|| val.get("block"))
-                    .and_then(TagOrIdMatcher::from_value)
-                    .unwrap_or_default();
-                Self::EnterBlock(block)
-            }
+            "minecraft:enter_block" => enter_block_condition(&val),
             "minecraft:slide_down_block" => {
                 let block = val
                     .get("blocks")
@@ -2714,6 +2707,55 @@ pub fn matches_target_hit_condition(cond: &Value, signal: i32, distance: Option<
 #[must_use]
 pub fn matches_beacon_condition(cond: &Value, level: i32) -> bool {
     BeaconPredicate::from_value(cond).matches(level)
+}
+
+fn enter_block_condition(value: &Value) -> CriterionConditions {
+    let Some(fields) = value.as_object() else {
+        return if value.is_null() {
+            CriterionConditions::EnterBlock(TagOrIdMatcher::default())
+        } else {
+            CriterionConditions::Impossible
+        };
+    };
+    if fields.is_empty() {
+        return CriterionConditions::EnterBlock(TagOrIdMatcher::default());
+    }
+    // A state/player predicate must not turn into a broader block-only award.
+    let selector = (fields.len() == 1)
+        .then(|| fields.get("blocks").or_else(|| fields.get("block")))
+        .flatten()
+        .filter(|selector| {
+            selector.as_str().is_some_and(|id| !id.is_empty())
+                || selector.as_array().is_some_and(|ids| {
+                    !ids.is_empty()
+                        && ids
+                            .iter()
+                            .all(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+                })
+        });
+    selector.and_then(TagOrIdMatcher::from_value).map_or(
+        CriterionConditions::Impossible,
+        CriterionConditions::EnterBlock,
+    )
+}
+
+#[test]
+fn enter_block_rejects_unimplemented_state_and_malformed_selectors() {
+    use serde_json::json;
+    assert_eq!(
+        enter_block_condition(&json!({"block":"minecraft:powder_snow","state":{"layers":"3"}})),
+        CriterionConditions::Impossible
+    );
+    assert_eq!(
+        enter_block_condition(&json!({"blocks":[42]})),
+        CriterionConditions::Impossible
+    );
+    assert!(matches!(
+        enter_block_condition(&json!({"block":"alexscaves:purple_soda"})),
+        CriterionConditions::EnterBlock(pred)
+            if pred.matches(RegistryKey::Block,"alexscaves:purple_soda")
+                && !pred.matches(RegistryKey::Block,"minecraft:water")
+    ));
 }
 
 /// Evaluates conditions for `minecraft:enter_block` and `minecraft:slide_down_block`.
