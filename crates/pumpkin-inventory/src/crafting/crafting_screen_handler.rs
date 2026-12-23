@@ -79,6 +79,27 @@ pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
     CRAFTING_FINISHER.set(finisher).is_ok()
 }
 
+/// Disposition for an already matched native shaped recipe.
+pub enum MatchedPaidCraft {
+    Ordinary,
+    Rejected,
+    Paid,
+}
+
+/// An optional post-match paid preview for the exact native player grid.
+///
+/// The callback sees the ordinary assembled result after its real tags, shape
+/// and exclusions matched. Only `Paid` changes its delivery path.
+pub type MatchedPaidCraftingFinisher =
+    fn(&str, &dyn RecipeInputInventory, &mut RecipeResult) -> MatchedPaidCraft;
+
+static MATCHED_PAID_CRAFTING: OnceLock<MatchedPaidCraftingFinisher> = OnceLock::new();
+
+/// Install the process-wide optional shaped-recipe paid finisher.
+pub fn set_matched_paid_crafting_finisher(finisher: MatchedPaidCraftingFinisher) -> bool {
+    MATCHED_PAID_CRAFTING.set(finisher).is_ok()
+}
+
 /// Matches a registered native serializer against the complete positioned grid.
 pub type NativeCraftingMatcher = fn(&str, &str, &dyn RecipeInputInventory) -> Option<RecipeResult>;
 
@@ -137,22 +158,35 @@ fn finish_dynamic(
     inventory: &dyn RecipeInputInventory,
     result: &mut RecipeResult,
 ) -> bool {
-    let (
-        Some(finisher),
-        OwnedCraftingRecipe::Shaped {
-            recipe_id: Some(id),
-            ..
-        }
-        | OwnedCraftingRecipe::Shapeless {
-            recipe_id: Some(id),
-            ..
-        }
-        | OwnedCraftingRecipe::Dye {
-            recipe_id: Some(id),
-            ..
-        },
-    ) = (CRAFTING_FINISHER.get(), recipe)
+    let (OwnedCraftingRecipe::Shaped {
+        recipe_id: Some(id),
+        ..
+    }
+    | OwnedCraftingRecipe::Shapeless {
+        recipe_id: Some(id),
+        ..
+    }
+    | OwnedCraftingRecipe::Dye {
+        recipe_id: Some(id),
+        ..
+    }) = recipe
     else {
+        return true;
+    };
+    if matches!(recipe, OwnedCraftingRecipe::Shaped { .. })
+        && native_paid_preview_allowed(inventory)
+        && let Some(finish) = MATCHED_PAID_CRAFTING.get()
+    {
+        match finish(id, inventory, result) {
+            MatchedPaidCraft::Ordinary => (),
+            MatchedPaidCraft::Rejected => return false,
+            MatchedPaidCraft::Paid => {
+                result.paid_preview = true;
+                return true;
+            }
+        }
+    }
+    let Some(finisher) = CRAFTING_FINISHER.get() else {
         return true;
     };
     let grid: Vec<_> = (0..inventory.size())
@@ -1628,6 +1662,10 @@ impl ResultSlot {
             .1
     }
 
+    pub(crate) fn exposes_paid_result(&self) -> bool {
+        self.native_player_grid && !self.current_result().is_empty() && self.paid_result()
+    }
+
     pub(crate) fn grid_snapshot(&self) -> Vec<ItemStack> {
         (0..self.inventory.size())
             .map(|index| self.inventory.get_stack(index))
@@ -2109,10 +2147,13 @@ impl CraftingTableScreenHandler {
             .map_or_else(Vec::new, |slot| slot.grid_snapshot())
     }
 
-    /// The exact transient inventory behind this native result slot. A paid
-    /// action must still hold this screen and compare the observed grid.
+    /// The exact transient inventory behind a currently payable native result.
+    ///
+    /// The action must still hold this screen and compare the full observed grid.
     pub fn crafting_payment_input(&self) -> Option<Arc<dyn RecipeInputInventory>> {
-        self.result_slot.as_ref()?;
+        if !self.result_slot.as_ref()?.exposes_paid_result() {
+            return None;
+        }
         Some(self.crafting_inventory.clone())
     }
 
