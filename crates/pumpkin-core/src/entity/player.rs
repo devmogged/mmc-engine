@@ -7490,7 +7490,16 @@ impl Player {
         block: &Block,
         gamemode: GameMode,
     ) -> bool {
-        let held = self.inventory().held_item();
+        self.cannot_mine_block_with_tool(server, block, gamemode, &self.inventory().held_item())
+    }
+
+    pub(crate) fn cannot_mine_block_with_tool(
+        &self,
+        server: Option<&Server>,
+        block: &Block,
+        gamemode: GameMode,
+        held: &ItemStack,
+    ) -> bool {
         let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
         !can_mine_item
             || gamemode == GameMode::Spectator
@@ -7574,6 +7583,58 @@ impl Player {
                 as f32;
         }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
+            speed /= 5.0;
+        }
+        speed
+    }
+
+    /// Legacy ability mining follows the acting body's environment but keeps the
+    /// controlling player's efficiency, potion effects and Aqua Affinity.
+    #[must_use]
+    pub fn actor_tool_mining_speed(
+        &self,
+        actor: &Entity,
+        tool: &ItemStack,
+        block: &'static Block,
+    ) -> f32 {
+        let mut speed = tool.get_speed(block);
+        let efficiency = self
+            .inventory()
+            .held_item()
+            .get_enchantment_level(&Enchantment::EFFICIENCY);
+        if speed > 1.0 && efficiency > 0 && !tool.is_empty() {
+            speed += efficiency.wrapping_mul(efficiency).wrapping_add(1) as f32;
+        }
+        if self.living_entity.has_effect(&StatusEffect::HASTE)
+            || self.living_entity.has_effect(&StatusEffect::CONDUIT_POWER)
+        {
+            speed *= 1.0 + (self.get_haste_amplifier() + 1) as f32 * 0.2;
+        }
+        if let Some(fatigue) = self.living_entity.get_effect(&StatusEffect::MINING_FATIGUE) {
+            speed *= match fatigue.amplifier {
+                0 => 0.3,
+                1 => 0.09,
+                2 => 0.0027,
+                _ => 0.00081,
+            };
+        }
+        if actor.is_submerged_in_water() {
+            let gear = self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let aqua_affinity = gear
+                .equipment
+                .get(&EquipmentSlot::HEAD)
+                .is_some_and(|helmet| {
+                    helmet.get_enchantment_level(&Enchantment::AQUA_AFFINITY) > 0
+                });
+            if !aqua_affinity {
+                speed /= 5.0;
+            }
+        }
+        if !actor.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
         speed

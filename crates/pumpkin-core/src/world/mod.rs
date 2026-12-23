@@ -11121,7 +11121,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None)
+        self.break_block_inner(position, cause, flags, None, None)
     }
 
     /// Settle the primary cell from a player's mining action. Secondary
@@ -11134,7 +11134,7 @@ impl World {
     ) -> Option<BlockStateId> {
         let observation = crate::block::registry::player_block_mining_committed_hook()
             .map(|observe| (observe, player.inventory().held_item()));
-        let broken = self.break_block_inner(position, Some(player), flags, None)?;
+        let broken = self.break_block_inner(position, Some(player), flags, None, None)?;
         if let Some((observe, tool)) = observation {
             // The inner call has settled the cell and released mutation locks.
             observe(self, player, *position, broken, &tool);
@@ -11153,7 +11153,52 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected))
+        self.break_block_inner(position, None, flags, Some(expected), None)
+    }
+
+    /// Settle a trusted ability's completed dig using its own resolved stack, without
+    /// substituting the player's hand. The caller owns range, time and tool wear.
+    pub fn mine_player_block_with_tool(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        expected: BlockStateId,
+        tool: &ItemStack,
+    ) -> Option<BlockStateId> {
+        if tool.is_empty()
+            || !Arc::ptr_eq(self, &player.world())
+            || !self.is_in_build_limit(*position)
+            || self.get_block_state_id_if_loaded(position) != Some(expected)
+        {
+            return None;
+        }
+        let state = expected.to_state();
+        let block = Block::from_state_id(expected);
+        let mode = player.gamemode.load();
+        let server = self.server.upgrade();
+        if state.is_air()
+            || state.hardness < 0.0
+            || player.cannot_mine_block_with_tool(server.as_deref(), block, mode, tool)
+        {
+            return None;
+        }
+        let mut flags = BlockFlags::NOTIFY_ALL;
+        if mode == pumpkin_util::GameMode::Creative
+            || (state.tool_required() && !tool.is_correct_for_drops(block))
+        {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        let broken =
+            self.break_block_inner(position, Some(player), flags, Some(expected), Some(tool))?;
+        if let Some(server) = &server {
+            server
+                .block_registry
+                .broken(self, block, player, position, server, state);
+        }
+        if let Some(observe) = crate::block::registry::player_block_mining_committed_hook() {
+            observe(self, player, *position, broken, tool);
+        }
+        Some(broken)
     }
 
     #[expect(
@@ -11166,6 +11211,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
         expected: Option<BlockStateId>,
+        tool_override: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
         let mut mutation = self.block_mutation();
         if let Some(player) = cause
@@ -11189,6 +11235,11 @@ impl World {
             .flatten()
             .filter(|(filter, _)| filter(broken_block_state.id))
             .map(|(_, hook)| *hook);
+        // Existing custom break callbacks are handheld: they cannot consume another
+        // source's exact stack. Do not invoke one with the player's incidental held item.
+        if tool_override.is_some() && (hook.is_some() || is_protected_cell(broken_block_state.id)) {
+            return None;
+        }
         if let Some(player) = cause {
             let globally_allowed = crate::block::registry::global_player_block_allowed(
                 self,
@@ -11374,7 +11425,9 @@ impl World {
             );
         }
 
-        let tool = cause.map(|player| player.inventory().held_item());
+        let tool = tool_override
+            .cloned()
+            .or_else(|| cause.map(|player| player.inventory().held_item()));
         let mining_hook = tool
             .as_ref()
             .and_then(crate::block::player_mined_loot_hook)
