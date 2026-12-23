@@ -513,3 +513,22 @@ pub fn parse_startup_command(
     }
     parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dedicated_args;
+
+    #[test]
+    fn force_upgrade_is_opt_in_and_accepts_both_spellings() -> Result<(), clap::Error> {
+        let mut unknown = Vec::new();
+        let mut warn = |arg: &str| unknown.push(arg.to_owned());
+        assert!(!parse_dedicated_args(Vec::new(), &mut warn)?.force_upgrade);
+        for flag in ["--force-upgrade", "--forceUpgrade"] {
+            let options = parse_dedicated_args(vec![flag.to_owned()], &mut warn)?;
+            assert!(options.force_upgrade);
+            assert!(options.convert_world.is_none());
+        }
+        assert!(unknown.is_empty());
+        Ok(())
+    }
+}
