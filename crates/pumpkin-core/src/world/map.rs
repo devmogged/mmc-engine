@@ -259,7 +259,7 @@ impl MapData {
         Self::new_named(dimension, center_x, center_z, scale)
     }
 
-    fn mark_decorations_changed(&mut self) {
+    const fn mark_decorations_changed(&mut self) {
         self.decoration_revision = self.decoration_revision.wrapping_add(1);
         self.save_dirty = true;
     }
