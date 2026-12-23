@@ -389,16 +389,18 @@ impl JavaClient {
                 item,
             );
         }
-        if let Some(placed_position) = placed_position
-            && let Some(hook) = crate::block::registry::player_block_placement_committed_hook()
-        {
-            hook(
-                &world,
-                player,
-                hand,
-                placed_position,
-                world.get_block_state_id(&placed_position),
+        if let Some(placed_position) = placed_position {
+            let state = world.get_block_state_id(&placed_position);
+            world.emit_game_event_kind_with_context(
+                pumpkin_data::game_event::GameEvent::BlockPlace,
+                placed_position.to_centered_f64(),
+                &crate::world::game_event::GameEventContext {
+                    source_entity: Some(player.as_ref()),
+                },
             );
+            if let Some(hook) = crate::block::registry::player_block_placement_committed_hook() {
+                hook(&world, player, hand, placed_position, state);
+            }
         }
 
         Ok(if placed_position.is_some() {

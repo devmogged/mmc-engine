@@ -804,6 +804,10 @@ pub struct World {
     /// non-ticking `ContentBlockEntity` instances placed by mods.
     pub(crate) tickable_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Only loaded block entities that have a real native world listener.
+    block_game_event_listeners:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    block_game_event_listener_count: std::sync::atomic::AtomicUsize,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
@@ -1425,6 +1429,8 @@ impl World {
             plugin_event_flags: std::sync::OnceLock::new(),
             block_entities: DashMap::with_hasher(FxBuildHasher),
             tickable_block_entities: DashMap::with_hasher(FxBuildHasher),
+            block_game_event_listeners: DashMap::with_hasher(FxBuildHasher),
+            block_game_event_listener_count: std::sync::atomic::AtomicUsize::new(0),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::with_hasher(FxBuildHasher),
@@ -10675,6 +10681,10 @@ impl World {
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);
             self.tickable_block_entities.remove(chunk_pos);
+            if let Some((_, listeners)) = self.block_game_event_listeners.remove(chunk_pos) {
+                self.block_game_event_listener_count
+                    .fetch_sub(listeners.len(), Ordering::Release);
+            }
             if let Some((_, entities)) = self.block_entities.remove_if(chunk_pos, |_, entities| {
                 for position in entities.keys() {
                     self.clear_block_entity_metadata(position);
@@ -13951,17 +13961,54 @@ impl World {
         pos: BlockPos,
         entity: &Arc<dyn BlockEntity>,
     ) {
+        if entity.game_event_listener().is_some() {
+            let mut listeners = self
+                .block_game_event_listeners
+                .entry(chunk_pos)
+                .or_default();
+            if listeners.insert(pos, Arc::clone(entity)).is_none() {
+                self.block_game_event_listener_count
+                    .fetch_add(1, Ordering::Release);
+            }
+        } else {
+            self.untrack_block_game_event_listener(chunk_pos, &pos);
+        }
+
         if entity.may_tick() {
             self.tickable_block_entities
                 .entry(chunk_pos)
                 .or_default()
                 .insert(pos, Arc::clone(entity));
         } else {
-            self.untrack_tickable_block_entity(chunk_pos, &pos);
+            self.remove_tickable_block_entity_entry(chunk_pos, &pos);
+        }
+    }
+
+    fn untrack_block_game_event_listener(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        let became_empty = self
+            .block_game_event_listeners
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut entries| {
+                if entries.remove(pos).is_some() {
+                    self.block_game_event_listener_count
+                        .fetch_sub(1, Ordering::Release);
+                    entries.is_empty()
+                } else {
+                    false
+                }
+            });
+        if became_empty {
+            self.block_game_event_listeners
+                .remove_if(&chunk_pos, |_, entries| entries.is_empty());
         }
     }
 
     pub(crate) fn untrack_tickable_block_entity(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        self.untrack_block_game_event_listener(chunk_pos, pos);
+        self.remove_tickable_block_entity_entry(chunk_pos, pos);
+    }
+
+    fn remove_tickable_block_entity_entry(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
         let became_empty = self
             .tickable_block_entities
             .get_mut(&chunk_pos)
@@ -14676,17 +14723,27 @@ impl World {
         kind: pumpkin_data::game_event::GameEvent,
         position: Vector3<f64>,
     ) {
-        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
-            self.emit_game_event(kind.name(), position);
-            return;
-        }
-        self.post_game_event(
+        self.emit_game_event_kind_with_context(
             kind,
             position,
             &game_event::GameEventContext {
                 source_entity: None,
             },
         );
+    }
+
+    /// Dispatch a known native event without allocating its id unless plugins are listening.
+    pub(crate) fn emit_game_event_kind_with_context(
+        &self,
+        kind: pumpkin_data::game_event::GameEvent,
+        position: Vector3<f64>,
+        context: &game_event::GameEventContext<'_>,
+    ) {
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            self.emit_game_event_with_context(kind.name(), position, context);
+        } else {
+            self.post_game_event(kind, position, context);
+        }
     }
 
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
