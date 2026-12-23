@@ -18,7 +18,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
@@ -492,9 +492,27 @@ enum EntityTickPlan {
     },
 }
 
+/// An embedder may record completed native ticks without scanning loaded entities.
+pub type NativeEntityTickObserver = fn(&dyn EntityBase);
+
+static NATIVE_ENTITY_TICK_OBSERVER: OnceLock<NativeEntityTickObserver> = OnceLock::new();
+
+/// Install the process-wide observer. It may run on an isolated worker: record
+/// the interested entity only and perform gameplay later on the serial tick.
+pub fn set_native_entity_tick_observer(observer: NativeEntityTickObserver) -> bool {
+    NATIVE_ENTITY_TICK_OBSERVER.set(observer).is_ok()
+}
+
+fn observe_native_entity_tick(entity: &dyn EntityBase) {
+    if let Some(observer) = NATIVE_ENTITY_TICK_OBSERVER.get() {
+        observer(entity);
+    }
+}
+
 fn tick_entity_isolated(entity: &dyn EntityBase, server: &Server) {
     entity.get_entity().tick_count.fetch_add(1, Relaxed);
     entity.tick_isolated(entity, server);
+    observe_native_entity_tick(entity);
 }
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
@@ -517,6 +535,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
         cart.tick_hopper_inventory();
     }
     crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
+    observe_native_entity_tick(entity);
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
