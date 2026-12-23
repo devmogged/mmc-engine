@@ -129,7 +129,7 @@ pub struct MapData {
     pub center_z: i32,
     pub colors: Box<[u8; 128 * 128]>,
     pub decorations: Vec<MapDecoration>,
-    pub dirty: bool,
+    raster_revision: u64,
     pub fully_updated: bool,
     save_dirty: bool,
     extra: NbtCompound,
@@ -145,7 +145,7 @@ impl MapData {
             center_z: z,
             colors: Box::new([0; 128 * 128]),
             decorations: Vec::new(),
-            dirty: true,
+            raster_revision: 0,
             fully_updated: false,
             save_dirty: true,
             extra: NbtCompound::new(),
@@ -157,10 +157,15 @@ impl MapData {
             let idx = z * 128 + x;
             if self.colors[idx] != color {
                 self.colors[idx] = color;
-                self.dirty = true;
+                self.raster_revision = self.raster_revision.wrapping_add(1);
                 self.save_dirty = true;
             }
         }
+    }
+
+    /// A viewer advances its own receipt only when its raster packet is queued.
+    pub(crate) const fn raster_revision(&self) -> u64 {
+        self.raster_revision
     }
 
     pub fn update(&mut self, player: &Player) {
@@ -276,7 +281,6 @@ pub fn resolve_map_post_processing(
                 new_map.locked = true;
                 *new_map.colors = *orig.colors;
                 new_map.decorations.clone_from(&orig.decorations);
-                new_map.dirty = true;
             }
         }
     }
