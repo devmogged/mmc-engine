@@ -77,6 +77,28 @@ fn enchantment_options(value: Option<&Value>) -> Option<LootEnchantments> {
     Some(LootEnchantments::Direct(ids.into()))
 }
 
+fn limit_count(function: &Value) -> Option<LootFunctionKind> {
+    let limit = function.get("limit")?;
+    let (min, max) = if let Some(value) = scalar(limit) {
+        (
+            Some(LootNumberProvider::Constant(value)),
+            Some(LootNumberProvider::Constant(value)),
+        )
+    } else {
+        (
+            match limit.get("min") {
+                Some(value) => Some(provider(value)?),
+                None => None,
+            },
+            match limit.get("max") {
+                Some(value) => Some(provider(value)?),
+                None => None,
+            },
+        )
+    };
+    Some(LootFunctionKind::LimitCount { min, max })
+}
+
 fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
     Some(LootFunctionKind::EnchantWithLevels {
         levels: provider(function.get("levels")?)?,
@@ -570,27 +592,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                             limit: function.get("limit").and_then(number).unwrap_or(0),
                         }
                     }
-                    "limit_count" => {
-                        let limit = function.get("limit")?;
-                        let (min, max) = if let Some(value) = scalar(limit) {
-                            (
-                                Some(LootNumberProvider::Constant(value)),
-                                Some(LootNumberProvider::Constant(value)),
-                            )
-                        } else {
-                            (
-                                match limit.get("min") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                                match limit.get("max") {
-                                    Some(value) => Some(provider(value)?),
-                                    None => None,
-                                },
-                            )
-                        };
-                        LootFunctionKind::LimitCount { min, max }
-                    }
+                    "limit_count" => limit_count(function)?,
                     "explosion_decay" => LootFunctionKind::ExplosionDecay,
                     "enchant_with_levels" => enchant_with_levels(function)?,
                     "enchant_randomly" => enchant_randomly(function)?,

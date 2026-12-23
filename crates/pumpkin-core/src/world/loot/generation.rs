@@ -622,6 +622,59 @@ impl Generator<'_, '_> {
             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
         }
     }
+    fn limit_count(
+        &mut self,
+        count: i32,
+        min: Option<LootNumberProvider>,
+        max: Option<LootNumberProvider>,
+    ) -> i32 {
+        let count = count.max(0);
+        let min = min.map(|value| self.number_int(value));
+        let max = max.map(|value| self.number_int(value));
+        match (min, max) {
+            (Some(min), Some(max)) => {
+                if count < min {
+                    min
+                } else {
+                    count.min(max)
+                }
+            }
+            (Some(min), None) => count.max(min),
+            (None, Some(max)) => count.min(max),
+            (None, None) => count,
+        }
+    }
+
+    fn set_damage(&mut self, stack: &mut Stack, damage: LootNumberProvider, add: bool) {
+        if stack.count <= 0 {
+            return;
+        }
+        let mut item = ItemStack::new(1, stack.item);
+        item.patch = std::mem::take(&mut stack.patch);
+        // Native pack items can publish durability without an
+        // explicit zero damage default. That still represents
+        // an unworn item, unlike an explicit stack removal.
+        let native_unworn_defaults = item.item.id >= Item::VANILLA_COUNT
+            && !item
+                .patch
+                .iter()
+                .any(|(component, _)| *component == DataComponent::Damage);
+        if let Some(max) = item.get_max_damage().filter(|max| *max > 0)
+            && !item.is_unbreakable()
+            && (item.get_data_component::<DamageImpl>().is_some() || native_unworn_defaults)
+        {
+            let max = max as f32;
+            let remaining = if add {
+                1.0 - item.get_damage() as f32 / max
+            } else {
+                0.0
+            };
+            let remaining = (remaining + self.number_float(damage)).clamp(0.0, 1.0);
+            item.set_damage(((1.0 - remaining) * max).floor() as i32);
+        }
+        stack.patch = item.patch;
+    }
+
     fn emit(&mut self, mut stack: Stack, functions: &[Functions<'_>], output: &mut Vec<Stack>) {
         for functions in functions {
             for (kind, condition, enchantment) in functions.iter() {
@@ -664,21 +717,7 @@ impl Generator<'_, '_> {
                         }
                     }
                     LootFunctionKind::LimitCount { min, max } => {
-                        let count = stack.count.max(0);
-                        let min = min.map(|value| self.number_int(value));
-                        let max = max.map(|value| self.number_int(value));
-                        stack.count = match (min, max) {
-                            (Some(min), Some(max)) => {
-                                if count < min {
-                                    min
-                                } else {
-                                    count.min(max)
-                                }
-                            }
-                            (Some(min), None) => count.max(min),
-                            (None, Some(max)) => count.min(max),
-                            (None, None) => count,
-                        };
+                        stack.count = self.limit_count(stack.count, min, max);
                     }
                     LootFunctionKind::ExplosionDecay => {
                         if let Some(radius) = self.params.explosion_radius
@@ -711,34 +750,7 @@ impl Generator<'_, '_> {
                         only_compatible,
                     ),
                     LootFunctionKind::SetDamage { damage, add } => {
-                        if stack.count <= 0 {
-                            continue;
-                        }
-                        let mut item = ItemStack::new(1, stack.item);
-                        item.patch = std::mem::take(&mut stack.patch);
-                        // Native pack items can publish durability without an
-                        // explicit zero damage default. That still represents
-                        // an unworn item, unlike an explicit stack removal.
-                        let native_unworn_defaults = item.item.id >= Item::VANILLA_COUNT
-                            && !item
-                                .patch
-                                .iter()
-                                .any(|(component, _)| *component == DataComponent::Damage);
-                        if let Some(max) = item.get_max_damage().filter(|max| *max > 0)
-                            && !item.is_unbreakable()
-                            && (item.get_data_component::<DamageImpl>().is_some()
-                                || native_unworn_defaults)
-                        {
-                            let max = max as f32;
-                            let remaining = if add {
-                                1.0 - item.get_damage() as f32 / max
-                            } else {
-                                0.0
-                            };
-                            let remaining = (remaining + self.number_float(damage)).clamp(0.0, 1.0);
-                            item.set_damage(((1.0 - remaining) * max).floor() as i32);
-                        }
-                        stack.patch = item.patch;
+                        self.set_damage(&mut stack, damage, add);
                     }
                     LootFunctionKind::SetStewEffect(effects) => {
                         if stack.item != &Item::SUSPICIOUS_STEW || effects.is_empty() {
