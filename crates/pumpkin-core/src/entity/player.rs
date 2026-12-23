@@ -10201,7 +10201,7 @@ impl EntityBase for Player {
             .breath_manager
             .air_supply
             .load(Ordering::Relaxed)
-            .clamp(0, super::breath::MAX_AIR);
+            .clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR);
         nbt.put_short("Air", air_supply as i16);
         nbt.put_int("AirSupply", air_supply);
         nbt.put_int(
@@ -10429,9 +10429,10 @@ impl EntityBase for Player {
             .map(i32::from)
             .or_else(|| nbt.get_int("AirSupply"))
         {
-            self.breath_manager
-                .air_supply
-                .store(air.clamp(0, super::breath::MAX_AIR), Ordering::Relaxed);
+            self.breath_manager.air_supply.store(
+                air.clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR),
+                Ordering::Relaxed,
+            );
         }
         if let Some(tick) = nbt.get_int("DrowningTick") {
             self.breath_manager.drowning_tick.store(
