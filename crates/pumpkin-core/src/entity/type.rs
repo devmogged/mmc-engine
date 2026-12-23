@@ -451,14 +451,8 @@ pub fn load_static_entity_from_nbt(
 #[must_use]
 pub fn self_and_passengers(entity: &Arc<dyn EntityBase>) -> Vec<Arc<dyn EntityBase>> {
     let mut stack = vec![entity.clone()];
-    let passengers = entity
-        .get_entity()
-        .passengers()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    for passenger in &passengers {
-        stack.extend(self_and_passengers(passenger));
+    for passenger in entity.get_entity().passenger_snapshot() {
+        stack.extend(self_and_passengers(&passenger));
     }
     stack
 }

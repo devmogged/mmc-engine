@@ -2058,11 +2058,7 @@ pub fn teleport_with_passengers(
     after_vehicle: impl FnOnce(),
 ) -> bool {
     let entity = vehicle.get_entity();
-    let passengers = entity
-        .passengers()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let passengers = entity.passenger_snapshot();
     if passengers.is_empty() || entity.is_removed() || vehicle.get_player().is_some() {
         return false;
     }
@@ -2098,12 +2094,7 @@ fn sync_teleported_riders(
                 snap_teleport(entity, position, world);
             }
         }) {
-            let riders = passenger
-                .get_entity()
-                .passengers()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            let riders = passenger.get_entity().passenger_snapshot();
             sync_teleported_riders(passenger.as_ref(), &riders, world);
         }
     }
@@ -2111,12 +2102,7 @@ fn sync_teleported_riders(
 
 /// Places every rider of `vehicle`, and their riders, after the vehicle has moved.
 pub fn position_riders(vehicle: &dyn EntityBase) {
-    let passengers = vehicle
-        .get_entity()
-        .passengers()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let passengers = vehicle.get_entity().passenger_snapshot();
     for passenger in passengers {
         position_rider(vehicle, passenger.as_ref());
         position_riders(passenger.as_ref());
@@ -2142,12 +2128,7 @@ pub fn ride_tick(entity: &dyn EntityBase) {
 /// Vanilla `rideTick` for every rider of a root vehicle, top-down once all entities have
 /// ticked, so riders in other tick islands never race their vehicle.
 pub fn ride_tick_riders(vehicle: &dyn EntityBase) {
-    let passengers = vehicle
-        .get_entity()
-        .passengers()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let passengers = vehicle.get_entity().passenger_snapshot();
     for passenger in passengers {
         if passenger.get_player().is_some() {
             position_rider(vehicle, passenger.as_ref());
@@ -2780,6 +2761,19 @@ impl Entity {
     #[inline]
     pub fn passengers_if_present(&self) -> Option<&std::sync::Mutex<Vec<Arc<dyn EntityBase>>>> {
         self.cold().map(|cold| &cold.passengers)
+    }
+
+    /// Snapshot before recursing or firing callbacks, without creating cold
+    /// state for entities that have never carried passengers.
+    pub(crate) fn passenger_snapshot(&self) -> Vec<Arc<dyn EntityBase>> {
+        self.passengers_if_present()
+            .map(|passengers| {
+                passengers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
+            .unwrap_or_default()
     }
 
     /// Returns the entity's vehicle lock if cold storage was initialized.
@@ -5720,14 +5714,7 @@ impl Entity {
         world: &Arc<World>,
         cause: TeleportCause,
     ) {
-        let Some(passengers) = entity.passengers_if_present() else {
-            return;
-        };
-        let passengers = passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
+        for passenger in entity.passenger_snapshot() {
             let passenger_entity = passenger.get_entity();
             let passenger_old_position = passenger_entity.pos.load();
             let Some(passenger_position) = passenger.teleport_with_cause(
@@ -7187,11 +7174,7 @@ impl Entity {
         let yaw_delta = yaw.map(|y| y - self.yaw.load());
         let pitch_delta = pitch.map(|p| p - self.pitch.load());
 
-        let old_passengers = self
-            .passengers()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let old_passengers = self.passenger_snapshot();
         for passenger in &old_passengers {
             self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
@@ -8388,11 +8371,7 @@ impl Entity {
         damage_modifier: f32,
         damage_type: DamageType,
     ) {
-        let passengers = self
-            .passengers()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let passengers = self.passenger_snapshot();
         for passenger in passengers {
             passenger.cause_fall_damage_from(
                 passenger.as_ref(),
@@ -9202,11 +9181,7 @@ impl Entity {
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
-        let passengers = self
-            .passengers()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let passengers = self.passenger_snapshot();
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
@@ -10465,11 +10440,37 @@ mod cross_dimension_teleport_tests {
 
     use super::{Entity, RemovalReason};
     use crate::entity::ai::test_support::world_in_dimension;
-    use crate::entity::r#type::from_type;
+    use crate::entity::r#type::{from_type, self_and_passengers};
     use crate::plugin::api::events::player::player_teleport::TeleportCause;
     use crate::world::portal::TeleportTransition;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn unmounted_items_keep_passenger_storage_lazy() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::OVERWORLD.clone());
+        let item = from_type(
+            &EntityType::ITEM,
+            Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(item.get_entity().passengers_if_present().is_none());
+        let tree = self_and_passengers(&item);
+        assert_eq!(tree.len(), 1);
+        assert!(Arc::ptr_eq(&tree[0], &item));
+        assert!(item.get_entity().passengers_if_present().is_none());
+        assert!(world.add_entity_silent(item.clone()));
+        let mut tag = pumpkin_nbt::NbtCompound::new();
+        item.write_nbt(&mut tag);
+        assert!(!tag.has("Passengers"));
+        assert!(item.get_entity().passengers_if_present().is_none());
+        assert!(world.discard_entity(item.as_ref()));
+        assert!(item.get_entity().passengers_if_present().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn teleport_moves_non_player_entity_across_worlds() -> TestResult {
@@ -10671,6 +10672,11 @@ mod cross_dimension_teleport_tests {
             .get_entity()
             .add_passenger_silently(passenger.clone(), nested.clone());
 
+        let tree = self_and_passengers(&vehicle);
+        assert_eq!(tree.len(), 3);
+        assert!(Arc::ptr_eq(&tree[0], &vehicle));
+        assert!(Arc::ptr_eq(&tree[1], &passenger));
+        assert!(Arc::ptr_eq(&tree[2], &nested));
         vehicle.teleport(dest, Some(45.0), None, end_world.clone());
 
         for (old, uuid) in [

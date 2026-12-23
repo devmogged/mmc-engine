@@ -574,12 +574,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
     let base = vehicle.get_entity();
-    let passengers = base
-        .passengers()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    for passenger in passengers {
+    for passenger in base.passenger_snapshot() {
         let rider = passenger.get_entity();
         if rider.is_removed()
             || rider
@@ -11894,12 +11889,7 @@ impl World {
                 .get_entity()
                 .remove_passenger_on_disconnect(base_entity.entity_id);
         }
-        let passengers = base_entity
-            .passengers()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
+        for passenger in base_entity.passenger_snapshot() {
             base_entity.remove_passenger(passenger.get_entity().entity_id);
         }
 
