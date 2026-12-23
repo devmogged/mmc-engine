@@ -133,6 +133,7 @@ type PaidCraftingTakeHook =
 static PAID_CRAFTING_TAKE_HOOK: OnceLock<PaidCraftingTakeHook> = OnceLock::new();
 
 /// An opted-in recipe takes over its real result gesture before native extraction.
+///
 /// A claimed refusal never falls through to the vanilla slot mutation, and the
 /// hook is always called outside the screen lock. Ordinary recipes are untouched.
 pub fn install_paid_crafting_take_hook(hook: PaidCraftingTakeHook) -> bool {
