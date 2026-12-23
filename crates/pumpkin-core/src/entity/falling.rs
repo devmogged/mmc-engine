@@ -77,6 +77,39 @@ pub fn install_content_landing(hook: ContentLandingHook) -> bool {
     CONTENT_LANDING.set(hook).is_ok()
 }
 
+/// A stateless custom fall may transform its state or stack above its own
+/// resident block. It cannot replace an unrelated occupied destination.
+#[derive(Clone, Copy)]
+pub struct StatelessLanding {
+    pub state: BlockStateId,
+    pub stack_above: bool,
+}
+
+/// Contact with a live loaded cell, or the exact resident replaced by a
+/// successful ordinary landing. Returning true during flight consumes the actor.
+pub struct StatelessFlight<'a> {
+    pub actor: &'a FallingEntity,
+    pub position: BlockPos,
+    pub carried: BlockStateId,
+    pub resident: BlockStateId,
+    pub landed: bool,
+}
+
+type StatelessLandingHook =
+    fn(&World, BlockPos, BlockStateId, BlockStateId) -> Option<StatelessLanding>;
+type StatelessFlightHook = fn(&World, StatelessFlight<'_>) -> bool;
+
+pub struct StatelessFallingHooks {
+    pub placement: StatelessLandingHook,
+    pub contact: StatelessFlightHook,
+}
+
+static STATELESS_FALLING: OnceLock<StatelessFallingHooks> = OnceLock::new();
+
+pub fn install_stateless_falling(hooks: StatelessFallingHooks) -> bool {
+    STATELESS_FALLING.set(hooks).is_ok()
+}
+
 fn content_source(state: BlockStateId, data: &NbtCompound) -> Option<BlockPos> {
     let kind = pumpkin_data::content::state(state.as_u32())?.entity?;
     if data.get_string("id") != Some(kind)
@@ -171,6 +204,28 @@ impl FallingEntity {
         expected: BlockStateId,
     ) -> Option<Arc<Self>> {
         Self::fall_exact_in_direction(world, position, expected, true)
+    }
+
+    /// Start a registered stateless fall after the calling host applied the
+    /// block's own support policy. Both cells must still match, and native
+    /// protections and the exact source replacement remain authoritative.
+    pub fn fall_selected(
+        world: &Arc<World>,
+        position: BlockPos,
+        expected: BlockStateId,
+        support: BlockStateId,
+    ) -> Option<Arc<Self>> {
+        let state = expected.to_state();
+        if expected.is_vanilla()
+            || state.is_air()
+            || (state.is_liquid() && !state.is_waterlogged())
+            || !world.is_in_build_limit(position)
+            || world.get_block_state_id_if_loaded(&position) != Some(expected)
+            || world.get_block_state_id_if_loaded(&position.down()) != Some(support)
+        {
+            return None;
+        }
+        Self::replace_spawn_if(world, position, expected, expected, false)
     }
 
     fn fall_exact_in_direction(
@@ -418,10 +473,51 @@ impl FallingEntity {
         let (current_block, current_state) = world.get_block_and_state(&landing_pos);
         // Vanilla waits until a piston has finished moving a block through the landing cell.
         if falls_upward || current_block != &Block::MOVING_PISTON {
-            let mut state_id = self.block_state_id.load();
-            let block = Block::from_state_id(state_id);
+            let carried = self.block_state_id.load();
+            let mut state_id = carried;
+            let block = Block::from_state_id(carried);
+            let hooks = self.stateless_hooks(carried, falls_upward);
+            let placement = hooks
+                .and_then(|hooks| (hooks.placement)(world, landing_pos, carried, current_state.id))
+                .filter(|placement| placement.state.to_block().id == block.id);
+            let (landing_pos, support_pos, current_block, current_state, replaces_own) =
+                if let Some(placement) = placement {
+                    state_id = placement.state;
+                    if placement.stack_above && current_block.id == block.id {
+                        let above = landing_pos.up();
+                        let Some(resident) = world.get_block_state_id_if_loaded(&above) else {
+                            self.drop_as_item();
+                            entity.remove();
+                            return true;
+                        };
+                        (
+                            above,
+                            landing_pos,
+                            resident.to_block(),
+                            resident.to_state(),
+                            false,
+                        )
+                    } else {
+                        (
+                            landing_pos,
+                            support_pos,
+                            current_block,
+                            current_state,
+                            current_block.id == block.id,
+                        )
+                    }
+                } else {
+                    (
+                        landing_pos,
+                        support_pos,
+                        current_block,
+                        current_state,
+                        false,
+                    )
+                };
             let (support_block, support_state) = world.get_block_and_state(&support_pos);
-            let may_replace = can_replace_with_other_block(current_block, current_state);
+            let may_replace =
+                replaces_own || can_replace_with_other_block(current_block, current_state);
             let would_continue_falling =
                 FallingBlock::can_fall_through(support_state, support_block);
             let would_survive = world.block_registry.can_place_at(
@@ -450,6 +546,7 @@ impl FallingEntity {
                     && world
                         .get_fluid(&landing_pos)
                         .has_tag(&tag::Fluid::MINECRAFT_WATER)
+                    && placement.is_none()
                     && let Some(waterlogged) = place_block.set_waterlogged(state_id, true)
                 {
                     state_id = waterlogged;
@@ -488,6 +585,18 @@ impl FallingEntity {
                     self.drop_as_item();
                 } else {
                     self.apply_block_data(world, landing_pos);
+                    if let Some(hooks) = hooks {
+                        (hooks.contact)(
+                            world,
+                            StatelessFlight {
+                                actor: self,
+                                position: landing_pos,
+                                carried,
+                                resident: current_state.id,
+                                landed: true,
+                            },
+                        );
+                    }
                     self.send_landing_update(world, landing_pos);
                 }
             } else {
@@ -496,6 +605,17 @@ impl FallingEntity {
             self.entity.remove();
         }
         true
+    }
+
+    fn stateless_hooks(
+        &self,
+        carried: BlockStateId,
+        falls_upward: bool,
+    ) -> Option<&'static StatelessFallingHooks> {
+        if carried.is_vanilla() || falls_upward || self.journaled_content.load(Ordering::Relaxed) {
+            return None;
+        }
+        STATELESS_FALLING.get()
     }
 
     // TODO: vanilla also calls `Fallable.onBrokenAfterFall` before the drop.
@@ -519,13 +639,33 @@ impl EntityBase for FallingEntity {
 
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
         let entity = &self.entity;
-        if self.block_state_id.load() == BlockStateId::AIR {
+        let carried = self.block_state_id.load();
+        if carried == BlockStateId::AIR {
             entity.remove();
             return;
         }
         // `Time` comes from NBT; wraps like vanilla's `time++` instead of overflowing.
         let time = self.time.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let falls_upward = self.falls_upward.load(Ordering::Relaxed);
+        if let Some(hooks) = self.stateless_hooks(carried, falls_upward) {
+            let world = entity.world.load();
+            let position = entity.block_pos.load();
+            if let Some(resident) = world.get_block_state_id_if_loaded(&position)
+                && (hooks.contact)(
+                    &world,
+                    StatelessFlight {
+                        actor: self,
+                        position,
+                        carried,
+                        resident,
+                        landed: false,
+                    },
+                )
+            {
+                entity.remove();
+                return;
+            }
+        }
         let mut velo = entity.velocity.load();
         velo.y += if falls_upward {
             self.get_gravity()
