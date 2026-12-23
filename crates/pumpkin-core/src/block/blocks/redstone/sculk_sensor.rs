@@ -101,7 +101,7 @@ impl SculkSensorBlock {
         pos: &BlockPos,
         last_frequency: &AtomicI32,
         power: u8,
-        pulse: VibrationInfo,
+        pulse: &VibrationInfo,
     ) {
         // A live pulse does not recheck the calibration side: the original filter
         // takes effect at selection, not after the wave has reached this block.
@@ -157,7 +157,7 @@ impl SculkSensorBlock {
 
 fn resonate(world: &World, pos: BlockPos, frequency: u8, context: &GameEventContext<'_>) {
     const NOTES: [i8; 16] = [0, 0, 2, 4, 6, 7, 9, 10, 12, 14, 15, 18, 19, 21, 22, 24];
-    let pitch = 2.0_f32.powf(f32::from(NOTES[usize::from(frequency)] - 12) / 12.0);
+    let pitch = 2.0f32.powf(f32::from(NOTES[usize::from(frequency)] - 12) / 12.0);
     for direction in BlockDirection::all() {
         let adjacent = pos.offset(direction.to_offset());
         if world

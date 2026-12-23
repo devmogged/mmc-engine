@@ -56,7 +56,7 @@ impl<const CALIBRATED: bool> SensorBlockEntity<CALIBRATED> {
         Self::with_vibration(position, 0, VibrationData::default())
     }
 
-    fn with_vibration(position: BlockPos, frequency: i32, vibration: VibrationData) -> Self {
+    const fn with_vibration(position: BlockPos, frequency: i32, vibration: VibrationData) -> Self {
         let pending = vibration.current.is_some() || vibration.candidate.is_some();
         Self {
             position,
@@ -76,7 +76,7 @@ impl<const CALIBRATED: bool> SensorBlockEntity<CALIBRATED> {
         world
             .level
             .read_chunk_sync(&self.position.chunk_position(), |chunk| {
-                chunk.mark_dirty(true)
+                chunk.mark_dirty(true);
             });
     }
 
@@ -184,13 +184,13 @@ impl<const CALIBRATED: bool> BlockEntity for SensorBlockEntity<CALIBRATED> {
             )
             .sqrt() as f32;
             let distance_loss = (15.0 / f64::from(Self::RANGE) * f64::from(block_distance)).floor();
-            let power = 15_u8.saturating_sub(distance_loss as u8).max(1);
+            let power = 15u8.saturating_sub(distance_loss as u8).max(1);
             SculkSensorBlock::receive_vibration(
                 world,
                 &self.position,
                 &self.last_vibration_frequency,
                 power,
-                pulse,
+                &pulse,
             );
         }
     }

@@ -5,7 +5,7 @@ use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub(crate) struct VibrationInfo {
+pub struct VibrationInfo {
     pub(crate) event: GameEvent,
     pub(crate) distance: f32,
     pub(crate) pos: Vector3<f64>,
@@ -61,7 +61,7 @@ impl VibrationInfo {
 }
 
 #[derive(Default)]
-pub(crate) struct VibrationData {
+pub struct VibrationData {
     pub(crate) current: Option<VibrationInfo>,
     pub(crate) candidate: Option<(VibrationInfo, i64)>,
     pub(crate) delay: i32,
