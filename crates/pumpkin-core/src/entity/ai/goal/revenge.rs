@@ -15,6 +15,7 @@ pub type EntityTypeFilter = fn(&'static EntityType) -> bool;
 
 /// A check on a single mob.
 pub type MobFilter = fn(&dyn Mob) -> bool;
+type FamilyFilter = Box<dyn Fn(&dyn EntityBase) -> bool + Send + Sync>;
 
 pub struct RevengeGoal {
     track_target_goal: TrackTargetGoal,
@@ -25,6 +26,7 @@ pub struct RevengeGoal {
     alert_others: bool,
     ignore_alert: Option<EntityTypeFilter>,
     alert_only: Option<MobFilter>,
+    alert_family: Option<FamilyFilter>,
     alarm_when: Option<MobFilter>,
     continue_while: Option<MobFilter>,
     alert_in_sight: bool,
@@ -45,6 +47,7 @@ impl RevengeGoal {
             alert_others: false,
             ignore_alert: None,
             alert_only: None,
+            alert_family: None,
             alarm_when: None,
             continue_while: None,
             alert_in_sight: false,
@@ -77,6 +80,18 @@ impl RevengeGoal {
         self
     }
 
+    /// Alert only this logical family instead of the vanilla carrier family.
+    /// The predicate is read-only and used inside the same native follow-range search.
+    #[must_use]
+    pub fn alerting_family(
+        mut self,
+        accepts: impl Fn(&dyn EntityBase) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.alert_others = true;
+        self.alert_family = Some(Box::new(accepts));
+        self
+    }
+
     /// While `filter` holds for the mob, being hurt only raises the alarm: the mob alerts
     /// others, then drops the grudge itself.
     #[must_use]
@@ -104,7 +119,11 @@ impl RevengeGoal {
         if self.alert_in_sight && !mob.has_line_of_sight(attacker.get_entity()) {
             return;
         }
-        for other in goal_utils::nearby_same_type(mob) {
+        let nearby = self.alert_family.as_ref().map_or_else(
+            || goal_utils::nearby_same_type(mob),
+            |accepts| goal_utils::nearby_retaliation_mobs(mob, accepts),
+        );
+        for other in nearby {
             let other_entity = other.get_entity();
             let Some(other_mob) = other.get_mob() else {
                 continue;
@@ -198,6 +217,12 @@ impl Goal for RevengeGoal {
         let alarm = self.alarm_when.is_some_and(|filter| filter(mob));
         if (self.alert_others || alarm)
             && let Some(attacker) = target
+            // A logical filter may veto a friendly attacker. Do not relay
+            // the alarm before the hurt mob actually accepts that threat.
+            && (self.alert_family.is_none()
+                || mob_entity.get_target().is_some_and(|actual| {
+                    actual.get_entity().entity_id == attacker.get_entity().entity_id
+                }))
         {
             self.alert_others(mob, &attacker);
         }
