@@ -138,25 +138,18 @@ impl MobMetadata {
         self
     }
 
-    /// Sets whether the mob is tamed (wolves, cats, parrots).
+    /// Publish both halves of the same Java flag byte. The initial metadata is
+    /// sent independently of dirty tracked fields and must not erase sitting.
     #[must_use]
-    pub fn tamed(mut self, tamed: bool) -> Self {
+    pub fn tamable(mut self, tamed: bool, sitting: bool) -> Self {
         self.bedrock_data
             .set_actor_flag(entity_data_flag::TAMED, tamed);
-        if tamed {
-            self.java_entries.push(JavaMetadataEntry::Byte(
-                tracked_data::tamable_animal::DATA_FLAGS_ID,
-                4,
-            ));
-        }
-        self
-    }
-
-    /// Sets whether the mob is sitting (tamed wolves, cats, parrots).
-    #[must_use]
-    pub fn sitting(mut self, sitting: bool) -> Self {
         self.bedrock_data
             .set_actor_flag(entity_data_flag::SITTING, sitting);
+        self.java_entries.push(JavaMetadataEntry::Byte(
+            tracked_data::tamable_animal::DATA_FLAGS_ID,
+            crate::entity::passive::tamable::tamable_flags(tamed, sitting),
+        ));
         self
     }
 
@@ -468,6 +461,27 @@ impl MobMetadata {
                 .world
                 .load()
                 .broadcast_to_chunk(entity.chunk_pos.load(), &meta_packet);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JavaMetadataEntry, MobMetadata};
+
+    #[test]
+    fn initial_tamable_flags_keep_tame_and_sitting_independent() {
+        for (tamed, sitting, expected) in [
+            (false, false, 0),
+            (false, true, 1),
+            (true, false, 4),
+            (true, true, 5),
+        ] {
+            let metadata = MobMetadata::new().tamable(tamed, sitting);
+            let [JavaMetadataEntry::Byte(_, actual)] = metadata.java_entries.as_slice() else {
+                panic!("a tamable mob must publish one combined byte");
+            };
+            assert_eq!(*actual, expected);
         }
     }
 }

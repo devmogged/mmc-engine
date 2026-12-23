@@ -10,7 +10,7 @@ use crate::{
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
-            file_manager::{ChunkFileManager, LevelFileIO},
+            file_manager::{ChunkFileManager, LevelFileIO, RegionRead},
         },
         palette::has_random_ticking_fluid,
     },
@@ -1490,7 +1490,7 @@ impl Level {
         &self,
         region: Vector2<i32>,
     ) -> [Option<Option<pumpkin_data::chunk::ChunkStatus>>; 1024] {
-        self.region_chunk_info(region)
+        self.region_snapshot(region, RegionRead::Status)
             .await
             .map(|slot| slot.map(|chunk| chunk.map(|info| info.status)))
     }
@@ -1501,10 +1501,18 @@ impl Level {
         &self,
         region: Vector2<i32>,
     ) -> [Option<Option<TerrainInfo>>; 1024] {
+        self.region_snapshot(region, RegionRead::Metadata).await
+    }
+
+    async fn region_snapshot(
+        &self,
+        region: Vector2<i32>,
+        read: RegionRead,
+    ) -> [Option<Option<TerrainInfo>>; 1024] {
         use crate::chunk::io::region_chunk_index;
         let mut statuses = self
             .chunk_saver
-            .region_chunk_info(&self.level_folder, region)
+            .region_chunk_info(&self.level_folder, region, read)
             .await;
         for z in 0..32 {
             for x in 0..32 {

@@ -786,6 +786,36 @@ impl ItemDisplayEntity {
         self.tameable_seat.store(true, Ordering::Relaxed);
     }
 
+    fn should_discard_fixed_seat(&self, world: &crate::world::World) -> bool {
+        let entity = self.get_entity();
+        let Some(saved) = entity.custom_data_if_present() else {
+            return false;
+        };
+        let occupied = entity.has_passengers();
+        // Read the supporting cell before taking the entity-data lock. Missing
+        // chunks never turn an occupied, paid seat into a removal candidate.
+        let support = occupied
+            .then(|| world.get_block_state_if_loaded(&entity.block_pos.load()))
+            .flatten();
+        let saved = saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tag) = saved
+            .get_compound("moddedmc:stationary_seat")
+            .and_then(|state| state.get_string("support_tag"))
+        else {
+            return false;
+        };
+        !occupied
+            || support.is_some_and(|state| {
+                !pumpkin_data::tag_overlay::contains(
+                    pumpkin_data::tag::RegistryKey::Block,
+                    pumpkin_data::Block::from_state_id(state.id).id.as_u16(),
+                    tag,
+                )
+            })
+    }
+
     fn update_rider_pose(&self, rider: &dyn EntityBase, seated: bool) {
         if self.tameable_seat.load(Ordering::Relaxed)
             && let Some(pet) = rider.get_mob().and_then(|mob| mob.as_tamable())
@@ -900,7 +930,15 @@ impl EntityBase for ItemDisplayEntity {
         }
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+        if !self.tameable_seat.load(Ordering::Relaxed) {
+            return;
+        }
+        let world = self.get_entity().world.load_full();
+        if self.should_discard_fixed_seat(&world) {
+            world.discard_entity_if(caller, || self.should_discard_fixed_seat(&world));
+        }
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();

@@ -21,6 +21,12 @@ pub const SITTING_FLAG: u8 = 1;
 pub const TAME_FLAG: u8 = 4;
 pub const TELEPORT_WHEN_DISTANCE_IS_SQ: f64 = 144.0;
 
+pub(crate) const fn tamable_flags(tamed: bool, sitting: bool) -> i8 {
+    let tame = if tamed { TAME_FLAG } else { 0 };
+    let pose = if sitting { SITTING_FLAG } else { 0 };
+    (tame | pose).cast_signed()
+}
+
 pub struct TamableData {
     pub is_tame: AtomicBool,
     /// The owner's command, saved as `Sitting`.
@@ -61,13 +67,7 @@ pub trait TamableAnimal: Animal {
     }
 
     fn tame_flags(&self) -> i8 {
-        let sitting = if self.is_in_sitting_pose() {
-            SITTING_FLAG
-        } else {
-            0
-        };
-        let tame = if self.is_tame() { TAME_FLAG } else { 0 };
-        (sitting | tame) as i8
+        tamable_flags(self.is_tame(), self.is_in_sitting_pose())
     }
 
     fn sync_tame_flags(&self) {
