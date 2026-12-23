@@ -9,14 +9,31 @@ use pumpkin_util::{
 use rustc_hash::FxBuildHasher;
 use std::{
     io,
+    ops::Range,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use pumpkin_nbt::NbtCompound;
 
 mod storage;
 use storage::MapStorage;
+
+/// A live marker source may be unavailable or no longer valid. Moving the
+/// anchor removes the old decoration; it does not mark the new location.
+pub enum MapOverlaySource {
+    Unavailable,
+    Missing,
+    Present { anchor: BlockPos, caption: String },
+}
+
+type MapOverlaySourceHook = fn(&super::World, &MapOverlay) -> MapOverlaySource;
+
+static OVERLAY_SOURCE: OnceLock<MapOverlaySourceHook> = OnceLock::new();
+
+pub fn install_overlay_source_hook(hook: MapOverlaySourceHook) -> bool {
+    OVERLAY_SOURCE.set(hook).is_ok()
+}
 
 pub struct MapManager {
     pub maps: DashMap<i32, Arc<Mutex<MapData>>, FxBuildHasher>,
@@ -181,10 +198,12 @@ impl MapData {
         if !marker.valid() || self.project_marker(marker.source, 0.5).is_none() {
             return false;
         }
-        if let Some(index) = self
+        let previous = self
             .overlays
             .iter()
-            .position(|saved| saved.source == marker.source && saved.kind == marker.kind)
+            .position(|saved| saved.source == marker.source && saved.kind == marker.kind);
+        if let Some(index) = previous
+            && self.overlays[index] == marker
         {
             self.overlays.remove(index);
         } else {
@@ -201,7 +220,11 @@ impl MapData {
             if self.overlays.len() + tracked_native >= MAX_MAP_MARKERS {
                 return false;
             }
-            self.overlays.push(marker);
+            if let Some(index) = previous {
+                self.overlays[index] = marker;
+            } else {
+                self.overlays.push(marker);
+            }
         }
         self.save_dirty = true;
         true
@@ -234,6 +257,43 @@ impl MapData {
         })
     }
 
+    fn refresh_overlay_sources(
+        &mut self,
+        x_range: Range<usize>,
+        z_range: Range<usize>,
+        mut source: impl FnMut(&MapOverlay) -> MapOverlaySource,
+    ) {
+        let scale = 1i64 << self.scale;
+        let (center_x, center_z) = (self.center_x, self.center_z);
+        let sampled = |value: i32, center: i32, range: &Range<usize>| {
+            usize::try_from((i64::from(value) - i64::from(center)).div_euclid(scale) + 64)
+                .is_ok_and(|pixel| range.contains(&pixel))
+        };
+        let mut changed = false;
+        self.overlays.retain_mut(|overlay| {
+            if !sampled(overlay.anchor.0.x, center_x, &x_range)
+                || !sampled(overlay.anchor.0.z, center_z, &z_range)
+            {
+                return true;
+            }
+            match source(overlay) {
+                MapOverlaySource::Unavailable => true,
+                MapOverlaySource::Present { anchor, caption } if anchor == overlay.anchor => {
+                    if overlay.caption != caption && caption.len() <= 256 {
+                        overlay.caption = caption;
+                        changed = true;
+                    }
+                    true
+                }
+                MapOverlaySource::Missing | MapOverlaySource::Present { .. } => {
+                    changed = true;
+                    false
+                }
+            }
+        });
+        self.save_dirty |= changed;
+    }
+
     pub fn update(&mut self, player: &Player) {
         let world = player.world();
         if self.dimension != world.dimension.minecraft_name {
@@ -261,7 +321,7 @@ impl MapData {
             (0..128, 0..128)
         };
 
-        for img_x in range_x {
+        for img_x in range_x.clone() {
             let mut prev_y = -1;
             for img_z in range_z.clone() {
                 let world_x = (img_x as i32 - 64) * scale + center_x;
@@ -285,6 +345,9 @@ impl MapData {
                 let color = color_base * 4 + brightness;
                 self.set_color(img_x, img_z, color);
             }
+        }
+        if let Some(resolver) = OVERLAY_SOURCE.get() {
+            self.refresh_overlay_sources(range_x, range_z, |overlay| resolver(&world, overlay));
         }
     }
 }
@@ -388,4 +451,60 @@ pub fn resolve_map_post_processing(
         .retain(|(id, _)| *id != DataComponent::MapPostProcessing);
     stack.set_data_component(MapIdImpl { id: new_id });
     true
+}
+
+#[cfg(test)]
+mod overlay_source_tests {
+    use super::*;
+
+    fn station() -> MapOverlay {
+        MapOverlay {
+            kind: "create:station".into(),
+            source: BlockPos::new(5, 151, 3),
+            anchor: BlockPos::new(3, 151, 1),
+            caption: "Foundry Halt".into(),
+        }
+    }
+
+    #[test]
+    fn toggling_uses_the_current_marker_not_just_its_source() {
+        let mut map = MapData::new_named("minecraft:overworld".into(), 0, 0, 0);
+        let old = station();
+        assert!(map.toggle_overlay(old.clone()));
+        let renamed = MapOverlay {
+            caption: "Foundry Relay".into(),
+            ..old
+        };
+        assert!(map.toggle_overlay(renamed.clone()));
+        assert_eq!(map.overlays, std::slice::from_ref(&renamed));
+        assert!(map.toggle_overlay(renamed));
+        assert!(map.overlays.is_empty());
+    }
+
+    #[test]
+    fn only_the_sampled_target_updates_and_a_moved_target_is_removed() {
+        let mut map = MapData::new_named("minecraft:overworld".into(), 0, 0, 1);
+        assert!(map.toggle_overlay(station()));
+        map.save_dirty = false;
+        map.refresh_overlay_sources(65..66, 65..66, |_| {
+            panic!("target is outside the sampled pixel")
+        });
+        assert!(!map.save_dirty);
+        map.refresh_overlay_sources(65..66, 64..65, |_| MapOverlaySource::Unavailable);
+        assert_eq!(map.overlays, [station()]);
+        assert!(!map.save_dirty);
+        map.refresh_overlay_sources(65..66, 64..65, |marker| MapOverlaySource::Present {
+            anchor: marker.anchor,
+            caption: "Foundry Relay".into(),
+        });
+        assert_eq!(map.overlays[0].caption, "Foundry Relay");
+        assert!(map.save_dirty);
+        map.save_dirty = false;
+        map.refresh_overlay_sources(65..66, 64..65, |_| MapOverlaySource::Present {
+            anchor: BlockPos::new(5, 151, 1),
+            caption: "New Location".into(),
+        });
+        assert!(map.overlays.is_empty());
+        assert!(map.save_dirty);
+    }
 }
