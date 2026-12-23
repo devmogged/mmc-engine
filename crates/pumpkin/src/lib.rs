@@ -481,7 +481,7 @@ fn parse_dedicated_args(
                 }
             }
             "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" => {
-                known.push(arg)
+                known.push(arg);
             }
             _ => warn_unknown(&arg),
         }
