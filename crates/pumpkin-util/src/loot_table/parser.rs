@@ -58,29 +58,39 @@ fn many(value: &Value) -> &[Value] {
         .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
 }
 
-fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
-    let options = match function.get("options") {
-        None => LootEnchantments::All,
-        Some(value) => {
-            if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
-                let id = if tag.contains(':') {
-                    tag.to_owned()
-                } else {
-                    format!("minecraft:{tag}")
-                };
-                LootEnchantments::Tag(id.into())
-            } else {
-                let ids = many(value)
-                    .iter()
-                    .map(|id| Some(id.as_str()?.to_owned().into()))
-                    .collect::<Option<Vec<_>>>()?;
-                LootEnchantments::Direct(ids.into())
-            }
-        }
+fn enchantment_options(value: Option<&Value>) -> Option<LootEnchantments> {
+    let Some(value) = value else {
+        return Some(LootEnchantments::All);
     };
+    if let Some(tag) = value.as_str().and_then(|id| id.strip_prefix('#')) {
+        let id = if tag.contains(':') {
+            tag.to_owned()
+        } else {
+            format!("minecraft:{tag}")
+        };
+        return Some(LootEnchantments::Tag(id.into()));
+    }
+    let ids = many(value)
+        .iter()
+        .map(|id| Some(id.as_str()?.to_owned().into()))
+        .collect::<Option<Vec<_>>>()?;
+    Some(LootEnchantments::Direct(ids.into()))
+}
+
+fn enchant_with_levels(function: &Value) -> Option<LootFunctionKind> {
     Some(LootFunctionKind::EnchantWithLevels {
         levels: provider(function.get("levels")?)?,
-        options,
+        options: enchantment_options(function.get("options"))?,
+    })
+}
+
+fn enchant_randomly(function: &Value) -> Option<LootFunctionKind> {
+    let only_compatible = function
+        .get("only_compatible")
+        .map_or(Some(true), Value::as_bool)?;
+    Some(LootFunctionKind::EnchantRandomly {
+        options: enchantment_options(function.get("options"))?,
+        only_compatible,
     })
 }
 
@@ -521,6 +531,10 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                                 .unwrap_or(false),
                         }
                     }
+                    "set_damage" => LootFunctionKind::SetDamage {
+                        damage: provider(function.get("damage")?)?,
+                        add: function.get("add").map_or(Some(false), Value::as_bool)?,
+                    },
                     "furnace_smelt" => LootFunctionKind::FurnaceSmelt,
                     "apply_bonus" => {
                         let formula = function.get("formula").and_then(Value::as_str)?;
@@ -579,6 +593,7 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     }
                     "explosion_decay" => LootFunctionKind::ExplosionDecay,
                     "enchant_with_levels" => enchant_with_levels(function)?,
+                    "enchant_randomly" => enchant_randomly(function)?,
                     "set_stew_effect" => {
                         LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
                     }
