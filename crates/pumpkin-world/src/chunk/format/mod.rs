@@ -1547,10 +1547,10 @@ impl ChunkData {
                     &mut removed,
                     exact,
                 )?);
-                let palette = BiomePalette::read_pump_binary(&mut buf, |name| {
-                    resolve(u8::MAX, name)
-                        .or_else(|| (!exact).then_some(pumpkin_data::biome::Biome::PLAINS.id))
-                })?;
+                // A missing datapack may still register its biomes. Substituting
+                // plains here would let the next save overwrite their names.
+                let palette =
+                    BiomePalette::read_pump_binary(&mut buf, |name| resolve(u8::MAX, name))?;
                 biome_palettes.push(if let Some(ids) = &biome_ids {
                     BiomePalette::from_fn(|x, y, z| ids[usize::from(palette.get(x, y, z))])
                 } else {
