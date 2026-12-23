@@ -3,7 +3,8 @@
 use super::{BlockFlags, World, block_entity_nbt};
 use crate::block::entities::{
     BlockEntity, barrel::BarrelBlockEntity, campfire::CampfireBlockEntity,
-    content::ContentBlockEntity, jukebox::JukeboxBlockEntity,
+    content::ContentBlockEntity, dispenser::DispenserBlockEntity, dropper::DropperBlockEntity,
+    jukebox::JukeboxBlockEntity,
 };
 use pumpkin_data::block_properties::{BarrelLikeProperties, JukeboxLikeProperties};
 use pumpkin_data::item_stack::ItemStack;
@@ -64,7 +65,7 @@ pub struct BlockCellCheckpoint<'a> {
     position: BlockPos,
     transition: Option<(BlockStateId, BlockStateId)>,
     allow_mounted_capture: bool,
-    barrel: Option<MountedBarrelCapture>,
+    mounted_inventory: Option<MountedInventoryCapture>,
     jukebox: Option<JukeboxCheckpoint>,
     campfire: Option<Arc<dyn BlockEntity>>,
 }
@@ -82,20 +83,29 @@ struct JukeboxAnnouncement {
     was_playing: bool,
 }
 
-struct MountedBarrelCapture {
+struct MountedInventoryCapture {
     original: Arc<dyn BlockEntity>,
-    access: u8,
+    barrel_access: Option<u8>,
     removed: bool,
 }
 
-impl Drop for MountedBarrelCapture {
+impl Drop for MountedInventoryCapture {
     fn drop(&mut self) {
-        if !self.removed
-            && let Some(barrel) = self.original.as_any().downcast_ref::<BarrelBlockEntity>()
+        if self.removed {
+            return;
+        }
+        let entity = self.original.as_any();
+        if let Some((barrel, access)) = entity
+            .downcast_ref::<BarrelBlockEntity>()
+            .zip(self.barrel_access)
         {
             barrel
                 .inventory_access
-                .store(self.access, std::sync::atomic::Ordering::Release);
+                .store(access, std::sync::atomic::Ordering::Release);
+        } else if let Some(dispenser) = entity.downcast_ref::<DispenserBlockEntity>() {
+            dispenser.cancel_mounted_capture();
+        } else if let Some(dropper) = entity.downcast_ref::<DropperBlockEntity>() {
+            dropper.cancel_mounted_capture();
         }
     }
 }
@@ -227,7 +237,7 @@ impl World {
         self.with_block_checkpoints_inner(positions, false, operation)
     }
 
-    /// Cell fence for marked carts collecting an exact native Barrel. Keep
+    /// Cell fence for marked carts collecting an exact native inventory. Keep
     /// ordinary inventory ticks excluded through the completed decision.
     pub fn with_mounted_capture_checkpoints<T>(
         &self,
@@ -273,7 +283,7 @@ impl World {
                 position,
                 transition: None,
                 allow_mounted_capture,
-                barrel: None,
+                mounted_inventory: None,
                 jukebox: None,
                 campfire: None,
             })
@@ -440,7 +450,7 @@ impl World {
                         position,
                         transition: None,
                         allow_mounted_capture: false,
-                        barrel: None,
+                        mounted_inventory: None,
                         jukebox: None,
                         campfire: None,
                     };
@@ -540,17 +550,26 @@ impl BlockCellCheckpoint<'_> {
         })
     }
 
-    /// Reserve an exact closed, unborrowed Barrel before a capture is written
-    /// to the journal. Synchronize only its unchanged live preimage into the
-    /// chunk; an abandoned reservation leaves the barrel and its items live.
-    pub fn prepare_mounted_barrel_capture(&mut self, expected: &BlockCellSnapshot) -> Option<()> {
+    /// Reserve an exact unborrowed mounted inventory before the archive pays.
+    /// Abandoning the decision leaves the original object and inventory live.
+    pub fn prepare_mounted_inventory_capture(
+        &mut self,
+        expected: &BlockCellSnapshot,
+    ) -> Option<()> {
         let image = expected.entity.as_ref()?;
+        if !expected.state.is_vanilla() {
+            return None;
+        }
+        let block = Block::from_state_id(expected.state);
+        let admitted = if block == &Block::BARREL {
+            !BarrelLikeProperties::from_state_id(expected.state).open
+        } else {
+            block == &Block::DISPENSER || block == &Block::DROPPER
+        };
         if !self.allow_mounted_capture
-            || self.barrel.is_some()
+            || self.mounted_inventory.is_some()
             || expected.incarnation != 0
-            || !expected.state.is_vanilla()
-            || Block::from_state_id(expected.state).id != Block::BARREL.id
-            || BarrelLikeProperties::from_state_id(expected.state).open
+            || !admitted
             || self.state() != Some(expected.state)
             || self.chunk.has_pending_post_processing()
             || self
@@ -570,7 +589,6 @@ impl BlockCellCheckpoint<'_> {
         let mut records = self.chunk.pending_block_entities.lock().ok()?;
         let live = self.world.block_entities.get(&chunk_pos)?;
         let original = live.get(&self.position)?;
-        let barrel = original.as_any().downcast_ref::<BarrelBlockEntity>()?;
         let ticks = self.world.tickable_block_entities.get(&chunk_pos)?;
         // Both native indices must contain the same object. Additional Arcs
         // (including queued native ticks/automation) are conservatively refused
@@ -588,10 +606,28 @@ impl BlockCellCheckpoint<'_> {
                 return None;
             }
         }
-        let access = barrel.try_reserve_mounted_capture(image)?;
-        self.barrel = Some(MountedBarrelCapture {
+        let entity = original.as_any();
+        let barrel_access = if block == &Block::BARREL {
+            Some(
+                entity
+                    .downcast_ref::<BarrelBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?,
+            )
+        } else {
+            if block == &Block::DISPENSER {
+                entity
+                    .downcast_ref::<DispenserBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?;
+            } else {
+                entity
+                    .downcast_ref::<DropperBlockEntity>()?
+                    .try_reserve_mounted_capture(image)?;
+            }
+            None
+        };
+        self.mounted_inventory = Some(MountedInventoryCapture {
             original: Arc::clone(original),
-            access,
+            barrel_access,
             removed: false,
         });
         if records.get(&self.position) != Some(image) {
@@ -774,7 +810,7 @@ impl BlockCellCheckpoint<'_> {
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        let mounted_barrel_removal = state == BlockStateId::AIR && entity.is_none();
+        let mounted_inventory_removal = state == BlockStateId::AIR && entity.is_none();
         let jukebox_change = self
             .jukebox
             .as_ref()
@@ -783,20 +819,20 @@ impl BlockCellCheckpoint<'_> {
         self.snapshot().as_ref() == Some(expected)
             && (campfire_fill || valid_entity(state, self.position, entity))
             && (self.campfire.is_none() || campfire_fill)
-            && (self.barrel.is_none() || mounted_barrel_removal)
+            && (self.mounted_inventory.is_none() || mounted_inventory_removal)
             && (self.jukebox.is_none() || jukebox_change)
             // Other settlements never replace an existing native inventory.
             && (expected.incarnation != 0
                 || expected.entity.is_none()
-                || self.barrel.is_some() && mounted_barrel_removal
+                || self.mounted_inventory.is_some() && mounted_inventory_removal
                 || jukebox_change
                 || campfire_fill)
     }
 
     fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
-        self.barrel
+        self.mounted_inventory
             .as_ref()
-            .is_none_or(|barrel| live.is_some_and(|live| Arc::ptr_eq(&barrel.original, live)))
+            .is_none_or(|inventory| live.is_some_and(|live| Arc::ptr_eq(&inventory.original, live)))
             && self
                 .jukebox
                 .as_ref()
@@ -885,8 +921,8 @@ impl BlockCellCheckpoint<'_> {
             }
             if self.campfire.is_none() {
                 entities.remove(&self.position);
-                if let Some(barrel) = &mut self.barrel {
-                    barrel.removed = true;
+                if let Some(inventory) = &mut self.mounted_inventory {
+                    inventory.removed = true;
                 }
                 self.world
                     .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
