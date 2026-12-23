@@ -40,6 +40,24 @@ pub fn create_generic_9x3(
     )
 }
 
+/// Creates a 27-slot Shulker menu with the inventory's native insert policy.
+pub fn create_shulker_box(
+    sync_id: u8,
+    player_inventory: &Arc<PlayerInventory>,
+    inventory: Arc<dyn Inventory>,
+    player: &dyn InventoryPlayer,
+) -> GenericContainerScreenHandler {
+    GenericContainerScreenHandler::new(
+        WindowType::ShulkerBox,
+        sync_id,
+        player_inventory,
+        inventory,
+        3,
+        9,
+        player.is_spectator(),
+    )
+}
+
 /// Creates a generic 9x6 container (double chest).
 ///
 /// Used for double chests and similar large containers.
@@ -160,10 +178,13 @@ impl GenericContainerScreenHandler {
     fn add_inventory_slots(&mut self) {
         for i in 0..self.rows {
             for j in 0..self.columns {
-                self.add_slot(Arc::new(NormalSlot::new(
-                    self.inventory.clone(),
-                    (j + i * self.columns) as usize,
-                )));
+                let slot = NormalSlot::new(self.inventory.clone(), (j + i * self.columns) as usize);
+                let slot = if self.window_type() == Some(WindowType::ShulkerBox) {
+                    slot.with_inventory_filter()
+                } else {
+                    slot
+                };
+                self.add_slot(Arc::new(slot));
             }
         }
     }
