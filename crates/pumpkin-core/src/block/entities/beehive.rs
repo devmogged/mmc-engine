@@ -315,7 +315,15 @@ impl BeehiveBlockEntity {
     /// blocked or weather-closed entrance but does not wait for residence,
     /// complete nectar delivery, or assign a raider.
     pub fn release_neutrally(&self, world: &Arc<World>, state: BlockStateId) {
-        self.release(world, state, Release::Neutral, None);
+        let facing = BeeNestLikeProperties::from_state_id(state)
+            .facing
+            .to_offset();
+        if world
+            .get_block_state_id_if_loaded(&self.position.offset(facing))
+            .is_some()
+        {
+            self.release(world, state, Release::Neutral, None);
+        }
     }
 
     fn release(
