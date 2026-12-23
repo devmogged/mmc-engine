@@ -269,9 +269,11 @@ impl Scoreboard {
                 player_suffix: read_text(row, "MemberNameSuffix", ""),
                 players,
             };
+            let loaded_players = team.players.clone();
             if self.teams.insert(name.to_owned(), team).is_some() {
                 return Err(invalid("duplicate team"));
             }
+            self.index_team_members(name, &loaded_players);
             self.sync_has_teams();
             self.retained_fields.teams.insert(
                 name.to_owned(),

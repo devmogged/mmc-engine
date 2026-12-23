@@ -493,6 +493,35 @@ impl EffectParticle {
     }
 }
 
+/// Apply the native entity-pushing rules for lightweight team collision snapshots.
+#[must_use]
+pub fn is_allowed_by_team_collision_rules(
+    own_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+    their_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+) -> bool {
+    use crate::world::scoreboard::CollisionRule;
+
+    let own_rule = own_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+    let their_rule = their_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+
+    if own_rule == CollisionRule::Never || their_rule == CollisionRule::Never {
+        return false;
+    }
+
+    let same_team = own_team
+        .zip(their_team)
+        .is_some_and(|(own, their)| own.name == their.name);
+
+    if (own_rule == CollisionRule::PushOwnTeam || their_rule == CollisionRule::PushOwnTeam)
+        && same_team
+    {
+        return false;
+    }
+
+    (own_rule != CollisionRule::PushOtherTeams && their_rule != CollisionRule::PushOtherTeams)
+        || same_team
+}
+
 /// Apply the native entity-pushing rules for the two scoreboard teams.
 #[must_use]
 pub fn is_allowed_by_team_rules(
@@ -2770,7 +2799,7 @@ impl LivingEntity {
         if !world.has_other_entity_or_player_in_box(&entity_bb, self.entity.entity_id) {
             return;
         }
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        let mut own_team: Option<Option<crate::world::scoreboard::TeamCollisionInfo>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -2784,8 +2813,11 @@ impl LivingEntity {
                 {
                     return false;
                 }
-                let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                let own = own_team.get_or_insert_with(|| dyn_self.get_team_collision_info());
+                is_allowed_by_team_collision_rules(
+                    own.as_ref(),
+                    entity.get_team_collision_info().as_ref(),
+                )
             })
             .collect();
 
