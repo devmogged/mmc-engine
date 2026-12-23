@@ -276,6 +276,8 @@ pub struct DeathDropOptions {
     pub extended_lifetime: bool,
     pub pickup_delay: u8,
     pub experience_override: Option<u16>,
+    /// Keep native XP at the kill even when the items are delayed.
+    pub immediate_experience: bool,
 }
 
 /// Presentation applied to native item stacks published immediately during a mob's death.
@@ -321,6 +323,7 @@ impl DelayedDeathLoot {
                 unlimited_lifetime: tag.get_bool("UnlimitedLifetime").unwrap_or_default(),
                 extended_lifetime: tag.get_bool("ExtendedLifetime").unwrap_or_default(),
                 experience_override: None,
+                immediate_experience: false,
                 pickup_delay: tag
                     .get_short("PickupDelay")
                     .and_then(|delay| u8::try_from(delay).ok())
@@ -3910,6 +3913,53 @@ impl LivingEntity {
         true
     }
 
+    /// Release one existing rolled stack during this native corpse's death animation.
+    /// Never rolls loot again or consumes a stack if the destination cannot accept it.
+    pub fn release_one_deferred_item(
+        &self,
+        position: Vector3<f64>,
+        velocity: Vector3<f64>,
+    ) -> bool {
+        let time = self.death_time.load(Relaxed);
+        if self.health.load() > 0.0
+            || time == 0
+            || time >= self.death_animation_ticks.load(Relaxed)
+            || self.entity.removed.load(Relaxed)
+        {
+            return false;
+        }
+        let world = self.entity.world.load_full();
+        let len = self
+            .cold_lock()
+            .and_then(|state| i32::try_from(state.delayed_death_loot.as_ref()?.items.len()).ok());
+        let Some(index) = len.and_then(|len| self.entity.next_combat_int(len)) else {
+            return false;
+        };
+        let Some((item, options)) = self.cold_lock().and_then(|mut state| {
+            let loot = state.delayed_death_loot.as_mut()?;
+            let index = usize::try_from(index)
+                .ok()
+                .filter(|&i| i < loot.items.len())?;
+            Some((loot.items.remove(index), loot.options))
+        }) else {
+            return false;
+        };
+        let x = position.x.floor() as i32;
+        let z = position.z.floor() as i32;
+        if world.has_chunks_at(x, z, x, z)
+            && world.spawn_directed_death_item(position, velocity, item.clone(), options)
+        {
+            return true;
+        }
+        // A denied item/entity spawn does not spend the corpse's original stack.
+        if let Some(mut state) = self.cold_lock()
+            && let Some(loot) = &mut state.delayed_death_loot
+        {
+            loot.items.push(item);
+        }
+        false
+    }
+
     fn publish_delayed_death_loot(&self) {
         let Some(loot) = self
             .cold_lock()
@@ -4086,7 +4136,9 @@ impl LivingEntity {
                     state.immediate_death_drop_options.take(),
                 )
             });
-            let drop_is_delayed = delayed.is_some();
+            let delay_experience = delayed
+                .as_ref()
+                .is_some_and(|loot| !loot.options.immediate_experience);
             let experience_override = delayed
                 .as_ref()
                 .and_then(|loot| loot.options.experience_override);
@@ -4125,7 +4177,7 @@ impl LivingEntity {
                 let amount = experience_override
                     .map_or_else(|| dyn_self.get_experience_reward(killer), u32::from);
                 if amount > 0 {
-                    if drop_is_delayed {
+                    if delay_experience {
                         delayed_experience = amount;
                     } else {
                         ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);

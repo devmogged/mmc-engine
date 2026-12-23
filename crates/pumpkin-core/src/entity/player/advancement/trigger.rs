@@ -70,12 +70,16 @@ fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
 }
 
 pub(crate) fn criterion_entity_type(entity: &dyn crate::entity::EntityBase) -> String {
-    crate::entity::ai::goal::breed::embedded_kind(entity).unwrap_or_else(|| {
-        format!(
-            "minecraft:{}",
-            entity.get_entity().entity_type.resource_name
-        )
-    })
+    entity
+        .named_entity_type()
+        .map(str::to_owned)
+        .or_else(|| crate::entity::ai::goal::breed::embedded_kind(entity))
+        .unwrap_or_else(|| {
+            format!(
+                "minecraft:{}",
+                entity.get_entity().entity_type.resource_name
+            )
+        })
 }
 use std::sync::atomic::Ordering;
 

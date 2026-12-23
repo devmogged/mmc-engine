@@ -981,6 +981,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
 
+    /// Restore seat presentation after attaching a passenger from ordinary saved entity data.
+    /// This does not fire mount events or any live admission hooks.
+    fn on_passenger_restored(&self, _passenger: &dyn EntityBase) {}
+
     /// Called after a passenger has been removed from this entity.
     fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
 
@@ -8948,6 +8952,8 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
+        use crate::entity::player::advancement::trigger::criterion_entity_type;
+
         let allowed = vehicle.passenger_seats(passenger.as_ref());
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force
@@ -9039,10 +9045,10 @@ impl Entity {
             player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
                 .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                .map(|p| criterion_entity_type(p.as_ref()));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -9051,14 +9057,8 @@ impl Entity {
                 if let Some(player) = p.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                self.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
+                            vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
+                            passenger_type: Some(criterion_entity_type(passenger.as_ref())),
                         },
                     );
                 }
@@ -9171,13 +9171,14 @@ impl Entity {
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
-            passengers.insert(0, passenger.clone());
+            passengers.insert(0, Arc::clone(&passenger));
         } else {
-            passengers.push(passenger.clone());
+            passengers.push(Arc::clone(&passenger));
         }
         self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
         passenger.on_started_riding();
+        vehicle.on_passenger_restored(passenger.as_ref());
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {

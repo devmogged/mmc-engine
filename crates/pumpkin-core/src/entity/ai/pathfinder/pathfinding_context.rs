@@ -121,7 +121,15 @@ pub(crate) fn compute_path_type_for_state_id(
         };
     }
 
-    if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
+    // Some mod blocks block walking mobs like a rail without carrying minecarts.
+    // Keep the path-only marker out of the vanilla rail tag's other consumers.
+    if block.has_tag(&tag::Block::MINECRAFT_RAILS)
+        || pumpkin_data::tag_overlay::contains_static(
+            tag::RegistryKey::Block,
+            block.id.as_u16(),
+            "moddedmc:pathfinding_rails",
+        )
+    {
         return PathType::Rail;
     }
 
