@@ -52,6 +52,14 @@ pub struct FluidFamily {
     pub experience_vaporize_on_placement: bool,
 }
 
+/// A real source fluid contained in a registered block, not a liquid block.
+#[derive(Clone, Copy)]
+pub struct RetainedSource {
+    pub dry: BlockStateId,
+    pub fluid: &'static Fluid,
+    pub bucket: &'static Item,
+}
+
 #[derive(Default)]
 pub(super) struct FluidRegistry {
     names: HashMap<&'static str, &'static Fluid>,
@@ -59,9 +67,62 @@ pub(super) struct FluidRegistry {
     states: HashMap<BlockStateId, (&'static Fluid, &'static FluidState)>,
     families: HashMap<u16, FluidFamily>,
     buckets: HashMap<u16, &'static Fluid>,
+    fills: HashMap<(BlockStateId, u16), BlockStateId>,
+    retained: HashMap<BlockStateId, RetainedSource>,
 }
 
 impl Registry {
+    /// Associate a real source with an entityless block's existing dry/wet pair.
+    pub fn add_retained_source(
+        &mut self,
+        dry: BlockStateId,
+        wet: BlockStateId,
+        source: &str,
+    ) -> io::Result<()> {
+        let (Some(dry_state), Some(wet_state)) =
+            (self.state(dry.as_u32()), self.state(wet.as_u32()))
+        else {
+            return Err(invalid(
+                "retained fluid requires two registered block states",
+            ));
+        };
+        if dry == wet
+            || dry_state.block.id != wet_state.block.id
+            || dry_state.entity.is_some()
+            || wet_state.entity.is_some()
+            || dry_state.state.is_liquid()
+            || !wet_state.state.is_liquid()
+            || self.fluids.states.contains_key(&wet)
+            || self.fluids.retained.contains_key(&wet)
+        {
+            return Err(invalid("invalid or duplicate retained fluid states"));
+        }
+        let (fluid, family_id, bucket) = if source == "minecraft:water" {
+            (
+                &Fluid::WATER,
+                Fluid::WATER.to_flowing().id,
+                &Item::WATER_BUCKET,
+            )
+        } else {
+            let family = self
+                .fluids
+                .names
+                .get(source)
+                .and_then(|fluid| self.fluids.families.get(&fluid.id))
+                .filter(|family| family.source.name == source)
+                .ok_or_else(|| invalid("retained fluid must name a registered source"))?;
+            (family.source, family.flowing.id, family.bucket)
+        };
+        if self.fluids.fills.contains_key(&(dry, family_id)) {
+            return Err(invalid("duplicate dry state for fluid family"));
+        }
+        self.fluids.fills.insert((dry, family_id), wet);
+        self.fluids
+            .retained
+            .insert(wet, RetainedSource { dry, fluid, bucket });
+        Ok(())
+    }
+
     pub(super) fn add_fluid(
         &mut self,
         def: &FluidDefinition,
@@ -205,6 +266,27 @@ pub fn fluid_at_state(id: BlockStateId) -> Option<(&'static Fluid, &'static Flui
         return None;
     }
     CONTENT.get()?.fluids.states.get(&id).copied()
+}
+
+#[must_use]
+pub fn retained_source(id: BlockStateId) -> Option<RetainedSource> {
+    if id.is_vanilla() {
+        return None;
+    }
+    CONTENT.get()?.fluids.retained.get(&id).copied()
+}
+
+#[must_use]
+pub fn retained_fill(id: BlockStateId, fluid: &Fluid) -> Option<BlockStateId> {
+    if id.is_vanilla() {
+        return None;
+    }
+    CONTENT
+        .get()?
+        .fluids
+        .fills
+        .get(&(id, Fluid::family_id(fluid.id)))
+        .copied()
 }
 
 #[must_use]
