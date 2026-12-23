@@ -1051,6 +1051,24 @@ impl LivingEntity {
             .unwrap_or_else(|| world.get_world_age())
     }
 
+    pub(crate) fn resolve_mob_responsible_for_damage(
+        &self,
+        damage_type: DamageType,
+        attacker: Option<&dyn EntityBase>,
+    ) {
+        if let Some(attacker) = attacker
+            && attacker.get_living_entity().is_some()
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_ANGER)
+            && (damage_type != DamageType::WIND_CHARGE
+                || !self
+                    .entity
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_NO_ANGER_FROM_WIND_CHARGE))
+        {
+            self.set_last_hurt_by_mob(Some(attacker));
+        }
+    }
+
     pub fn set_last_hurt_by_mob(&self, attacker: Option<&dyn EntityBase>) {
         self.set_last_hurt_by_mob_at(attacker.map(|attacker| (attacker, self.game_time())));
     }
@@ -1150,6 +1168,21 @@ impl LivingEntity {
             return None;
         }
         self.cold_lock().and_then(|cold| cold.last_hurt_by_player)
+    }
+
+    pub(crate) fn set_last_hurt_by_player(&self, uuid: Option<Uuid>) {
+        if let Some(uuid) = uuid {
+            let mut cold = self.cold_lock_or_init();
+            cold.last_hurt_by_player = Some(uuid);
+            cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
+            self.cold_active
+                .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
+        } else if let Some(mut cold) = self.cold_lock() {
+            cold.last_hurt_by_player = None;
+            cold.last_hurt_by_player_memory_time = 0;
+            self.cold_active
+                .fetch_and(!Self::COLD_HURT_BY_PLAYER, Relaxed);
+        }
     }
 
     pub(crate) fn copy_last_hurt_by_player_to(&self, target: &Self) {
@@ -3932,7 +3965,19 @@ impl LivingEntity {
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
-            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+            let emit_death_game_event = dyn_self
+                .get_mob()
+                .is_some_and(Mob::emits_entity_die_game_event);
+            if emit_death_game_event {
+                if perished {
+                    self.entity.emit_own_game_event(
+                        &*dyn_self,
+                        pumpkin_data::game_event::GameEvent::EntityDie,
+                    );
+                }
+            } else {
+                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+            }
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
                 if let Some(player) = cause_ent
@@ -4035,7 +4080,9 @@ impl LivingEntity {
                     }
                 }
             }
-            self.entity.pose.store(EntityPose::Dying);
+            if !emit_death_game_event {
+                self.entity.pose.store(EntityPose::Dying);
+            }
 
             if should_drop_loot && self.entity.entity_type != &EntityType::PLAYER {
                 self.drop_equipment(
@@ -4052,6 +4099,11 @@ impl LivingEntity {
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
+            }
+
+            if emit_death_game_event {
+                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+                self.entity.pose.store(EntityPose::Dying);
             }
 
             // Broadcast death message if it's a player and the gamerule is enabled
@@ -4324,8 +4376,8 @@ impl LivingEntity {
                     1,
                 );
 
-                // 26.4 checks sniper_duel, two_birds_one_arrow and arbalistic through the
-                // data-driven entity_killed_player predicates on these fields.
+                // Player kill predicates distinguish horizontal range (Sniper Duel) from
+                // absolute distance. Piercing kills are accumulated by the arrow itself.
                 let criterion_key =
                     crate::entity::player::advancement::trigger::criterion_entity_type(dyn_self);
                 let distance = killer_player.position() - self.entity.pos.load();
@@ -5630,6 +5682,104 @@ impl LivingEntity {
         damage
     }
 
+    pub(crate) fn fire_damage_events(
+        &self,
+        mut amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        region: Option<usize>,
+    ) -> Option<(
+        f32,
+        crate::plugin::api::events::entity::entity_damage::EntityDamageEvent,
+    )> {
+        // Like vanilla, negative damage is still a hit, just of zero.
+        amount = amount.max(0.0);
+
+        let mut damage_event =
+            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                self.entity.world.load_full(),
+                self.entity.entity_id,
+                damage_type,
+                amount,
+            )
+            .with_source(
+                cause.map(|entity| entity.get_entity().entity_id),
+                source.map(|entity| entity.get_entity().entity_id),
+            )
+            .with_hit_region(region);
+        if let Some(server) = self.entity.world.load().server.upgrade() {
+            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
+        }
+        if damage_event.cancelled {
+            return None;
+        }
+        amount = damage_event.damage;
+
+        if let Some(damager) = source.or(cause) {
+            let mut by_entity_event =
+                crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
+                    world: self.entity.world.load_full(),
+                    entity_id: self.entity.entity_id,
+                    damager_id: damager.get_entity().entity_id,
+                    shooter_uuid: cause
+                        .filter(|c| {
+                            source.is_some_and(|s| {
+                                s.get_entity().entity_id != c.get_entity().entity_id
+                            })
+                        })
+                        .map(|c| c.get_entity().entity_uuid),
+                    damage: amount,
+                    cause: format!("{damage_type:?}"),
+                    cancelled: false,
+                };
+            if let Some(server) = self.entity.world.load().server.upgrade() {
+                by_entity_event = server
+                    .plugin_manager
+                    .fire_blocking(&server, by_entity_event);
+            }
+            if by_entity_event.cancelled {
+                return None;
+            }
+            amount = by_entity_event.damage;
+        } else if position.is_some()
+            || matches!(
+                damage_type,
+                DamageType::CACTUS
+                    | DamageType::SWEET_BERRY_BUSH
+                    | DamageType::CAMPFIRE
+                    | DamageType::HOT_FLOOR
+                    | DamageType::STALAGMITE
+            )
+        {
+            let damager_pos = position.map(|p| {
+                BlockPos(Vector3::new(
+                    p.x.floor() as i32,
+                    p.y.floor() as i32,
+                    p.z.floor() as i32,
+                ))
+            });
+            let mut by_block_event =
+                crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
+                    world: self.entity.world.load_full(),
+                    entity_id: self.entity.entity_id,
+                    damager_pos,
+                    damage: amount,
+                    cause: format!("{damage_type:?}"),
+                    cancelled: false,
+                };
+            if let Some(server) = self.entity.world.load().server.upgrade() {
+                by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
+            }
+            if by_block_event.cancelled {
+                return None;
+            }
+            amount = by_block_event.damage;
+        }
+        Some((amount, damage_event))
+    }
+
     pub fn damage_with_context(
         &self,
         caller: &dyn EntityBase,
@@ -5750,89 +5900,12 @@ impl LivingEntity {
             return false; // Dying or dead
         }
 
-        // Like vanilla, negative damage is still a hit, just of zero.
-        amount = amount.max(0.0);
-
-        let mut damage_event =
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
-                self.entity.world.load_full(),
-                self.entity.entity_id,
-                damage_type,
-                amount,
-            )
-            .with_source(
-                cause.map(|entity| entity.get_entity().entity_id),
-                source.map(|entity| entity.get_entity().entity_id),
-            )
-            .with_hit_region(region);
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
-        }
-        if damage_event.cancelled {
+        let Some((adjusted, damage_event)) =
+            self.fire_damage_events(amount, damage_type, position, source, cause, region)
+        else {
             return false;
-        }
-        amount = damage_event.damage;
-
-        if let Some(damager) = source.or(cause) {
-            let mut by_entity_event =
-                crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
-                    world: self.entity.world.load_full(),
-                    entity_id: self.entity.entity_id,
-                    damager_id: damager.get_entity().entity_id,
-                    shooter_uuid: cause
-                        .filter(|c| {
-                            source.is_some_and(|s| {
-                                s.get_entity().entity_id != c.get_entity().entity_id
-                            })
-                        })
-                        .map(|c| c.get_entity().entity_uuid),
-                    damage: amount,
-                    cause: format!("{damage_type:?}"),
-                    cancelled: false,
-                };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
-                by_entity_event = server
-                    .plugin_manager
-                    .fire_blocking(&server, by_entity_event);
-            }
-            if by_entity_event.cancelled {
-                return false;
-            }
-            amount = by_entity_event.damage;
-        } else if position.is_some()
-            || matches!(
-                damage_type,
-                DamageType::CACTUS
-                    | DamageType::SWEET_BERRY_BUSH
-                    | DamageType::CAMPFIRE
-                    | DamageType::HOT_FLOOR
-                    | DamageType::STALAGMITE
-            )
-        {
-            let damager_pos = position.map(|p| {
-                BlockPos(Vector3::new(
-                    p.x.floor() as i32,
-                    p.y.floor() as i32,
-                    p.z.floor() as i32,
-                ))
-            });
-            let mut by_block_event =
-                crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
-                    world: self.entity.world.load_full(),
-                    entity_id: self.entity.entity_id,
-                    damager_pos,
-                    damage: amount,
-                    cause: format!("{damage_type:?}"),
-                    cancelled: false,
-                };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
-                by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
-            }
-            if by_block_event.cancelled {
-                return false;
-            }
-            amount = by_block_event.damage;
-        }
+        };
+        amount = adjusted;
         if let Some(mob) = caller.get_mob() {
             mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
@@ -6220,11 +6293,7 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                let mut cold = self.cold_lock_or_init();
-                cold.last_hurt_by_player = Some(attacker_player.gameprofile.id);
-                cold.last_hurt_by_player_memory_time = LAST_HURT_BY_PLAYER_MEMORY_TIME;
-                self.cold_active
-                    .fetch_or(Self::COLD_HURT_BY_PLAYER, Relaxed);
+                self.set_last_hurt_by_player(Some(attacker_player.gameprofile.id));
             }
         }
 

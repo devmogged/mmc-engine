@@ -370,6 +370,116 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }
     }
 
+    /// PCHK v4 uses chunk-local table indices even for wide modded block IDs.
+    pub(super) fn collect_pump_entries(
+        &self,
+        table: &mut Vec<V>,
+        indices: &mut rustc_hash::FxHashMap<V, u16>,
+    ) {
+        let mut insert = |id| {
+            indices.entry(id).or_insert_with(|| {
+                table.push(id);
+                (table.len() - 1) as u16
+            });
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => {
+                for &(id, _) in &data.entries {
+                    insert(id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn write_pump_binary_v4(
+        &self,
+        out: &mut Vec<u8>,
+        indices: &rustc_hash::FxHashMap<V, u16>,
+    ) {
+        use bytes::BufMut;
+        match self {
+            Self::Homogeneous(id) => {
+                out.put_u8(0);
+                out.put_u16(indices[id]);
+            }
+            Self::Heterogeneous(data) if data.entries.len() > 256 => {
+                out.put_u8(2);
+                for id in self {
+                    out.put_u16(indices[&id]);
+                }
+            }
+            Self::Heterogeneous(data) => {
+                out.put_u8(1);
+                if DIM == 4 {
+                    out.put_u8(data.entries.len() as u8);
+                } else {
+                    out.put_u16(data.entries.len() as u16);
+                }
+                for (id, _) in &data.entries {
+                    out.put_u16(indices[id]);
+                }
+                if let PaletteStorage::Indexed(values) = &data.storage {
+                    out.extend_from_slice(values.as_flattened().as_flattened());
+                } else {
+                    let local: rustc_hash::FxHashMap<_, _> = data
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(id, _))| (id, i as u8))
+                        .collect();
+                    out.extend(self.iter().map(|id| local[&id]));
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_pump_binary_v4(
+        buf: &mut &[u8],
+        table: &[V],
+    ) -> Result<Self, super::ChunkParsingError> {
+        use bytes::Buf;
+        let invalid =
+            || super::ChunkParsingError::ErrorDeserializingChunk("Invalid PCHK v4 palette".into());
+        let value = |buf: &mut &[u8]| {
+            let index = buf.try_get_u16().map_err(|_| invalid())?;
+            table.get(usize::from(index)).copied().ok_or_else(invalid)
+        };
+        let mode = buf.try_get_u8().map_err(|_| invalid())?;
+        if mode == 0 {
+            return Ok(Self::Homogeneous(value(buf)?));
+        }
+        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
+        let flat = cube.as_flattened_mut().as_flattened_mut();
+        match mode {
+            1 => {
+                let len = if DIM == 4 {
+                    usize::from(buf.try_get_u8().map_err(|_| invalid())?)
+                } else {
+                    usize::from(buf.try_get_u16().map_err(|_| invalid())?)
+                };
+                if !(1..=Self::VOLUME.min(256)).contains(&len)
+                    || buf.remaining() < 2 * len + Self::VOLUME
+                {
+                    return Err(invalid());
+                }
+                let entries = (0..len)
+                    .map(|_| value(buf))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for slot in flat {
+                    *slot = *entries.get(usize::from(buf.get_u8())).ok_or_else(invalid)?;
+                }
+            }
+            2 if DIM == 16 => {
+                for slot in flat {
+                    *slot = value(buf)?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(Self::from_cube(cube))
+    }
+
     /// Visits every `(x, y, z, value)` matching `pred`, evaluating `pred` once per distinct
     /// palette entry for paletted storage modes.
     #[expect(clippy::too_many_lines)]
@@ -2024,7 +2134,10 @@ impl BiomePalette {
             out.put_u8(2);
             out.put_u8(disk.palette.len() as u8);
             for &id in &disk.palette {
-                let name = Biome::from_id(id).map_or("plains", |biome| biome.registry_id);
+                let custom = crate::biome::custom::name(id);
+                let name = custom.as_deref().unwrap_or_else(|| {
+                    Biome::from_id(id).map_or("plains", |biome| biome.registry_id)
+                });
                 out.put_u32(name.len() as u32);
                 out.extend_from_slice(name.as_bytes());
             }
@@ -2089,7 +2202,10 @@ impl BiomePalette {
         }
     }
 
-    pub(super) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(super) fn read_pump_binary(
+        buf: &mut &[u8],
+        resolve: impl FnMut(&str) -> Option<u8>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         if !buf.has_remaining() {
@@ -2144,14 +2260,17 @@ impl BiomePalette {
                     entries,
                 })))
             }
-            2 => Self::read_named_pump_palette(buf),
+            2 => Self::read_named_pump_palette(buf, resolve),
             mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unknown biome palette mode {mode}"
             ))),
         }
     }
 
-    fn read_named_pump_palette(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    fn read_named_pump_palette(
+        buf: &mut &[u8],
+        mut resolve: impl FnMut(&str) -> Option<u8>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         let invalid = || {
@@ -2166,7 +2285,12 @@ impl BiomePalette {
             let length = buf.try_get_u32().map_err(|_| invalid())? as usize;
             let name = std::str::from_utf8(buf.get(..length).ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-            palette.push(Biome::from_name(name).map_or(Biome::PLAINS.id, |biome| biome.id));
+            palette.push(
+                Biome::from_name(name)
+                    .map(|biome| biome.id)
+                    .or_else(|| resolve(name))
+                    .ok_or_else(|| super::ChunkParsingError::MissingCustomBiome(name.into()))?,
+            );
             buf.advance(length);
         }
         let count = buf.try_get_u8().map_err(|_| invalid())? as usize;

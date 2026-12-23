@@ -1918,7 +1918,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "needs upstream's busy-arena snapshot gate (snapshot_dragon_fight), not adopted"]
     async fn dragon_fight_busy_unload_keeps_world_open() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;

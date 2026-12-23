@@ -17,6 +17,7 @@ impl BedrockClient {
     ) {
         if player.living_entity.dead.load(Ordering::Relaxed)
             || player.living_entity.health.load() <= 0.0
+            || player.is_out_of_level()
         {
             return;
         }

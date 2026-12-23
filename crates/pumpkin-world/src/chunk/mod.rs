@@ -1856,6 +1856,8 @@ pub enum ChunkSerializingError {
     ErrorSerializingChunk(pumpkin_nbt::Error),
     #[error("The name of biome raw ID {0} is too long for Pump")]
     BiomeNameTooLong(u8),
+    #[error("Unrepresentable PCHK registry table or block state properties")]
+    InvalidPumpTable,
 }
 
 #[cfg(test)]

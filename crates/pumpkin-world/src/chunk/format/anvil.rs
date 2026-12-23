@@ -860,7 +860,7 @@ impl RegionFile for AnvilRegion {
     }
 
     fn has_pending_sync(&self) -> bool {
-        !self.pending_external_syncs.is_empty()
+        self.unsynced || !self.pending_external_syncs.is_empty()
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {

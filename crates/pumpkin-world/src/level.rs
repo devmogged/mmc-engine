@@ -124,6 +124,17 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
+/// Generation parameters needed by lighting and storage before any terrain is generated.
+struct LevelGeneration {
+    dimension: Dimension,
+    dimension_type_id: i32,
+    seed: Seed,
+    is_flat: bool,
+    noise_settings: &'static NoiseSettings,
+    generator: Option<Arc<WorldGenerator>>,
+    deferred: Option<WorldGenInit>,
+}
+
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
 /// Key features include:
@@ -146,6 +157,64 @@ struct WorldGenInit {
 }
 
 impl WorldGenInit {
+    fn configured(
+        seed: Seed,
+        dimension: Dimension,
+        generator: Option<&crate::world_info::Generator>,
+        worldgen: Option<&WorldgenOverrides>,
+    ) -> Self {
+        let mut is_flat = false;
+        let mut flat_layers = Vec::new();
+        let mut flat_biome = "minecraft:plains".to_string();
+        let mut generator_settings_name: Option<String> = None;
+        let mut biome_source: Option<crate::world_info::BiomeSource> = None;
+        let mut structure_overrides: Option<Vec<String>> = None;
+
+        if let Some(generator) = generator {
+            biome_source.clone_from(&generator.biome_source);
+
+            if generator.generator_type == "minecraft:flat" {
+                is_flat = true;
+                let flat_settings = generator
+                    .settings
+                    .as_ref()
+                    .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
+                    .or_else(|| {
+                        crate::world_info::FlatLevelGeneratorPreset::from_name("classic_flat")
+                            .map(|p| p.settings)
+                    });
+                if let Some(flat_settings) = flat_settings {
+                    flat_layers = flat_settings.to_flat_layers();
+                    structure_overrides = flat_settings.structure_overrides_vec();
+                    flat_biome = flat_settings.biome;
+                }
+            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
+                &generator.settings
+            {
+                generator_settings_name = Some(s.clone());
+            }
+        }
+
+        let runtime_settings = (!is_flat)
+            .then(|| {
+                worldgen.and_then(|overrides| {
+                    overrides.settings(generator_settings_name.as_deref(), &dimension)
+                })
+            })
+            .flatten();
+        Self {
+            seed,
+            dimension,
+            is_flat,
+            flat_layers,
+            flat_biome,
+            generator_settings_name,
+            biome_source,
+            structure_overrides,
+            runtime_settings,
+        }
+    }
+
     fn build(self) -> WorldGenerator {
         get_world_gen_with_runtime_settings(
             self.seed,
@@ -379,186 +448,111 @@ impl Level {
         }
     }
 
-    #[must_use]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
-    ) -> Arc<Self> {
+    ) -> std::io::Result<Arc<Self>> {
         Self::from_root_folder_with_overrides(level_config, root_folder, seed, dimension, None)
     }
 
     /// Opens a level using its enabled datapack noise resources.
-    #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder_with_overrides(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
         worldgen: Option<&WorldgenOverrides>,
-    ) -> Arc<Self> {
-        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
-            Some((ns, n)) => (ns, n),
-            None => ("minecraft", dimension.minecraft_name),
-        };
-
-        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
-        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
-
-        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
-        let dim_folder = if canonical_dim_folder.exists() {
-            canonical_dim_folder
-        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-            && root_folder.join("region").exists()
-        {
-            root_folder.clone()
-        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-            && root_folder.join("DIM-1").join("region").exists()
-        {
-            root_folder.join("DIM-1")
-        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
-            && root_folder.join("DIM1").join("region").exists()
-        {
-            root_folder.join("DIM1")
-        } else {
-            canonical_dim_folder
-        };
-
-        let region_folder = dim_folder.join("region");
-        let entities_folder = dim_folder.join("entities");
-        let poi_folder = dim_folder.join("poi");
-
-        let _ = std::fs::create_dir_all(&region_folder);
-        let _ = std::fs::create_dir_all(&entities_folder);
-        let _ = std::fs::create_dir_all(&poi_folder);
-
-        let level_folder = Arc::new(LevelFolder {
-            root_folder,
-            dim_folder,
-            region_folder,
-            entities_folder,
-            poi_folder,
-        });
-
-        let mut is_flat = false;
-        let mut flat_layers = Vec::new();
-        let mut flat_biome = "minecraft:plains".to_string();
-        let mut generator_settings_name: Option<String> = None;
-        let mut biome_source: Option<crate::world_info::BiomeSource> = None;
-        let mut structure_overrides: Option<Vec<String>> = None;
-
-        let dim_settings = worldgen
+    ) -> std::io::Result<Arc<Self>> {
+        let folder = LevelFolder::open(root_folder, &dimension, &level_config.chunk).map_err(
+            |err| match err {
+                ChunkConversionError::Io(err) => err,
+                other => std::io::Error::other(other),
+            },
+        )?;
+        let settings = worldgen
             .and_then(|overrides| overrides.dimension(dimension.minecraft_name))
             .or_else(|| {
-                read_world_gen_settings(&level_folder.root_folder)
+                read_world_gen_settings(&folder.root_folder)
                     .and_then(|mut settings| settings.dimensions.remove(dimension.minecraft_name))
             });
-        if let Some(dim_settings) = dim_settings {
-            let generator = &dim_settings.generator;
-            biome_source.clone_from(&generator.biome_source);
-
-            if generator.generator_type == "minecraft:flat" {
-                is_flat = true;
-                let flat_settings = generator
-                    .settings
-                    .as_ref()
-                    .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
-                    .or_else(|| {
-                        crate::world_info::FlatLevelGeneratorPreset::from_name("classic_flat")
-                            .map(|p| p.settings)
-                    });
-                if let Some(flat_settings) = flat_settings {
-                    flat_layers = flat_settings.to_flat_layers();
-                    structure_overrides = flat_settings.structure_overrides_vec();
-                    flat_biome = flat_settings.biome;
-                }
-            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
-                &generator.settings
-            {
-                generator_settings_name = Some(s.clone());
-            }
-        }
-
         let dimension_type_id = worldgen
             .and_then(|overrides| overrides.dimension_type_id(dimension.minecraft_name))
             .unwrap_or(i32::from(dimension.id));
-        let dim_min_y = dimension.min_y;
-        let dim_height = dimension.height;
-        let seed = Seed(seed as u64);
-        let runtime_settings = (!is_flat)
-            .then(|| {
-                worldgen.and_then(|overrides| {
-                    overrides.settings(generator_settings_name.as_deref(), &dimension)
-                })
-            })
-            .flatten();
-        let noise_settings = runtime_settings.as_ref().map_or_else(
-            || {
-                if is_flat {
-                    NoiseSettings::from_dimension(&dimension)
-                } else {
-                    generator_settings_name
-                        .as_deref()
-                        .and_then(NoiseSettings::from_name)
-                        .unwrap_or_else(|| NoiseSettings::from_dimension(&dimension))
-                }
-            },
-            |runtime| runtime.settings,
+        let init = WorldGenInit::configured(
+            Seed(seed as u64),
+            dimension,
+            settings.as_ref().map(|settings| &settings.generator),
+            worldgen,
         );
-        let world_gen_init = WorldGenInit {
-            seed,
-            dimension: dimension.clone(),
-            is_flat,
-            flat_layers,
-            flat_biome,
-            generator_settings_name,
-            biome_source,
-            structure_overrides,
-            runtime_settings,
-        };
+        let noise_settings = init
+            .runtime_settings
+            .as_ref()
+            .map(|runtime| runtime.settings)
+            .or_else(|| {
+                init.generator_settings_name
+                    .as_deref()
+                    .and_then(NoiseSettings::from_name)
+            })
+            .unwrap_or_else(|| NoiseSettings::from_dimension(&init.dimension));
+        Ok(Self::from_folder(
+            level_config,
+            folder,
+            LevelGeneration {
+                dimension: init.dimension.clone(),
+                dimension_type_id,
+                seed: init.seed,
+                is_flat: init.is_flat,
+                noise_settings,
+                generator: None,
+                deferred: Some(init),
+            },
+        ))
+    }
 
-        let target_format =
-            crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
-        let mut entity_conversion_failed = false;
-        for folder in [&level_folder.region_folder, &level_folder.entities_folder] {
-            match crate::chunk::io::converter::convert_folder(folder, &level_config.chunk, true) {
-                Ok(stats) if stats.regions_converted > 0 => {
-                    info!(
-                        "Converted {} region(s) ({} chunk(s)) in {} to {} format",
-                        stats.regions_converted,
-                        stats.chunks_converted,
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    entity_conversion_failed |= folder == &level_folder.entities_folder;
-                    error!(
-                        "Failed converting region files in {} to {} format: {err}",
-                        folder.display(),
-                        target_format.name()
-                    );
-                }
-            }
-        }
+    #[must_use]
+    pub fn configured_generator(
+        seed: Seed,
+        dimension: Dimension,
+        generator: Option<&crate::world_info::Generator>,
+    ) -> Arc<WorldGenerator> {
+        Arc::new(WorldGenInit::configured(seed, dimension, generator, None).build())
+    }
 
-        let chunk_saver = match &level_config.chunk {
-            ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
-            ChunkConfig::Anvil(config) => {
-                Arc::new(ChunkSaver::Anvil(ChunkFileManager::new(config.clone())))
-            }
-            ChunkConfig::Pump => Arc::new(ChunkSaver::Pump(ChunkFileManager::new(()))),
-        };
-        let entity_uuids = EntityUuidLedger::open(&level_folder.entities_folder);
-        let saved_entity_uuids = Arc::new(entity_uuids.copy());
-        if entity_conversion_failed {
-            saved_entity_uuids.invalidate();
-        }
+    #[must_use]
+    pub fn from_folder_with_world_generator(
+        level_config: &LevelConfig,
+        folder: LevelFolder,
+        world_gen: Arc<WorldGenerator>,
+    ) -> Arc<Self> {
+        let dimension = world_gen.dimension().clone();
+        let dimension_type_id = i32::from(dimension.id);
+        let noise_settings = world_gen.vanilla().map_or_else(
+            || NoiseSettings::from_dimension(&dimension),
+            |vanilla| vanilla.settings,
+        );
+        Self::from_folder(
+            level_config,
+            folder,
+            LevelGeneration {
+                dimension,
+                dimension_type_id,
+                seed: Seed(world_gen.seed()),
+                is_flat: matches!(world_gen.as_ref(), WorldGenerator::Flat(_)),
+                noise_settings,
+                generator: Some(world_gen),
+                deferred: None,
+            },
+        )
+    }
+
+    fn entity_saver(
+        chunk_config: &ChunkConfig,
+        saved_entity_uuids: &Arc<EntityUuidLedger>,
+    ) -> Arc<EntitySaver> {
         let encode = |chunk: &ChunkEntityData| chunk.serialize_with(record_uuids);
-        let entity_saver = match &level_config.chunk {
+        match chunk_config {
             ChunkConfig::Linear => Arc::new(EntitySaver::Linear(
                 ChunkFileManager::new(()).with_entity_index(saved_entity_uuids.clone(), encode),
             )),
@@ -569,7 +563,37 @@ impl Level {
             ChunkConfig::Pump => Arc::new(EntitySaver::Pump(
                 ChunkFileManager::new(()).with_entity_index(saved_entity_uuids.clone(), encode),
             )),
+        }
+    }
+
+    fn from_folder(
+        level_config: &LevelConfig,
+        folder: LevelFolder,
+        generation: LevelGeneration,
+    ) -> Arc<Self> {
+        let level_folder = Arc::new(folder);
+        let LevelGeneration {
+            dimension,
+            dimension_type_id,
+            seed,
+            is_flat,
+            noise_settings,
+            generator,
+            deferred,
+        } = generation;
+        let dim_min_y = dimension.min_y;
+        let dim_height = dimension.height;
+
+        let chunk_saver = match &level_config.chunk {
+            ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
+            ChunkConfig::Anvil(config) => {
+                Arc::new(ChunkSaver::Anvil(ChunkFileManager::new(config.clone())))
+            }
+            ChunkConfig::Pump => Arc::new(ChunkSaver::Pump(ChunkFileManager::new(()))),
         };
+        let entity_uuids = EntityUuidLedger::open(&level_folder.entities_folder);
+        let saved_entity_uuids = Arc::new(entity_uuids.copy());
+        let entity_saver = Self::entity_saver(&level_config.chunk, &saved_entity_uuids);
 
         let pending_entity_generations =
             Arc::new(DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4));
@@ -586,8 +610,8 @@ impl Level {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
             world_portal: ArcSwap::new(Arc::new(None)),
-            world_gen: ArcSwapOption::empty(),
-            world_gen_init: Mutex::new(Some(world_gen_init)),
+            world_gen: ArcSwapOption::from(generator),
+            world_gen_init: Mutex::new(deferred),
             dimension,
             noise_settings,
             sea_level: if is_flat {
@@ -1189,6 +1213,18 @@ impl Level {
         ticks
     }
 
+    fn prune_empty_tick_chunk(&self, pos: Vector2<i32>) {
+        if let Some(chunk) = self.loaded_chunks.get(&pos) {
+            // Enqueue releases the queue lock before registering the chunk.
+            self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+            });
+        } else if let dashmap::mapref::entry::Entry::Vacant(_entry) = self.loaded_chunks.entry(pos)
+        {
+            self.chunks_with_scheduled_ticks.remove(&pos);
+        }
+    }
+
     pub fn get_tick_data_for_chunks(
         &self,
         active_chunks: &[(Vector2<i32>, SyncChunk)],
@@ -1297,7 +1333,7 @@ impl Level {
                     ticks.block_ticks.append(&mut block);
                     ticks.fluid_ticks.append(&mut fluid);
                     for pos in to_remove {
-                        self.chunks_with_scheduled_ticks.remove(&pos);
+                        self.prune_empty_tick_chunk(pos);
                     }
                 }
             } else {
@@ -1317,10 +1353,12 @@ impl Level {
 
                         // Remove from set if it no longer has ticks
                         if !pending {
-                            self.chunks_with_scheduled_ticks.remove(&pos);
+                            self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
+                                !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
+                            });
                         }
                     } else {
-                        self.chunks_with_scheduled_ticks.remove(&pos); // Chunk unloaded
+                        self.prune_empty_tick_chunk(pos);
                     }
                 }
             }
@@ -1902,9 +1940,11 @@ impl Level {
         self.chunk_saver
             .save_chunks(&self.level_folder, terrain)
             .await?;
+        self.chunk_saver.sync_regions(positions).await?;
         self.entity_saver
             .save_chunks(&self.level_folder, entities)
-            .await
+            .await?;
+        self.entity_saver.sync_regions(positions).await
     }
 
     /// Record the game's clock once per terrain save batch. PUMP has no
@@ -2247,6 +2287,14 @@ impl Level {
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
+        self.biome_in_chunk(position, &chunk)
+    }
+
+    /// Resolve a seeded biome when the caller already holds the containing chunk.
+    #[must_use]
+    pub fn biome_in_chunk(&self, position: &BlockPos, chunk: &ChunkData) -> Option<&'static Biome> {
+        let origin = position.chunk_position();
+        debug_assert_eq!((origin.x, origin.y), (chunk.x, chunk.z));
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
         let quart = crate::generation::biome::get_biome_blend_unclamped(

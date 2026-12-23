@@ -1248,3 +1248,103 @@ impl AbstractArrow for ArrowEntity {
         );
     }
 }
+
+#[cfg(test)]
+mod advancement_tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{Advancement, dimension::Dimension};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn projectile_advancements_use_the_fired_weapon_and_each_arrows_own_victims()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Archer")?;
+        player.advancements.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        let two = Advancement::from_name("adventure/two_birds_one_arrow").ok_or("missing Two Birds")?;
+        let five = Advancement::from_name("adventure/arbalistic").ok_or("missing Arbalistic")?;
+        let shot = |weapon| ArrowEntity::new_shot_with_weapon(
+            Entity::new(world.clone(), player.position(), &EntityType::ARROW), player.get_entity(),
+            &ItemStack::new(1, &Item::ARROW), &ItemStack::new(1, weapon), ArrowPickup::Allowed,
+        );
+        let kill = |arrow: &ArrowEntity, victim| {
+            arrow.record_killed_by_arrow(Some(player.clone()), 4,
+                Some(KilledArrowVictim::from_type(victim)), arrow.get_weapon_item());
+        };
+        let bow = shot(&Item::BOW);
+        kill(&bow, &EntityType::PHANTOM);
+        kill(&bow, &EntityType::PHANTOM);
+        assert!(!player.has_advancement(two));
+        kill(&shot(&Item::CROSSBOW), &EntityType::PHANTOM);
+        let arrow = shot(&Item::CROSSBOW);
+        kill(&arrow, &EntityType::PHANTOM);
+        assert!(!player.has_advancement(two));
+        kill(&arrow, &EntityType::PHANTOM);
+        assert!(player.has_advancement(two));
+        for victim in [&EntityType::PIG, &EntityType::COW, &EntityType::ZOMBIE] {
+            kill(&arrow, victim);
+        }
+        assert!(!player.has_advancement(five));
+        let arrow = shot(&Item::CROSSBOW);
+        for victim in [&EntityType::PIG, &EntityType::COW, &EntityType::ZOMBIE, &EntityType::SKELETON] {
+            kill(&arrow, victim);
+        }
+        assert!(!player.has_advancement(five));
+        kill(&arrow, &EntityType::PHANTOM);
+        assert!(player.has_advancement(five));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sniper_duel_requires_a_projectile_and_fifty_horizontal_blocks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Sniper")?;
+        player.advancements.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_player(&player);
+        let sniper = Advancement::from_name("adventure/sniper_duel").ok_or("missing Sniper Duel")?;
+        let kill = |kind: &str, distance, damage_type| {
+            player.trigger_advancement(AdvancementTrigger::PlayerKilledEntity {
+                entity_type_resource: kind.into(),
+                horizontal_distance: distance,
+                absolute_distance: 70.0,
+                damage_type,
+                direct_entity_type: Some("arrow"),
+            });
+        };
+        kill("minecraft:skeleton", 49.99, DamageType::ARROW);
+        kill("minecraft:stray", 50.0, DamageType::ARROW);
+        kill("minecraft:skeleton", 50.0, DamageType::PLAYER_ATTACK);
+        assert!(!player.has_advancement(sniper));
+        kill("minecraft:skeleton", 50.0, DamageType::ARROW);
+        assert!(player.has_advancement(sniper));
+        let shoot = Advancement::from_name("adventure/shoot_arrow").ok_or("missing Shoot Arrow")?;
+        let trident = Advancement::from_name("adventure/throw_trident").ok_or("missing Throw Trident")?;
+        let hit = |projectile: &str| {
+            player.trigger_advancement(AdvancementTrigger::PlayerHurtEntity {
+                is_blocked: false,
+                is_projectile: true,
+                is_mace_smash: false,
+                damage: 4.0,
+                direct_entity_type: Some(projectile.to_string()),
+                target_type: "minecraft:zombie".into(),
+                target_is_baby: false,
+            });
+        };
+        hit("minecraft:trident");
+        assert!(player.has_advancement(trident));
+        assert!(!player.has_advancement(shoot));
+        hit("minecraft:spectral_arrow");
+        assert!(player.has_advancement(shoot));
+        server.stop();
+        server.shutdown().await;
+        Ok(())
+    }
+}

@@ -6,7 +6,6 @@ use crate::world::World;
 use dashmap::DashMap;
 use pumpkin_data::biome::{SpawnCosts, SpawnCostsLookup, Spawner};
 use pumpkin_data::chunk::Biome;
-use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::{EntityType, MobCategory, SpawnLocation};
 use pumpkin_data::tag::Block::MINECRAFT_PREVENT_MOB_SPAWNING_INSIDE;
 use pumpkin_data::tag::Fluid::{MINECRAFT_LAVA, MINECRAFT_WATER};
@@ -145,6 +144,13 @@ impl BorderBounds {
     fn contains_block(self, x: i32, z: i32) -> bool {
         self.contains(f64::from(x), f64::from(z))
             && self.contains(f64::from(x + 1), f64::from(z + 1))
+    }
+
+    #[inline]
+    fn contains_chunk(self, chunk: Vector2<i32>) -> bool {
+        let x = f64::from(chunk.x << 4);
+        let z = f64::from(chunk.y << 4);
+        self.contains(x, z) && self.contains(x + 15.0, z + 15.0)
     }
 }
 
@@ -364,7 +370,11 @@ impl SpawnEntry {
         group: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
         match self {
-            Self::Vanilla(..) => finalize_spawn(entity, world, reason, group),
+            Self::Vanilla(..) => {
+                let next = finalize_spawn(entity, world, reason, group);
+                entity.init_data_tracker();
+                next
+            }
             Self::Embedder(..) => {
                 // The embedder initializes its mob. Keep the publication hook
                 // without running the vanilla carrier's species-specific logic.
@@ -390,6 +400,13 @@ impl SpawnEntry {
     }
 
     /// Vanilla `SpawnPlacements.checkSpawnRules`, or the carrier's and the embedder's.
+    const fn uses_carrier_rules(self) -> bool {
+        match self {
+            Self::Vanilla(..) => true,
+            Self::Embedder(spawn) => spawn.carrier_rules,
+        }
+    }
+
     fn check_rules(
         self,
         world: &Arc<World>,
@@ -1106,8 +1123,8 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        if world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some() {
-            let biome = world.level.get_rough_biome(&entity_pos);
+        if SpawnCosts::applies_to(entity_type) || EMBEDDER_SPAWNS.get().is_some() {
+            let biome = world.get_biome(&entity_pos);
             if let Some(cost) = counted_spawn_cost(biome, entity) {
                 self.spawn_potential.add_charge(&entity_pos, cost.charge);
             }
@@ -1130,8 +1147,8 @@ impl SpawnState {
             return;
         }
         let entity_pos = base_entity.block_pos.load();
-        if world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some() {
-            let biome = world.level.get_rough_biome(&entity_pos);
+        if SpawnCosts::applies_to(entity_type) || EMBEDDER_SPAWNS.get().is_some() {
+            let biome = world.get_biome(&entity_pos);
             if let Some(cost) = counted_spawn_cost(biome, entity) {
                 self.spawn_potential.remove_charge(&entity_pos, cost.charge);
             }
@@ -1147,8 +1164,7 @@ impl SpawnState {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
         let counter = MobCounts::default();
-        let check_spawn_costs =
-            world.dimension == Dimension::THE_NETHER || EMBEDDER_SPAWNS.get().is_some();
+        let custom_spawns = EMBEDDER_SPAWNS.get().is_some();
         for entity in entities.load().iter() {
             if !counts_toward_spawn_limit(entity.as_ref()) {
                 continue;
@@ -1160,9 +1176,9 @@ impl SpawnState {
                 continue;
             }
             let chunk_pos = base_entity.chunk_pos.load();
-            if check_spawn_costs {
+            if custom_spawns || SpawnCosts::applies_to(entity_type) {
                 let entity_pos = base_entity.block_pos.load();
-                let biome = world.level.get_rough_biome(&entity_pos);
+                let biome = world.get_biome(&entity_pos);
                 if let Some(cost) = counted_spawn_cost(biome, entity.as_ref()) {
                     potential.add_charge(&entity_pos, cost.charge);
                 }
@@ -1212,7 +1228,10 @@ impl SpawnState {
         pos: &BlockPos,
         world: &Arc<World>,
     ) -> bool {
-        let biome = world.level.get_rough_biome(pos);
+        if !SpawnCosts::applies_to(carrier) && registered.is_none() && EMBEDDER_SPAWNS.get().is_none() {
+            return true;
+        }
+        let biome = world.get_biome(pos);
         registered_spawn_cost(&biome.spawn_costs, carrier.resource_name, || registered).is_none_or(
             |cost| {
                 self.spawn_potential
@@ -1261,10 +1280,7 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
-    let spawn_origin = (world.dimension == Dimension::OVERWORLD).then(|| {
-        let info = world.level_info.load();
-        (info.spawn_x, info.spawn_y, info.spawn_z)
-    });
+    let spawn_origin = spawn_origin(world);
     let border = BorderBounds::from_world(world);
     let active_chunks = Arc::clone(
         &world
@@ -1607,7 +1623,7 @@ pub fn get_random_pos_within(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
         + 1;
-    let y = rng.next_inbetween_i32(min_y, temp_y);
+    let y = rng.next_inbetween_i32(min_y, temp_y.max(min_y));
     BlockPos::new(x, y, z)
 }
 
@@ -1828,10 +1844,7 @@ pub fn spawn_category_for_position(
     spawn_state: &SpawnState,
     is_thundering: bool,
 ) {
-    let spawn_origin = (world.dimension == Dimension::OVERWORLD).then(|| {
-        let info = world.level_info.load();
-        (info.spawn_x, info.spawn_y, info.spawn_z)
-    });
+    let spawn_origin = spawn_origin(world);
     let border = BorderBounds::from_world(world);
     let active_chunks = Arc::clone(
         &world
@@ -1912,14 +1925,14 @@ fn spawn_category_for_position_fast(
             let zz = f64::from(z) + 0.5;
 
             let origin_ok = spawn_origin.is_none_or(|(sx, sy, sz)| {
-                let dx = f64::from(sx - check_pos.0.x);
+                let dx = f64::from(sx) - f64::from(check_pos.0.x);
                 let dy = (f64::from(sy) + 0.5) - f64::from(check_pos.0.y);
-                let dz = f64::from(sz - check_pos.0.z);
+                let dz = f64::from(sz) - f64::from(check_pos.0.z);
                 dx * dx + dy * dy + dz * dz >= 576.0
             });
             let target_chunk = Vector2::new(get_section_cord(x), get_section_cord(z));
             let chunk_ok = target_chunk == chunk_pos
-                || (border.contains_block(x, z)
+                || (border.contains_chunk(target_chunk)
                     && active_chunks.map_or_else(
                         || {
                             world
@@ -1949,7 +1962,7 @@ fn spawn_category_for_position_fast(
                             let same_chunk = chunk.filter(|_| target_chunk == chunk_pos);
                             if structure_spawn_pool_fast(world, category, &check_pos, same_chunk)
                                 .is_none()
-                                && !biome_monster_can_spawn_far(rough_biome_fast(
+                                && !biome_monster_can_spawn_far(spawn_biome(
                                     world, &check_pos, same_chunk,
                                 ))
                             {
@@ -2001,6 +2014,7 @@ fn spawn_category_for_position_fast(
                             f64::from(spawn_category(entity.as_ref()).despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
+                            && (!entry.uses_carrier_rules() || mob.check_spawn_rules(world.as_ref()))
                             && mob.check_spawn_obstruction(world.as_ref())
                     });
 
@@ -2055,6 +2069,12 @@ pub fn get_nearest_player(pos: &Vector3<f64>, player_positions: &[Vector3<f64>])
     min_dst_sq
 }
 
+pub(super) fn spawn_origin(world: &World) -> Option<(i32, i32, i32)> {
+    let info = world.level_info.load();
+    (info.spawn_dimension == world.dimension.minecraft_name)
+        .then_some((info.spawn_x, info.spawn_y, info.spawn_z))
+}
+
 pub fn is_right_distance_to_player_and_spawn_point(
     world: &World,
     pos: &BlockPos,
@@ -2065,11 +2085,11 @@ pub fn is_right_distance_to_player_and_spawn_point(
         return false;
     }
 
-    if world.dimension == Dimension::OVERWORLD {
-        let level_info = world.level_info.load();
-        let dx = f64::from(level_info.spawn_x - pos.0.x);
+    let level_info = world.level_info.load();
+    if level_info.spawn_dimension == world.dimension.minecraft_name {
+        let dx = f64::from(level_info.spawn_x) - f64::from(pos.0.x);
         let dy = (f64::from(level_info.spawn_y) + 0.5) - f64::from(pos.0.y);
-        let dz = f64::from(level_info.spawn_z - pos.0.z);
+        let dz = f64::from(level_info.spawn_z) - f64::from(pos.0.z);
         if dx * dx + dy * dy + dz * dz < 576.0 {
             return false;
         }
@@ -2088,7 +2108,7 @@ pub fn is_right_distance_to_player_and_spawn_point(
                 .worldborder
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_block(pos.0.x, pos.0.z))
+                .contains_chunk(chunk_x, chunk_z))
 }
 
 struct SpawnPool {
@@ -2202,7 +2222,7 @@ pub fn can_spawn_mob_at(
     pos: &BlockPos,
 ) -> bool {
     let spawners = structure_spawn_pool_at(world, category, pos).map_or_else(
-        || pool(world.level.get_rough_biome(pos), category),
+        || pool(world.get_biome(pos), category),
         |structure| structure.vanilla,
     );
     let target = spawner_type
@@ -2242,17 +2262,7 @@ fn choose_spawn_entry_fast(
         get_section_cord(block_pos.0.x) == chunk_pos.x
             && get_section_cord(block_pos.0.z) == chunk_pos.y
     });
-    let biome = same_chunk.map_or_else(
-        || world.level.get_rough_biome(block_pos),
-        |chunk| {
-            let id = chunk.section.get_rough_biome_absolute_y(
-                (block_pos.0.x & 15) as usize,
-                block_pos.0.y,
-                (block_pos.0.z & 15) as usize,
-            );
-            Biome::from_id(id.unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
-        },
-    );
+    let biome = spawn_biome(world, block_pos, same_chunk);
     if category == &MobCategory::WATER_AMBIENT
         && biome.has_tag(&MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS)
         && rand_gen.random::<f32>() < 0.98f32
@@ -2306,7 +2316,7 @@ pub fn choose_spawn_entry(
     category: &'static MobCategory,
     block_pos: &BlockPos,
 ) -> Option<SpawnEntry> {
-    let biome = world.level.get_rough_biome(block_pos);
+    let biome = world.get_biome(block_pos);
     if category == &MobCategory::WATER_AMBIENT
         && biome.has_tag(&MINECRAFT_REDUCE_WATER_AMBIENT_SPAWNS)
         && rng().random::<f32>() < 0.98f32
@@ -2332,7 +2342,8 @@ pub fn is_valid_spawn_position_for_type(
     distance: f64,
     is_thundering: bool,
 ) -> bool {
-    pool(world.level.get_rough_biome(block_pos), category)
+    structure_spawn_pool_at(world, category, block_pos)
+        .map_or_else(|| pool(world.get_biome(block_pos), category), |structure| structure.vanilla)
         .iter()
         .find(|spawner| spawner.r#type == spawner_type)
         .is_some_and(|spawner| {
@@ -2412,21 +2423,14 @@ fn structure_spawn_pool_fast(
 }
 
 #[inline]
-fn rough_biome_fast(
+fn spawn_biome(
     world: &World,
     block_pos: &BlockPos,
     same_chunk: Option<&ChunkData>,
 ) -> &'static Biome {
     same_chunk.map_or_else(
-        || world.level.get_rough_biome(block_pos),
-        |chunk| {
-            let id = chunk.section.get_rough_biome_absolute_y(
-                (block_pos.0.x & 15) as usize,
-                block_pos.0.y,
-                (block_pos.0.z & 15) as usize,
-            );
-            Biome::from_id(id.unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
-        },
+        || world.get_biome(block_pos),
+        |chunk| world.level.biome_in_chunk(block_pos, chunk).unwrap_or(&Biome::PLAINS),
     )
 }
 
@@ -2455,7 +2459,7 @@ fn entry_in_pool_fast(
                     name == target
                 })
             } else {
-                let biome = rough_biome_fast(world, block_pos, same_chunk);
+                let biome = spawn_biome(world, block_pos, same_chunk);
                 resolved_vanilla_pool(biome, category).map_or_else(
                     || {
                         let target = spawner
@@ -2479,7 +2483,7 @@ fn entry_in_pool_fast(
         SpawnEntry::Embedder(spawn) => {
             let spawns = SpawnPool::resolve(
                 structure_spawn_pool_fast(world, category, block_pos, same_chunk),
-                || rough_biome_fast(world, block_pos, same_chunk),
+                || spawn_biome(world, block_pos, same_chunk),
                 category,
             );
             spawns.added.is_some_and(|added| {
@@ -2818,14 +2822,13 @@ fn is_spawn_position_ok_cache_at(
 
     match location {
         SpawnLocation::InLava => {
-            state.is_liquid() && Block::from_state_id(state.id).has_tag(&MINECRAFT_LAVA)
+            pumpkin_data::fluid::Fluid::of_block_state(state.id).has_tag(&MINECRAFT_LAVA)
         }
         SpawnLocation::InWater => {
             let above_pos = block_pos.up().0;
             let above_state = GenerationCache::get_block_state(cache, &above_pos).to_state();
 
-            state.is_liquid()
-                && Block::from_state_id(state.id).has_tag(&MINECRAFT_WATER)
+            pumpkin_data::fluid::Fluid::of_block_state(state.id).has_tag(&MINECRAFT_WATER)
                 && !above_state.is_solid_block()
         }
         SpawnLocation::OnGround => {

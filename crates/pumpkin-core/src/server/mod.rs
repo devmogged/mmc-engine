@@ -32,7 +32,7 @@ use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::feature::features::tree::trunk::PRESERVED_TREE_SOIL_TAG;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::worldgen_overrides::WorldgenOverrides;
-use pumpkin_world::level::Level;
+use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
@@ -648,7 +648,7 @@ impl Server {
                 seed,
                 dim.clone(),
                 Some(&worldgen),
-            );
+            )?;
             let world = World::load_before_activation(
                 level.clone(),
                 server.level_info.clone(),
@@ -852,8 +852,16 @@ impl Server {
                 let sync = queued.clone();
                 queued.spawn_task(async move {
                     let _ticket = ticket;
+                    let rotation = (Some(event.yaw), Some(event.pitch));
                     player
-                        .finish_world_teleport(&sync, event, transfer, chunk_batch_epoch, true)
+                        .finish_world_teleport(
+                            &sync,
+                            event,
+                            transfer,
+                            chunk_batch_epoch,
+                            rotation,
+                            None,
+                        )
                         .await;
                 });
             }));
@@ -1175,7 +1183,8 @@ impl Server {
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
             let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
+                    .map_err(|err| format!("failed to open world storage: {err}"))?;
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -1220,24 +1229,30 @@ impl Server {
             {
                 return Err("cannot change the seed while another dimension is loaded".into());
             }
-            let initialize = existing.is_none()
-                && (!path.exists()
-                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
-            // Opens storage with the saved generator settings; the worker generator replaces
-            // the default one before any chunk is generated.
-            let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
-            let world_gen = build_generator(&level.world_gen())?;
+            let generator = saved
+                .as_ref()
+                .and_then(|info| {
+                    info.world_gen_settings
+                        .dimensions
+                        .get(dimension.minecraft_name)
+                })
+                .map(|settings| &settings.generator);
+            let default_generator =
+                Level::configured_generator(Seed(seed as u64), dimension.clone(), generator);
+            let world_gen = build_generator(&default_generator)?;
             if world_gen.dimension().minecraft_name != dimension.minecraft_name {
                 return Err("worker generator dimension mismatch".into());
             }
-            level.set_world_gen(world_gen.clone());
-            let root_folder = level.level_folder.root_folder.clone();
+            let initialize = existing.is_none()
+                && (!path.exists()
+                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
+            let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
+                .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {
                 if changing_seed {
                     let mut updated = (**info.load()).clone();
                     updated.world_gen_settings.seed = seed;
-                    AnvilLevelInfo::write_seed(&updated, &root_folder)
+                    AnvilLevelInfo::write_seed(&updated, &folder.root_folder)
                         .map_err(|err| err.to_string())?;
                     info.store(Arc::new(updated));
                 }
@@ -1251,11 +1266,16 @@ impl Server {
                     info.spawn_y = spawn.0.y;
                     info.spawn_z = spawn.0.z;
                     self.world_info_writer
-                        .write_world_info(&info, &root_folder)
+                        .write_world_info(&info, &folder.root_folder)
                         .map_err(|err| err.to_string())?;
                 }
                 Arc::new(ArcSwap::from_pointee(info))
             };
+            let level = Level::from_folder_with_world_generator(
+                &self.advanced_config.world,
+                folder,
+                world_gen,
+            );
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -1553,7 +1573,10 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            world.save().await;
+            if let Err(err) = world.save().await {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
             if flush {
                 world.level.save_and_flush().await?;
             }
@@ -2755,7 +2778,6 @@ fn world_folder(name: &Path) -> PathBuf {
 mod worldgen_tests {
     use super::{Path, world_folder};
 
-    #[ignore = "needs upstream fallible LevelFolder::open, deferred with the 26.4 world-upgrade port"]
     #[tokio::test]
     async fn worker_world_creation_uses_storage_identity_and_saved_generator()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2854,7 +2876,6 @@ mod worldgen_tests {
         Ok(())
     }
 
-    #[ignore = "needs upstream fallible LevelFolder::open, deferred with the 26.4 world-upgrade port"]
     #[tokio::test]
     async fn worker_seed_override_preserves_imported_settings()
     -> Result<(), Box<dyn std::error::Error>> {

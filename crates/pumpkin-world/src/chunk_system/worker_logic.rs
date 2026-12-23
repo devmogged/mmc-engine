@@ -550,7 +550,8 @@ mod tests {
             dir.path().to_path_buf(),
             42,
             pumpkin_data::dimension::Dimension::OVERWORLD,
-        );
+        )
+        .expect("open test level");
         (level, dir)
     }
 

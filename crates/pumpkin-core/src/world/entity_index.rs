@@ -667,7 +667,11 @@ impl Index {
     }
 
     fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
-        self.parts.retain(|part| part.strong_count() > 0);
+        // The parent can still have strong references after it leaves this world.
+        self.parts.retain(|part| {
+            part.upgrade()
+                .is_some_and(|part| part.get_entity().part_of != Some(entity_id))
+        });
         let Some(slot) = self.slots.remove(&entity_id) else {
             return;
         };
@@ -1376,20 +1380,7 @@ impl EntityIndex {
         store: &EntityStore,
         area: BoundingBox,
     ) -> impl Iterator<Item = Arc<dyn EntityBase>> + use<> {
-        let mut found = self.query_types_vec(store, area, |_| true);
-        if !store.is_empty() {
-            // Parts can extend beyond the parent box, so they are matched on their own.
-            self.with_index(store, |index| {
-                found.extend(
-                    index
-                        .parts
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|part| part.get_entity().bounding_box.load().intersects(&area)),
-                );
-            });
-        }
-        found.into_iter()
+        self.query_with_parts(store, area).into_iter()
     }
 
     pub(super) fn part_by_id(&self, store: &EntityStore, id: i32) -> Option<Arc<dyn EntityBase>> {
@@ -1412,19 +1403,45 @@ impl EntityIndex {
         area: BoundingBox,
         matches: F,
     ) -> Vec<Arc<dyn EntityBase>> {
+        self.query_boxes(store, area, matches, false)
+    }
+
+    /// Body queries use the spatial index. Dragon parts can extend outside the
+    /// parent box, so test just those few live boxes alongside the indexed hits.
+    pub(super) fn query_with_parts(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        self.query_boxes(store, area, |_| true, true)
+    }
+
+    fn query_boxes(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        matches: impl Fn(&'static EntityType) -> bool,
+        include_parts: bool,
+    ) -> Vec<Arc<dyn EntityBase>> {
         if store.is_empty() {
             return Vec::new();
         }
         self.with_index(store, |index| {
             let slots = index.candidates(&area, matches);
-            if slots.is_empty() {
-                return Vec::new();
-            }
             let mut out = Vec::with_capacity(slots.len());
             for slot in slots {
                 if let Some(entity) = index.get(slot) {
                     out.push(entity);
                 }
+            }
+            if include_parts && !index.parts.is_empty() {
+                out.extend(
+                    index
+                        .parts
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .filter(|part| part.get_entity().bounding_box.load().intersects(&area)),
+                );
             }
             out
         })

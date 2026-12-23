@@ -507,28 +507,50 @@ impl DatapackManager {
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        if let Err(err) = self
-            .dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries)
-        {
+        let mut install_enchantments = false;
+        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
+            all_dynamic_registries,
+            |mut registries, preserved| {
+                register_command_damage_types(&damage_type_registry);
+                *self
+                    .damage_types
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                let mut current = self
+                    .dynamic_registries
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for &id in preserved {
+                    for key in [id, id.trim_start_matches("minecraft:")] {
+                        registries.remove(key);
+                        if let Some(entries) = current.remove(key) {
+                            registries.insert(key.to_owned(), entries);
+                        }
+                    }
+                }
+                install_enchantments = self.generation() == 0
+                    && registries
+                        .get("minecraft:enchantment")
+                        .is_some_and(|entries| !entries.is_empty());
+                *current = registries;
+            },
+        ) {
             tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
         }
-        if self.generation() == 0
-            && let Some(entries) = all_dynamic_registries.get("minecraft:enchantment")
-            && !entries.is_empty()
-        {
+        if install_enchantments {
             pumpkin_data::enchantment_registry::install(
                 &self.get_dynamic_registry_entries("minecraft:enchantment"),
             );
         }
-
-        tag_loader::publish_overlay(&all_tags, |name| {
-            damage_type_loader::registry_id(&damage_type_registry, name)
-        });
-        *self
-            .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+        {
+            let damage_types = self
+                .damage_types
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            tag_loader::publish_overlay(&all_tags, |name| {
+                damage_type_loader::registry_id(&damage_types, name)
+            })
+        };
         *self
             .loot_tables
             .write()
@@ -537,10 +559,6 @@ impl DatapackManager {
                 tables: all_loot_tables,
                 additions,
             };
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
 
         *self
             .trade_registry
@@ -2219,7 +2237,6 @@ fn build_damage_type_registry(
         let Some(def) = all_damage_type_defs.remove(&id) else {
             continue;
         };
-        let _path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
         let numeric_id = id
             .strip_prefix("minecraft:")
             .and_then(DamageType::from_name)
@@ -2248,6 +2265,23 @@ fn build_damage_type_registry(
     }
 
     damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
+    pumpkin_command::argument_types::resource::register_dynamic_damage_types(
+        Box::new(move |req_id: &str| static_map.get(req_id).copied()),
+        names,
+    );
 }
 
 struct PackContentAccumulators<'a> {
@@ -4018,5 +4052,45 @@ mod bundle_tests {
 
         let truncated = bundle.raw[..bundle.raw.len() - 3].to_vec();
         assert!(PackJsonBundle::decode(truncated).is_none());
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    #[test]
+    fn reload_keeps_plugin_biome_raw_ids() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/biomes");
+        std::fs::create_dir_all(pack.join("data/test/worldgen/biome")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/worldgen/biome/added.json"),
+            r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":true,"effects":{"water_color":0},"carvers":[],"features":[]}"#,
+        )
+        .unwrap();
+
+        let manager = super::DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        manager.load_all(world.path(), &[], &recipes);
+        let registry = "minecraft:worldgen/biome";
+        let plugin_id = manager
+            .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
+            .unwrap();
+
+        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
+            Some(plugin_id)
+        );
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "test:added"),
+            None
+        );
+        assert!(
+            manager
+                .get_custom_registry_entry(registry, "test:added")
+                .is_none()
+        );
     }
 }

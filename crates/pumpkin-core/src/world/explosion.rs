@@ -1474,30 +1474,22 @@ impl<'a> Explosion<'a> {
         Some(count)
     }
 
-    fn allow_block_damage(&self, world: &Arc<World>) -> bool {
-        if matches!(
-            self.block_interaction,
-            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
-        ) {
-            let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
-            let yield_rate = if self.power > 0.0 {
-                1.0 / self.power
-            } else {
-                1.0
-            };
-            if world.cancelled_by_plugin(|| {
-                crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
-                    world.clone(),
-                    center_pos,
-                    yield_rate,
-                    // shortcut: the blocks are not collected yet here, so plugins see none.
-                    Vec::new(),
-                )
-            }) {
-                return false;
+    fn queued_block_damage(
+        &self,
+        world: &Arc<World>,
+        positions: Vec<BlockPos>,
+    ) -> Option<Vec<BlockPos>> {
+        let mut positions = match self.block_interaction {
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
+                self.fire_block_explode_event(world, positions)?
             }
+            _ => positions,
+        };
+        // Native protections must also apply to blocks added by a plugin.
+        if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+            filter(world, self.source(), &mut positions);
         }
-        true
+        Some(positions)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -1953,17 +1945,13 @@ impl QueuedExplosion {
                         .filter_map(|id| loaded_entity(world, id)),
                 );
                 if ordinary.is_empty() && multipart.is_empty() {
-                    if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
-                        filter(world, blast.source(), positions);
-                    }
-                    if !blast.allow_block_damage(world) {
+                    let Some(positions) =
+                        blast.queued_block_damage(world, std::mem::take(positions))
+                    else {
                         world.send_explosion(&blast, 0);
                         return true;
-                    }
-                    self.phase = BlastPhase::Terrain {
-                        positions: std::mem::take(positions),
-                        next: 0,
                     };
+                    self.phase = BlastPhase::Terrain { positions, next: 0 };
                 }
             }
             BlastPhase::Terrain { positions, next } => {
@@ -2019,4 +2007,70 @@ fn add_or_append_stack(
         }
     }
     drops.push((pos, stack));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_blast_preserves_plugin_block_edits_and_cancellation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::ai::test_support,
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, block::block_explode::BlockExplodeEvent},
+        },
+        server::Server,
+    };
+
+    struct ProtectBlocks;
+    impl EventRwHandler<BlockExplodeEvent> for ProtectBlocks {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockExplodeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(
+                    event.affected_blocks,
+                    [BlockPos::new(1, 64, 0), BlockPos::new(2, 64, 0)]
+                );
+                event.affected_blocks.remove(0);
+                event.cancelled = event.block_pos == BlockPos::new(0, 65, 0);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(ProtectBlocks), EventPriority::Normal, None);
+    let mut job = QueuedExplosion {
+        id: uuid::Uuid::new_v4(),
+        request: BlastRequest {
+            center: [0.0, 64.0, 0.0],
+            power: 80.0,
+            fire: false,
+            source: None,
+            interaction: BlockInteraction::Destroy,
+        },
+        phase: BlastPhase::Entities {
+            positions: vec![BlockPos::new(1, 64, 0), BlockPos::new(2, 64, 0)],
+            ordinary: VecDeque::new(),
+            multipart: VecDeque::new(),
+        },
+    };
+    assert!(!job.step(&world));
+    assert!(
+        matches!(&job.phase, BlastPhase::Terrain { positions, next: 0 } if positions == &[BlockPos::new(2, 64, 0)])
+    );
+    job.request.center[1] = 65.0;
+    job.request.interaction = BlockInteraction::DestroyWithDecay;
+    job.phase = BlastPhase::Entities {
+        positions: vec![BlockPos::new(1, 64, 0), BlockPos::new(2, 64, 0)],
+        ordinary: VecDeque::new(),
+        multipart: VecDeque::new(),
+    };
+    assert!(job.step(&world));
+    Ok(())
 }

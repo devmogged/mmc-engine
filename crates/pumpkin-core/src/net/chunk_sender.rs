@@ -10,7 +10,7 @@ use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::MultiVersionJavaPacket;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUnloadChunk};
+use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -19,7 +19,7 @@ use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
-use crate::net::ClientPlatform;
+use crate::net::{ClientPlatform, java::Enqueued};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -43,7 +43,39 @@ pub struct DispatchedChunk {
     pub delivery_token: u64,
 }
 
-/// Why a committed Bedrock chunk did not reach the client.
+/// What [`ChunkSender::commit_batch`] queued for a Java client.
+#[derive(Default)]
+pub struct JavaCommit {
+    /// Queued and ready: nothing can cancel these any more.
+    pub sent: Vec<Vector2<i32>>,
+    /// Queued, but the writer can still drop them.
+    /// Not ready until settled with [`ChunkSender::mark_delivered`] / [`ChunkSender::fail_delivery`].
+    pub awaiting: Vec<JavaDelivery>,
+    /// The batch's `CChunkBatchEnd`, when the writer can still drop it.
+    pub batch_end: Option<JavaBatchEnd>,
+}
+
+/// A Java batch end awaiting the writer's delivery result.
+pub struct JavaBatchEnd {
+    written: tokio::sync::oneshot::Receiver<bool>,
+    sender_state: Arc<()>,
+}
+
+impl JavaBatchEnd {
+    /// Returns the sender state whose slot must be released if the writer dropped the end.
+    pub async fn wait_for_unsent(self) -> Option<Arc<()>> {
+        (self.written.await != Ok(true)).then_some(self.sender_state)
+    }
+}
+
+pub struct JavaDelivery {
+    /// One position per vanilla packet, or the complete compact batch.
+    pub deliveries: Vec<(Vector2<i32>, u64)>,
+    /// `true` once written, `false` when cancelled.
+    pub written: tokio::sync::oneshot::Receiver<bool>,
+}
+
+/// Why a committed chunk did not reach the client.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DeliveryFailure {
     /// Cancelled `ChunkSend` -> parked, offered again after `CANCELLED_RETRY_TICKS`.
@@ -131,7 +163,7 @@ pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
     world_change_epoch: Option<u32>,
     sent_chunks: FxHashSet<Vector2<i32>>,
-    /// Committed Bedrock chunks whose packets are still being encoded.
+    /// Chunks waiting for the Bedrock encoder or Java writer.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
     encode_failures: FxHashMap<Vector2<i32>, u8>,
@@ -144,6 +176,8 @@ pub struct ChunkSender {
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
+    /// A cancelled end from a previous world must not release a new batch slot.
+    sender_state: Arc<()>,
     pub in_flight_batches: u16,
     pub desired_rate: f32,
     pub send_quota: f32,
@@ -170,6 +204,7 @@ impl ChunkSender {
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
+            sender_state: Arc::new(()),
             in_flight_batches: 0,
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
@@ -184,6 +219,7 @@ impl ChunkSender {
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
+        self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
     }
@@ -656,12 +692,13 @@ impl ChunkSender {
         encoded: Option<&EncodedCompactBatch>,
         client: &ClientPlatform,
         current_epoch: u32,
-    ) -> Vec<Vector2<i32>> {
+    ) -> JavaCommit {
+        let mut commit = JavaCommit::default();
         if current_epoch != batch.epoch_snapshot || batch.chunks.is_empty() {
-            return Vec::new();
+            return commit;
         }
         let Some(encoded) = encoded else {
-            return Vec::new();
+            return commit;
         };
 
         // Keep only chunks still pending; if any were unloaded mid-flight, re-encode the subset.
@@ -686,7 +723,7 @@ impl ChunkSender {
                 .map(|c| c.position)
                 .collect();
             if kept.is_empty() {
-                return Vec::new();
+                return commit;
             }
             let v5 = matches!(
                 client,
@@ -710,7 +747,7 @@ impl ChunkSender {
                 )
             };
             let Ok(payload) = res else {
-                return Vec::new();
+                return commit;
             };
             reencoded = EncodedCompactBatch {
                 positions,
@@ -721,46 +758,41 @@ impl ChunkSender {
         };
 
         let ClientPlatform::Java(java_client) = client else {
-            return Vec::new();
+            return commit;
         };
-        let version = batch.target_version;
-        let uses_batch_framing = version >= JavaMinecraftVersion::V_1_20_2;
-        if uses_batch_framing && !java_client.try_send_packet(&CChunkBatchStart) {
-            return Vec::new();
-        }
-
-        let queued = java_client.try_enqueue_packet_data(active.payload.clone());
-        let mut dispatched = Vec::with_capacity(active.positions.len());
-        if queued {
-            if java_client.logical_shapes {
-                for data in &active.logical_shapes {
-                    crate::net::java::logical_shapes::send_snapshot(java_client, data);
-                }
-            }
-            for &pos in &active.positions {
-                self.pending_chunks.remove(&pos);
-                self.encode_failures.remove(&pos);
-                self.sent_chunks.insert(pos);
-                dispatched.push(pos);
-            }
+        let start = if batch.target_version >= JavaMinecraftVersion::V_1_20_2 {
+            let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
+                return commit;
+            };
+            Some(start)
         } else {
-            for &pos in &active.positions {
-                self.pending_chunks.remove(&pos);
-                self.park(pos);
-            }
-        }
+            None
+        };
 
-        let sent_count = dispatched.len();
-        if uses_batch_framing
-            && java_client.try_send_packet(&CChunkBatchEnd::new(sent_count as u16))
-        {
-            self.in_flight_batches = self.in_flight_batches.saturating_add(1);
+        let queued = java_client.try_enqueue_terrain(
+            active.payload.clone(),
+            start.as_ref(),
+            active.positions.len() as u16,
+            &active.logical_shapes,
+        );
+        for pos in &active.positions {
+            self.pending_chunks.remove(pos);
         }
-        self.send_quota -= sent_count as f32;
+        let count = if matches!(queued, Enqueued::Dropped) {
+            0
+        } else {
+            active.positions.len()
+        };
+        self.record_java_delivery(&mut commit, &active.positions, queued);
+        if let Some(start) = start {
+            commit.batch_end = self
+                .record_batch_end(java_client.try_enqueue_chunk_batch_end(&start, count as u16));
+        }
+        self.send_quota -= count as f32;
         if self.pending_chunks.is_empty() {
             crate::net::java::compact_chunk_v5::clear_v5_scratch_pool();
         }
-        dispatched
+        commit
     }
 
     /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.
@@ -776,35 +808,31 @@ impl ChunkSender {
         }
     }
 
-    // TODO: a chunk's lifecycle is built twice: `commit_batch` (Java, marks sent once queued)
-    // and `commit_bedrock_batch` (Bedrock, marks sent first and settles through
-    // `mark_delivered` / `fail_delivery`). Both should share one token-based path.
     pub fn commit_batch(
         &mut self,
         batch: &PreparedBatch,
         encoded_chunks: &[EncodedChunk],
         client: &ClientPlatform,
         current_epoch: u32,
-    ) -> Vec<Vector2<i32>> {
+    ) -> JavaCommit {
+        let mut commit = JavaCommit::default();
         if current_epoch != batch.epoch_snapshot {
-            return Vec::new();
+            return commit;
         }
 
         self.settle_unencoded(batch, encoded_chunks);
         if encoded_chunks.is_empty() {
-            return Vec::new();
+            return commit;
         }
 
-        let mut dispatched_positions = Vec::with_capacity(encoded_chunks.len());
         let version = batch.target_version;
 
-        let batch_client = match client {
+        let batch_start = match client {
             ClientPlatform::Java(java_client) if version >= JavaMinecraftVersion::V_1_20_2 => {
-                // Without the start packet the client would get an end packet out of nowhere
-                if !java_client.try_send_packet(&CChunkBatchStart) {
-                    return Vec::new();
-                }
-                Some(java_client)
+                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
+                    return commit;
+                };
+                Some(start)
             }
             _ => None,
         };
@@ -814,44 +842,109 @@ impl ChunkSender {
                 continue;
             }
 
-            // A dropped packet (e.g. cancelled `PacketSentEvent`) never reached the client.
-            let queued = match client {
-                ClientPlatform::Java(java_client) => {
-                    let queued = java_client.try_enqueue_packet_data(chunk.payload.clone());
-                    if queued && java_client.logical_shapes {
-                        for data in chunk.logical_shapes.iter() {
-                            crate::net::java::logical_shapes::send_snapshot(java_client, data);
-                        }
-                    }
-                    queued
-                }
+            let enqueued = match client {
+                ClientPlatform::Java(java_client) => java_client.try_enqueue_terrain(
+                    chunk.payload.clone(),
+                    batch_start.as_ref(),
+                    1,
+                    &chunk.logical_shapes,
+                ),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
-                    true
+                    Enqueued::Queued
                 }
-                ClientPlatform::SimulatedPlayer(_) => true,
+                ClientPlatform::SimulatedPlayer(_) => Enqueued::Queued,
             };
-            if queued {
-                self.encode_failures.remove(&chunk.position);
-                self.sent_chunks.insert(chunk.position);
-                dispatched_positions.push(chunk.position);
-            } else {
-                // Dropped on purpose (e.g. a `PacketSentEvent` cancel) -> offered again later
-                self.park(chunk.position);
+            self.record_java_delivery(&mut commit, &[chunk.position], enqueued);
+        }
+
+        let queued_count = commit.sent.len() + commit.awaiting.len();
+        // A started batch is always closed. The client acks every `CChunkBatchEnd` it receives,
+        // so only a queued one counts as in flight; one a handler cancels is released again.
+        if let (ClientPlatform::Java(java_client), Some(start)) = (client, batch_start.as_ref()) {
+            commit.batch_end = self.record_batch_end(
+                java_client.try_enqueue_chunk_batch_end(start, queued_count as u16),
+            );
+        }
+        // Charge queued chunks even if the writer later drops them.
+        self.send_quota -= queued_count as f32;
+
+        commit
+    }
+
+    fn record_java_delivery(
+        &mut self,
+        commit: &mut JavaCommit,
+        positions: &[Vector2<i32>],
+        enqueued: Enqueued,
+    ) {
+        match enqueued {
+            Enqueued::Queued => {
+                for &pos in positions {
+                    self.encode_failures.remove(&pos);
+                    self.awaiting_delivery.remove(&pos);
+                    self.sent_chunks.insert(pos);
+                    commit.sent.push(pos);
+                }
+            }
+            Enqueued::Tracked(written) => {
+                let deliveries = positions
+                    .iter()
+                    .map(|&pos| (pos, self.begin_delivery(pos)))
+                    .collect();
+                commit.awaiting.push(JavaDelivery {
+                    deliveries,
+                    written,
+                });
+            }
+            Enqueued::Dropped => {
+                for &pos in positions {
+                    self.park(pos);
+                }
             }
         }
+    }
 
-        let sent_count = dispatched_positions.len();
-        // A started batch is always closed. The client acks every `CChunkBatchEnd` it receives,
-        // so only a queued one counts as in flight
-        if let Some(java_client) = batch_client
-            && java_client.try_send_packet(&CChunkBatchEnd::new(sent_count as u16))
-        {
-            self.in_flight_batches = self.in_flight_batches.saturating_add(1);
+    fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
+        let batch_end = match enqueued {
+            Enqueued::Dropped => return None,
+            Enqueued::Queued => None,
+            Enqueued::Tracked(written) => Some(JavaBatchEnd {
+                written,
+                sender_state: self.sender_state.clone(),
+            }),
+        };
+        self.in_flight_batches = self.in_flight_batches.saturating_add(1);
+        batch_end
+    }
+
+    /// Releases the slot for an unwritten batch end that belongs to the current sender state.
+    pub fn release_unsent_batch(&mut self, sender_state: &Arc<()>) {
+        if Arc::ptr_eq(&self.sender_state, sender_state) {
+            self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
         }
-        self.send_quota -= sent_count as f32;
+    }
 
-        dispatched_positions
+    fn begin_delivery(&mut self, pos: Vector2<i32>) -> u64 {
+        let delivery_token = self.next_delivery_token;
+        self.next_delivery_token += 1;
+        let (held_before, earlier) = match self.awaiting_delivery.remove(&pos) {
+            Some(mut previous) => {
+                previous.earlier.push(previous.token);
+                (previous.held_before, previous.earlier)
+            }
+            None => (self.sent_chunks.contains(&pos), Vec::new()),
+        };
+        self.sent_chunks.insert(pos);
+        self.awaiting_delivery.insert(
+            pos,
+            AwaitingDelivery {
+                token: delivery_token,
+                held_before,
+                earlier,
+            },
+        );
+        delivery_token
     }
 
     /// Marks a prepared Bedrock batch as dispatched and returns its chunks for encoding.
@@ -875,24 +968,7 @@ impl ChunkSender {
                 continue;
             }
 
-            let delivery_token = self.next_delivery_token;
-            self.next_delivery_token += 1;
-            let (held_before, earlier) = match self.awaiting_delivery.remove(&candidate.position) {
-                Some(mut previous) => {
-                    previous.earlier.push(previous.token);
-                    (previous.held_before, previous.earlier)
-                }
-                None => (self.sent_chunks.contains(&candidate.position), Vec::new()),
-            };
-            self.sent_chunks.insert(candidate.position);
-            self.awaiting_delivery.insert(
-                candidate.position,
-                AwaitingDelivery {
-                    token: delivery_token,
-                    held_before,
-                    earlier,
-                },
-            );
+            let delivery_token = self.begin_delivery(candidate.position);
             dispatched_chunks.push(DispatchedChunk {
                 position: candidate.position,
                 chunk: candidate.chunk.clone(),
@@ -908,5 +984,421 @@ impl ChunkSender {
 impl Default for ChunkSender {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bedrock_batch_moves_pending_chunks_to_sent() {
+        let position = Vector2::new(3, -2);
+        let chunk = ChunkData::empty_sync(position.x, position.y);
+        let batch = PreparedBatch {
+            chunks: vec![PreparedChunk {
+                position,
+                chunk: chunk.clone(),
+            }],
+            epoch_snapshot: 7,
+            target_version: JavaMinecraftVersion::V_1_20_2,
+            biome_zoom: BiomeZoom::default(),
+        };
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+        sender.send_quota = 1.0;
+
+        let dispatched = sender.commit_bedrock_batch(&batch, 7);
+
+        assert_eq!(dispatched.len(), 1);
+        assert!(Arc::ptr_eq(&dispatched[0].chunk, &chunk));
+        assert!(!sender.pending_chunks.contains(&position));
+        assert!(sender.is_chunk_sent(&position));
+        assert_eq!(sender.sent_chunks_count(), 1);
+        assert_eq!(sender.send_quota, 0.0);
+
+        let repeated = sender.commit_bedrock_batch(&batch, 7);
+
+        assert!(repeated.is_empty());
+        assert_eq!(sender.sent_chunks_count(), 1);
+        assert_eq!(sender.send_quota, 0.0);
+    }
+
+    #[test]
+    fn bedrock_batch_ignores_a_stale_epoch() {
+        let position = Vector2::new(3, -2);
+        let batch = PreparedBatch {
+            chunks: vec![PreparedChunk {
+                position,
+                chunk: ChunkData::empty_sync(position.x, position.y),
+            }],
+            epoch_snapshot: 7,
+            target_version: JavaMinecraftVersion::V_1_20_2,
+            biome_zoom: BiomeZoom::default(),
+        };
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+
+        let dispatched = sender.commit_bedrock_batch(&batch, 8);
+
+        assert!(dispatched.is_empty());
+        assert!(sender.pending_chunks.contains(&position));
+        assert_eq!(sender.sent_chunks_count(), 0);
+    }
+
+    #[test]
+    fn watchers_become_ready_on_their_own_delivery() {
+        let position = Vector2::new(1, 4);
+        let batch = PreparedBatch {
+            chunks: vec![PreparedChunk {
+                position,
+                chunk: ChunkData::empty_sync(position.x, position.y),
+            }],
+            epoch_snapshot: 0,
+            target_version: JavaMinecraftVersion::V_1_20_2,
+            biome_zoom: BiomeZoom::default(),
+        };
+        let mut first = ChunkSender::new();
+        let mut second = ChunkSender::new();
+        first.enqueue_chunk(position);
+        second.enqueue_chunk(position);
+        assert!(!first.is_chunk_ready(&position));
+        assert!(!second.is_chunk_ready(&position));
+
+        let first_dispatch = first.commit_bedrock_batch(&batch, 0);
+        assert!(!first.is_chunk_ready(&position));
+        first.mark_delivered(&[(position, first_dispatch[0].delivery_token)]);
+        assert!(first.is_chunk_ready(&position));
+        assert!(!second.is_chunk_ready(&position));
+
+        let second_dispatch = second.commit_bedrock_batch(&batch, 0);
+        assert!(!second.is_chunk_ready(&position));
+        second.mark_delivered(&[(position, second_dispatch[0].delivery_token)]);
+        assert!(second.is_chunk_ready(&position));
+
+        // Re-queueing a held chunk keeps it tracked.
+        first.enqueue_chunk(position);
+        assert!(first.is_chunk_ready(&position));
+        assert!(second.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn stale_bedrock_delivery_cannot_clear_a_newer_batchs_marker() {
+        // A world change resets the sender and re-sends the same relative position
+        // under a new epoch while the old dispatch is still awaiting send_chunks.
+        let position = Vector2::new(5, -1);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let stale = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+
+        sender.reset();
+        sender.enqueue_chunk(position);
+        sender.commit_bedrock_batch(&batch_for(position, 1), 1);
+        assert!(!sender.is_chunk_ready(&position));
+
+        let delivered = sender.mark_delivered(&[(position, stale[0].delivery_token)]);
+
+        assert!(delivered.is_empty());
+        assert!(!sender.is_chunk_ready(&position));
+    }
+
+    #[tokio::test]
+    async fn stale_java_batch_end_cannot_release_a_slot_after_reset() {
+        let mut sender = ChunkSender::new();
+        let (old_writer, old_written) = tokio::sync::oneshot::channel();
+        let old_end = sender
+            .record_batch_end(Enqueued::Tracked(old_written))
+            .unwrap();
+
+        sender.reset();
+        let (new_writer, new_written) = tokio::sync::oneshot::channel();
+        let new_end = sender
+            .record_batch_end(Enqueued::Tracked(new_written))
+            .unwrap();
+
+        old_writer.send(false).unwrap();
+        sender.release_unsent_batch(&old_end.wait_for_unsent().await.unwrap());
+        assert_eq!(sender.in_flight_batches, 1);
+
+        new_writer.send(false).unwrap();
+        sender.release_unsent_batch(&new_end.wait_for_unsent().await.unwrap());
+        assert_eq!(sender.in_flight_batches, 0);
+    }
+
+    #[test]
+    fn same_epoch_re_enqueue_keeps_its_own_delivery_marker() {
+        // Re-enqueueing within one epoch dispatches the position again while the
+        // first task is still awaiting send_chunks.
+        let position = Vector2::new(-3, 8);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+
+        sender.enqueue_chunk(position);
+        let second = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        assert_ne!(first[0].delivery_token, second[0].delivery_token);
+        assert!(!sender.is_chunk_ready(&position));
+
+        // First task finishes last: its token is superseded, nothing clears.
+        let delivered = sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        assert!(delivered.is_empty());
+        assert!(!sender.is_chunk_ready(&position));
+
+        let delivered = sender.mark_delivered(&[(position, second[0].delivery_token)]);
+        assert_eq!(delivered, vec![position]);
+        assert!(sender.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn re_enqueue_during_dispatch_is_not_counted_ready() {
+        let position = Vector2::new(2, 2);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.enqueue_chunk(position);
+
+        assert_eq!(sender.ready_chunks_count(), 0);
+        assert!(!sender.is_chunk_ready(&position));
+
+        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        assert_eq!(sender.ready_chunks_count(), 1);
+    }
+
+    #[test]
+    fn deferred_first_delivery_is_pending_again() {
+        let position = Vector2::new(4, 0);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let dispatch = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.fail_delivery(&[(
+            position,
+            dispatch[0].delivery_token,
+            DeliveryFailure::Deferred,
+        )]);
+
+        assert!(sender.pending_chunks.contains(&position));
+        assert!(!sender.is_chunk_sent(&position));
+    }
+
+    #[test]
+    fn cancelled_delivery_is_parked_then_retried() {
+        let position = Vector2::new(-1, 6);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let dispatch = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.fail_delivery(&[(
+            position,
+            dispatch[0].delivery_token,
+            DeliveryFailure::Cancelled,
+        )]);
+
+        assert!(!sender.pending_chunks.contains(&position));
+        assert!(!sender.is_chunk_sent(&position));
+
+        for _ in 1..CANCELLED_RETRY_TICKS {
+            sender.batch_tick += 1;
+            sender.release_parked();
+            assert!(!sender.pending_chunks.contains(&position));
+        }
+        sender.batch_tick += 1;
+        sender.release_parked();
+        assert!(sender.pending_chunks.contains(&position));
+    }
+
+    #[test]
+    fn cancelled_java_chunk_is_parked() {
+        let position = Vector2::new(9, -9);
+        let batch = batch_for(position, 3);
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+
+        sender.cancel_pending(&batch, 3, &[position]);
+
+        assert!(!sender.pending_chunks.contains(&position));
+        assert!(sender.parked_chunks.contains_key(&position));
+    }
+
+    #[test]
+    fn java_chunk_that_never_encodes_is_dropped_after_bounded_attempts() {
+        let position = Vector2::new(4, 4);
+        let batch = batch_for(position, 0);
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+
+        for attempt in 1..=MAX_ENCODE_ATTEMPTS {
+            assert!(sender.pending_chunks.contains(&position));
+            sender.settle_unencoded(&batch, &[]);
+            assert_eq!(
+                sender.pending_chunks.contains(&position),
+                attempt < MAX_ENCODE_ATTEMPTS
+            );
+        }
+    }
+
+    #[test]
+    fn re_enqueue_or_reset_drops_a_parked_chunk() {
+        let position = Vector2::new(2, -7);
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+        sender.cancel_pending(&batch_for(position, 0), 0, &[position]);
+
+        // A republish sends now instead of waiting.
+        sender.enqueue_chunk(position);
+        assert!(sender.pending_chunks.contains(&position));
+        assert!(!sender.parked_chunks.contains_key(&position));
+
+        // A stale queue entry cannot release a later park early.
+        sender.batch_tick += 1;
+        sender.cancel_pending(&batch_for(position, 0), 0, &[position]);
+        sender.batch_tick += CANCELLED_RETRY_TICKS - 1;
+        sender.release_parked();
+        assert!(!sender.pending_chunks.contains(&position));
+
+        sender.reset();
+        assert!(sender.parked_chunks.is_empty());
+    }
+
+    #[test]
+    fn unencodable_delivery_gives_up_after_bounded_attempts() {
+        let position = Vector2::new(7, 7);
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+
+        for attempt in 1..=MAX_ENCODE_ATTEMPTS {
+            let dispatch = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+            assert_eq!(dispatch.len(), 1);
+            sender.fail_delivery(&[(
+                position,
+                dispatch[0].delivery_token,
+                DeliveryFailure::Unencodable,
+            )]);
+            assert_eq!(
+                sender.pending_chunks.contains(&position),
+                attempt < MAX_ENCODE_ATTEMPTS
+            );
+        }
+
+        assert!(!sender.is_chunk_sent(&position));
+        assert!(
+            sender
+                .commit_bedrock_batch(&batch_for(position, 0), 0)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn failed_resend_of_a_held_chunk_keeps_it_held() {
+        let position = Vector2::new(0, -5);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+
+        sender.enqueue_chunk(position);
+        let resend = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        let ready = sender.fail_delivery(&[(
+            position,
+            resend[0].delivery_token,
+            DeliveryFailure::Cancelled,
+        )]);
+
+        // Entities that appeared while the resend was in flight need pairing now
+        assert_eq!(ready, [position]);
+        assert!(sender.is_chunk_ready(&position));
+        assert!(sender.parked_chunks.contains_key(&position));
+    }
+
+    #[test]
+    fn failed_redispatch_keeps_chunk_sent_while_an_earlier_one_is_in_flight() {
+        let position = Vector2::new(1, 1);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.enqueue_chunk(position);
+        let second = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+
+        sender.fail_delivery(&[(
+            position,
+            second[0].delivery_token,
+            DeliveryFailure::Cancelled,
+        )]);
+        assert!(sender.is_chunk_sent(&position));
+
+        // The earlier dispatch then queues the chunk
+        let delivered = sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        assert_eq!(delivered, vec![position]);
+        assert!(sender.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn earlier_dispatch_delivered_before_a_failed_redispatch_keeps_chunk_held() {
+        let position = Vector2::new(1, 2);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.enqueue_chunk(position);
+        let second = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+
+        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        sender.fail_delivery(&[(
+            position,
+            second[0].delivery_token,
+            DeliveryFailure::Deferred,
+        )]);
+
+        assert!(sender.is_chunk_ready(&position));
+        assert!(sender.pending_chunks.contains(&position));
+    }
+
+    #[test]
+    fn out_of_band_send_and_re_enqueue_leave_no_parked_entry() {
+        let position = Vector2::new(6, 6);
+        let mut sender = ChunkSender::new();
+        sender.enqueue_chunk(position);
+        sender.cancel_pending(&batch_for(position, 0), 0, &[position]);
+
+        sender.mark_sent_out_of_band(position);
+        sender.batch_tick += CANCELLED_RETRY_TICKS;
+        sender.release_parked();
+
+        assert!(!sender.pending_chunks.contains(&position));
+    }
+
+    #[test]
+    fn cancelled_redispatch_waits_for_its_retry_tick() {
+        let position = Vector2::new(-4, -4);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let dispatch = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        sender.enqueue_chunk(position);
+        sender.fail_delivery(&[(
+            position,
+            dispatch[0].delivery_token,
+            DeliveryFailure::Cancelled,
+        )]);
+
+        assert!(!sender.pending_chunks.contains(&position));
+        assert!(sender.parked_chunks.contains_key(&position));
+    }
+
+    fn batch_for(position: Vector2<i32>, epoch_snapshot: u32) -> PreparedBatch {
+        PreparedBatch {
+            chunks: vec![PreparedChunk {
+                position,
+                chunk: ChunkData::empty_sync(position.x, position.y),
+            }],
+            epoch_snapshot,
+            target_version: JavaMinecraftVersion::V_1_20_2,
+            biome_zoom: BiomeZoom::default(),
+        }
     }
 }

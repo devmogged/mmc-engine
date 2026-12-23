@@ -10,7 +10,7 @@ use super::JavaClient;
 
 const CAPABILITY: u32 = 32;
 const RUNS_CAPABILITY: u32 = 128;
-const CHANNEL: &str = "moddedmc:logical_shapes";
+pub(super) const CHANNEL: &str = "moddedmc:logical_shapes";
 const ENTRY_VERSION: u8 = 1;
 const RUN_VERSION: u8 = 2;
 const HEADER_BYTES: usize = 16;
@@ -81,7 +81,7 @@ impl SectionSnapshot {
         }
     }
 
-    fn wire_data(&self, supports_runs: bool) -> &[u8] {
+    pub(super) fn wire_data(&self, supports_runs: bool) -> &[u8] {
         match self {
             Self::Entries(data) => data,
             Self::Runs { data, .. } if supports_runs => data,

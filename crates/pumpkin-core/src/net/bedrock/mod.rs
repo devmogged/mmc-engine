@@ -1038,6 +1038,22 @@ impl BedrockClient {
         )
     }
 
+    pub(crate) fn try_enqueue_with_replacement<T>(
+        &self,
+        data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        replaces_packet: impl Fn(&Bytes) -> bool,
+        filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
+    ) -> bool {
+        self.try_enqueue_packet_data_inner(
+            data,
+            true,
+            |extras| extras.iter().any(replaces_packet),
+            |_| lock_if_current(),
+            filter_stale,
+        )
+    }
+
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
     /// clients, while still running version translation for legacy clients.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {

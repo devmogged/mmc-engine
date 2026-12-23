@@ -11,10 +11,5 @@ pub fn into_level(
     base_directory: PathBuf,
     seed: i64,
 ) -> std::io::Result<Arc<Level>> {
-    Ok(Level::from_root_folder(
-        level_config,
-        base_directory,
-        seed,
-        dimension,
-    ))
+    Level::from_root_folder(level_config, base_directory, seed, dimension)
 }

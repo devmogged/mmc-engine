@@ -425,6 +425,14 @@ impl HybridChunkGenerator {
         self.phases.biomes.is_vanilla() && !self.overlays.iter().any(|o| o.phases.biomes)
     }
 
+    fn active_structure_sets<'a>(&self, vanilla: &'a VanillaGenerator) -> &'a FxHashSet<usize> {
+        if self.biome_base().is_some() {
+            &vanilla.configured_structure_sets
+        } else {
+            &vanilla.enabled_structure_sets
+        }
+    }
+
     #[must_use]
     pub fn dimension(&self) -> &Dimension {
         match (&self.vanilla, &self.base) {
@@ -551,11 +559,7 @@ impl HybridChunkGenerator {
         let failed = std::cell::Cell::new(false);
         Some(f(StructureContext {
             generator: vanilla,
-            enabled_sets: if self.biome_base().is_some() {
-                &vanilla.configured_structure_sets
-            } else {
-                &vanilla.enabled_structure_sets
-            },
+            enabled_sets: self.active_structure_sets(vanilla),
             starts: self.structure_starts(vanilla).lookup(&failed),
             height_sampler: &mut BaseHeightSampler::new(vanilla, self.terrain_base(), &failed),
             biome_supplier: &BaseBiomeSupplier::new(vanilla, self.biome_base(), &failed),
@@ -901,6 +905,29 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => Some(noise_gen),
             Self::Hybrid(hybrid) => hybrid.vanilla.as_ref(),
             Self::Flat(_) | Self::Custom(_) => None,
+        }
+    }
+
+    /// Only advertise vanilla biome membership when no worker changes that phase.
+    #[must_use]
+    pub fn vanilla_biome_source(&self) -> Option<&VanillaGenerator> {
+        match self {
+            Self::Noise(generator) => Some(generator),
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => hybrid.vanilla.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Placement and set membership must use the same source as chunk generation.
+    #[must_use]
+    pub fn structure_source(&self) -> Option<(&VanillaGenerator, &FxHashSet<usize>)> {
+        match self {
+            Self::Noise(generator) => Some((generator, &generator.enabled_structure_sets)),
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => {
+                let generator = hybrid.vanilla.as_deref()?;
+                Some((generator, hybrid.active_structure_sets(generator)))
+            }
+            _ => None,
         }
     }
 

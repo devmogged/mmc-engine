@@ -1042,6 +1042,10 @@ impl RegionFile for PumpFile {
         !self.staged.is_empty() || !self.v2_deleted.is_empty()
     }
 
+    fn has_pending_sync(&self) -> bool {
+        self.unsynced
+    }
+
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         self.flush_with_sync(sync, File::sync_data)
     }

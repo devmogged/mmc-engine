@@ -172,7 +172,8 @@ impl DynamicRegistryManager {
     /// new entries are appended sequentially; new registries are registered.
     pub(super) fn apply_custom_registries(
         &self,
-        custom_registries: &HashMap<String, HashMap<String, RegistryEntryData>>,
+        custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>, &[&str]),
     ) -> Result<(), RegisterEntryError> {
         let mut reg_guard = self
             .registries
@@ -203,7 +204,7 @@ impl DynamicRegistryManager {
         let mut merged_registries = self.base_registries.clone();
         let mut order = self.base_synced_order.clone();
 
-        for (raw_reg_id, custom_entries) in custom_registries {
+        for (raw_reg_id, custom_entries) in &custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
                 raw_reg_id.clone()
             } else {
@@ -237,9 +238,11 @@ impl DynamicRegistryManager {
                 order.push(reg_id);
             }
         }
+        let mut preserved = Vec::new();
         if let Some(registries) = frozen {
             for (key, registry) in registries {
                 if let Some(registry) = registry {
+                    preserved.push(key);
                     merged_registries.insert(key.to_owned(), registry);
                 }
             }
@@ -260,6 +263,9 @@ impl DynamicRegistryManager {
         *reg_guard = merged_registries;
         *order_guard = order;
         Self::publish_jukebox_songs(&reg_guard);
+        // Keep the datapack view and the wire IDs in the same transaction. A
+        // rejected reload must not expose definitions clients never received.
+        publish(custom_registries, &preserved);
         Ok(())
     }
 
@@ -657,6 +663,188 @@ fn omit_native_enchantment_items(entry: &mut RegistryEntryData, is_native: impl 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_registry_manager_initializes_with_vanilla() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let synced = manager.get_synced_registries();
+        assert!(synced.len() >= 30);
+
+        // Verify painting_variant has alban at raw_id 0
+        let alban_id = manager.get_raw_id("minecraft:painting_variant", "alban");
+        assert_eq!(alban_id, Some(0));
+        let alban_full = manager.get_raw_id("minecraft:painting_variant", "minecraft:alban");
+        assert_eq!(alban_full, Some(0));
+
+        let name = manager.get_entry_id("minecraft:painting_variant", 0);
+        assert_eq!(name, Some("minecraft:alban".to_string()));
+
+        // Verify wolf_variant has ashen at raw_id 0 and pale at raw_id 3
+        let ashen_id = manager.get_raw_id("minecraft:wolf_variant", "ashen");
+        assert_eq!(ashen_id, Some(0));
+        let pale_id = manager.get_raw_id("minecraft:wolf_variant", "pale");
+        assert_eq!(pale_id, Some(3));
+    }
+
+    #[test]
+    fn register_entry_stops_at_max_raw_id_and_updates_existing() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let next_id = manager.get_registry_entries(registry).len() as u32;
+
+        let first = manager.register_entry(registry, "test:first".into(), Box::new([1]), next_id);
+        assert_eq!(first, Ok(next_id));
+
+        let over_limit =
+            manager.register_entry(registry, "test:second".into(), Box::new([2]), next_id);
+        assert_eq!(over_limit, Err(RegisterEntryError::RawIdLimit));
+        assert_eq!(manager.get_raw_id(registry, "test:second"), None);
+
+        let updated = manager.register_entry(registry, "test:first".into(), Box::new([3]), next_id);
+        assert_eq!(updated, Ok(next_id));
+        assert_eq!(
+            manager.get_registry_entries(registry)[next_id as usize]
+                .data
+                .as_deref(),
+            Some(&[3][..])
+        );
+
+        let below_existing =
+            manager.register_entry(registry, "test:first".into(), Box::new([4]), next_id - 1);
+        assert_eq!(below_existing, Err(RegisterEntryError::RawIdLimit));
+        assert_eq!(
+            manager.get_registry_entries(registry)[next_id as usize]
+                .data
+                .as_deref(),
+            Some(&[3][..])
+        );
+    }
+
+    #[test]
+    fn oversized_biome_datapack_leaves_the_current_registry_intact() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let initial = manager.get_registry_entries(registry).len();
+        let entries = (initial..=256)
+            .map(|i| {
+                let entry_id = format!("test:biome_{i}");
+                (
+                    entry_id.clone(),
+                    RegistryEntryData {
+                        entry_id,
+                        data: None,
+                    },
+                )
+            })
+            .collect();
+        let mut published = false;
+        let result =
+            manager.apply_custom_registries(HashMap::from([(registry.into(), entries)]), |_, _| {
+                published = true;
+            });
+        assert_eq!(result, Err(RegisterEntryError::RawIdLimit));
+        assert!(!published);
+        assert_eq!(manager.get_registry_entries(registry).len(), initial);
+    }
+
+    #[test]
+    fn runtime_registration_freezes_datapack_raw_ids() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let id = manager.register_entry(registry, "test:kept".into(), Box::new([1]), u32::MAX);
+
+        let mut published = false;
+        let custom = HashMap::from([(
+            registry.to_string(),
+            HashMap::from([(
+                "test:datapack".to_string(),
+                RegistryEntryData {
+                    entry_id: "test:datapack".to_string(),
+                    data: None,
+                },
+            )]),
+        )]);
+        assert_eq!(
+            manager.apply_custom_registries(custom, |_, _| published = true),
+            Ok(())
+        );
+
+        assert!(!published);
+        assert!(!manager.contains_entry(registry, "test:datapack"));
+        assert_eq!(manager.get_raw_id(registry, "test:kept"), id.ok());
+    }
+
+    #[test]
+    fn register_entry_refuses_after_clients_got_registries() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let _ = manager.get_synced_registries_for_client(false);
+
+        let result = manager.register_entry(
+            "minecraft:worldgen/biome",
+            "test:late".into(),
+            Box::new([1]),
+            u32::MAX,
+        );
+
+        assert_eq!(result, Err(RegisterEntryError::SentToClient));
+    }
+
+    #[test]
+    fn dynamic_registry_manager_applies_custom_entries() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let base_count = manager
+            .get_registry_entries("minecraft:painting_variant")
+            .len();
+
+        let mut custom = HashMap::new();
+        let mut custom_paintings = HashMap::new();
+        custom_paintings.insert(
+            "custom:mona_lisa".to_string(),
+            RegistryEntryData {
+                entry_id: "custom:mona_lisa".to_string(),
+                data: Some(vec![1, 2, 3].into_boxed_slice()),
+            },
+        );
+        custom.insert("minecraft:painting_variant".to_string(), custom_paintings);
+
+        assert_eq!(manager.apply_custom_registries(custom, |_, _| {}), Ok(()));
+
+        let new_entries = manager.get_registry_entries("minecraft:painting_variant");
+        assert_eq!(new_entries.len(), base_count + 1);
+
+        let custom_id = manager.get_raw_id("minecraft:painting_variant", "custom:mona_lisa");
+        assert_eq!(custom_id, Some(base_count as u32));
+
+        let custom_name = manager.get_entry_id("minecraft:painting_variant", base_count as u32);
+        assert_eq!(custom_name, Some("custom:mona_lisa".to_string()));
+
+        let custom_data = manager.get_entry_data("minecraft:painting_variant", "custom:mona_lisa");
+        assert_eq!(custom_data, Some(vec![1, 2, 3].into_boxed_slice()));
+    }
+
+    #[test]
+    fn dynamic_registry_manager_creates_new_custom_registry() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+
+        let mut custom = HashMap::new();
+        let mut custom_magic = HashMap::new();
+        custom_magic.insert(
+            "custom:fire_spell".to_string(),
+            RegistryEntryData {
+                entry_id: "custom:fire_spell".to_string(),
+                data: None,
+            },
+        );
+        custom.insert("custom:spells".to_string(), custom_magic);
+
+        assert_eq!(manager.apply_custom_registries(custom, |_, _| {}), Ok(()));
+
+        let spell_id = manager.get_raw_id("custom:spells", "custom:fire_spell");
+        assert_eq!(spell_id, Some(0));
+
+        let synced = manager.get_synced_registries();
+        assert!(synced.iter().any(|r| r.registry_id == "custom:spells"));
+    }
 
     #[test]
     fn known_core_keeps_raw_chat_definition_and_registry_order() {

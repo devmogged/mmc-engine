@@ -871,12 +871,73 @@ impl JavaClient {
     pub(super) fn try_enqueue_packet_data_tracked(
         &self,
         packet_data: Bytes,
-        batch: Option<&Arc<ChunkBatch>>,
+        batch: Option<(&Arc<ChunkBatch>, u16)>,
     ) -> Enqueued {
         self.try_enqueue_tracked(
             packet_data,
-            batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
+            batch.map(|(batch, count)| ChunkBatchPacket::Chunk(batch.clone(), count)),
         )
+    }
+
+    /// Queues the start and returns a prerequisite for the rest of the batch.
+    pub(super) fn try_enqueue_chunk_batch_start(&self) -> Option<Arc<ChunkBatch>> {
+        let data = self.serialize_packet(&CChunkBatchStart).ok()?;
+        let (data, len, transform) = self.reserve_pending_bytes(data, true)?;
+        let batch = Arc::new(ChunkBatch::new(transform.is_none()));
+        let mut packet = OutgoingPacket::normal(data);
+        if transform.is_some() {
+            packet = packet
+                .with_transform(transform)
+                .with_chunk_batch(ChunkBatchPacket::Start(batch.clone()));
+        }
+        self.queue_outgoing(packet, len).then_some(batch)
+    }
+
+    pub(super) fn try_enqueue_chunk_batch_end(
+        &self,
+        batch: &Arc<ChunkBatch>,
+        queued: u16,
+    ) -> Enqueued {
+        // The queued count bounds the VarInt size of the writer's corrected count.
+        let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
+            return Enqueued::Dropped;
+        };
+        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
+    }
+
+    pub(super) fn try_enqueue_terrain(
+        &self,
+        data: Bytes,
+        batch: Option<&Arc<ChunkBatch>>,
+        count: u16,
+        shapes: &[logical_shapes::SectionSnapshot],
+    ) -> Enqueued {
+        let queued = self.try_enqueue_packet_data_tracked(data, batch.map(|start| (start, count)));
+        if self.logical_shapes && !matches!(queued, Enqueued::Dropped) {
+            for shape in shapes {
+                if let Some(batch) = batch
+                    && matches!(queued, Enqueued::Tracked(_))
+                {
+                    let payload = pumpkin_protocol::java::client::play::CCustomPayload::new(
+                        logical_shapes::CHANNEL,
+                        shape.wire_data(self.logical_shape_runs),
+                    );
+                    if let Ok(data) = self.serialize_packet(&payload)
+                        && let Some((data, len, transform)) = self.reserve_pending_bytes(data, true)
+                    {
+                        self.queue_outgoing(
+                            OutgoingPacket::normal(data)
+                                .with_transform(transform)
+                                .with_chunk_batch(ChunkBatchPacket::Snapshot(batch.clone())),
+                            len,
+                        );
+                    }
+                } else {
+                    logical_shapes::send_snapshot(self, shape);
+                }
+            }
+        }
+        queued
     }
 
     fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
@@ -1839,7 +1900,6 @@ mod tests {
         }
     }
 
-    #[ignore = "needs upstream Java chunk delivery tracking, deferred in the 26.4 merge"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chunk_becomes_ready_while_the_next_chunk_or_batch_end_is_stalled()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1864,8 +1924,22 @@ mod tests {
         player.tick(&server);
 
         let deadline = Duration::from_secs(3);
+        // The fork encodes off-thread and commits the result on the following
+        // tick. Drive ticks until the first writer stall, then stop ticking: each
+        // delivery must become ready while the next packet is still blocked.
+        timeout(deadline, async {
+            loop {
+                tokio::select! {
+                    () = handler.entered.notified() => break,
+                    () = tokio::time::sleep(Duration::from_millis(1)) => player.tick(&server),
+                }
+            }
+        })
+        .await?;
         for pos in [center, next] {
-            timeout(deadline, handler.entered.notified()).await?;
+            if pos == next {
+                timeout(deadline, handler.entered.notified()).await?;
+            }
             let ready = timeout(deadline, async {
                 while !player.chunk_sender.lock().unwrap().is_chunk_ready(&pos) {
                     tokio::time::sleep(Duration::from_millis(1)).await;

@@ -20,6 +20,7 @@ use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::velocity_transfer::PUSH_STRENGTH;
 use crate::entity::{EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity};
+use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
@@ -181,6 +182,10 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+}
+
+pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+    plugins.has_handlers::<BlockPhysicsEvent>()
 }
 
 /// Block effects another entity can trigger, and any notifications around the owner.
@@ -1282,6 +1287,7 @@ pub(crate) fn prune_block_writes(
     world: &World,
     reaches: &mut [TickReach],
     checks: &[BlockWriteCheck],
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<bool> {
     let (any_global, writer_slots): (bool, Vec<usize>) = if reaches.len() >= 32_768 {
         let any_global = reaches.par_iter().any(|reach| reach.global);
@@ -1346,6 +1352,16 @@ pub(crate) fn prune_block_writes(
     let mut pending: VecDeque<usize> = active_writers.iter().copied().collect();
     let mut query = Query::new(candidates.len());
     let mut any_still_active = !active_writers.is_empty();
+    for (_, writes) in passive_writes {
+        contacts.drain_overlapping(&mut query, &writes.blocks, &mut budget, |candidate| {
+            if !cand_active[candidate] {
+                cand_active[candidate] = true;
+                any_still_active = true;
+                pending.push_back(candidates[candidate]);
+            }
+            true
+        })?;
+    }
     while let Some(slot) = pending.pop_front() {
         let Some(writes) = reaches[slot].block_writes else {
             continue;
@@ -1591,6 +1607,7 @@ pub fn partition(
         idle_entities,
         players,
         None,
+        &[],
     )
 }
 
@@ -1604,9 +1621,10 @@ pub(crate) fn partition_reaches(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
     flags: ResolveFlags,
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<Islands> {
     debug_assert!(ids.is_empty() || ids.len() == reaches.len());
-    if reaches.len() >= 512
+    if passive_writes.is_empty() && reaches.len() >= 512
         && (flags.has_entity_reads || flags.has_block_writes || flags.has_links)
         && let ParallelPartition::Partitioned(result) =
             partition_reaches_parallel(ids, reaches, idle_entities, players, flags)
@@ -1619,6 +1637,7 @@ pub(crate) fn partition_reaches(
         idle_entities,
         players,
         Some(flags),
+        passive_writes,
     )
 }
 
@@ -2099,6 +2118,7 @@ fn finish_parallel_components(
                 &local_idle,
                 &local_players,
                 Some(local_flags),
+                &[],
             )?;
             for s in &mut local.members {
                 *s = slots[*s];
@@ -2151,6 +2171,7 @@ fn partition_impl<'a>(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
     known_flags: Option<ResolveFlags>,
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<Islands> {
     if known_flags.is_none() {
         for slot in 0..node_count {
@@ -2163,7 +2184,7 @@ fn partition_impl<'a>(
         || (0..node_count).any(|slot| !node_at(slot).1.links.is_empty()),
         |f| f.has_links,
     );
-    let has_block_writes = known_flags.is_none_or(|f| f.has_block_writes);
+    let has_block_writes = !passive_writes.is_empty() || known_flags.is_none_or(|f| f.has_block_writes);
     let known_no_entity_reads = known_flags.is_some_and(|f| !f.has_entity_reads);
     let mut readers: Vec<usize> = Vec::new();
     if !known_no_entity_reads {
@@ -2173,7 +2194,7 @@ fn partition_impl<'a>(
             }
         }
     }
-    let any_reads_entities = !readers.is_empty();
+    let any_reads_entities = !readers.is_empty() || !passive_writes.is_empty();
 
     // Fast path: isolated non-interacting entities (e.g. resting items off their merge tick
     // with no overlapping players, links, or block writers in this component).
@@ -2323,7 +2344,7 @@ fn partition_impl<'a>(
     budget.spend(players.len())?;
 
     let mut sets = DisjointSets::new(node_count + idle_entities.len() + players.len());
-    let need_slots = cfg!(debug_assertions) || has_links;
+    let need_slots = cfg!(debug_assertions) || has_links || !passive_writes.is_empty();
     let mut slots: FxHashMap<i32, usize> = if need_slots {
         FxHashMap::with_capacity_and_hasher(
             node_count + idle_entities.len() + players.len(),
@@ -2545,6 +2566,60 @@ fn partition_impl<'a>(
                     }
                 }
             }
+        }
+    }
+
+
+    if !passive_writes.is_empty() {
+        let mut block_grid = Grid::with_capacity(node_count);
+        for slot in 0..node_count {
+            block_grid.insert(slot, node_at(slot).1.block_reads, &mut budget)?;
+        }
+        let mut query = Query::new(sets.len());
+        // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
+        let mut passive_grid = Grid::default();
+        let mut owners = Vec::with_capacity(passive_writes.len());
+        let mut passive_query = Query::new(passive_writes.len());
+        for (id, writes) in passive_writes {
+            let slot = *slots.get(id)?;
+            block_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                None,
+                &mut budget,
+            )?;
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                None,
+                &mut budget,
+            )?;
+            let notifications = entity_grid
+                .boxes
+                .get(slot)?
+                .expand_all(writes.notification_radius);
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &notifications,
+                None,
+                &mut budget,
+            )?;
+            passive_grid.for_each_overlapping(
+                &mut passive_query,
+                &writes.blocks,
+                &mut budget,
+                |other| {
+                    sets.union(slot, owners[other]);
+                },
+            )?;
+            passive_grid.insert(owners.len(), writes.blocks, &mut budget)?;
+            owners.push(slot);
         }
     }
 
@@ -3271,5 +3346,85 @@ mod tests {
 
         // A large population change (>= 200 / 8 = 25) resets immediately.
         assert!(schedule.should_plan(230));
+    }
+
+    fn cube(x: f64, size: f64) -> BoundingBox {
+        BoundingBox::new(
+            Vector3::new(x, 64.0, 0.0),
+            Vector3::new(x + size, 64.0 + size, size),
+        )
+    }
+
+    fn node(id: i32, x: f64, range: f64) -> (i32, TickReach) {
+        let body = cube(x, 1.0);
+        let area = body.expand(range, range, range);
+        (
+            id,
+            TickReach {
+                body,
+                entities: area,
+                players: area,
+                block_reads: body,
+                block_writes: None,
+                global: false,
+                reads_entities: true,
+                links: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn passive_block_writes_join_attackers_to_remote_readers_and_writers()
+    -> Result<(), &'static str> {
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 100.0, 0.0),
+            node(12, 500.0, 0.0),
+            node(13, 900.0, 1.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0)), (21, cube(901.0, 1.0))];
+        let writes = [(20, cube(100.0, 2.0)), (21, cube(102.0, 1.0))].map(|(id, blocks)| {
+            (
+                id,
+                PassiveBlockWrites {
+                    blocks,
+                    notification_radius: 0.0,
+                },
+            )
+        });
+        let ordinary = partition(&nodes, &idle, &[]).ok_or("ordinary nodes")?;
+        assert_eq!(ordinary.len(), 4);
+        let planned = partition_impl(nodes.len(), |i| (nodes[i].0, &nodes[i].1),
+            &idle, &[], None, &writes).ok_or("passive writes exceed the budget")?;
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned.island(0), &[0, 1, 3]);
+        assert_eq!(planned.island(1), &[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn block_physics_listener_requires_serial_passive_writes() {
+        use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+        use std::sync::Arc;
+
+        struct PhysicsHandler;
+        impl EventRwHandler<BlockPhysicsEvent> for PhysicsHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<crate::server::Server>,
+                _event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let plugins = PluginManager::new(Vec::new());
+        assert!(!plugins_observe_passive_block_writes(&plugins));
+        plugins.register_blocking::<BlockPhysicsEvent, _>(
+            Arc::new(PhysicsHandler),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(plugins_observe_passive_block_writes(&plugins));
     }
 }

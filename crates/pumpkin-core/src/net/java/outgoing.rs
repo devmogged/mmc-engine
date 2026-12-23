@@ -96,17 +96,16 @@ pub type Transform = Box<dyn FnOnce(Bytes) -> TransformFuture + Send>;
 pub(in crate::net) struct ChunkBatch {
     started: AtomicBool,
     dropped_chunks: AtomicU16,
+    // A logical section snapshot follows its terrain packet on the same FIFO.
+    keep_snapshots: AtomicBool,
 }
 
 impl ChunkBatch {
-    #[expect(
-        dead_code,
-        reason = "used again once upstream Java chunk delivery tracking is ported"
-    )]
     pub(super) const fn new(started: bool) -> Self {
         Self {
             started: AtomicBool::new(started),
             dropped_chunks: AtomicU16::new(0),
+            keep_snapshots: AtomicBool::new(false),
         }
     }
 
@@ -116,30 +115,32 @@ impl ChunkBatch {
 }
 
 pub(super) enum ChunkBatchPacket {
-    #[expect(
-        dead_code,
-        reason = "used again once upstream Java chunk delivery tracking is ported"
-    )]
     Start(Arc<ChunkBatch>),
-    Chunk(Arc<ChunkBatch>),
-    #[expect(
-        dead_code,
-        reason = "used again once upstream Java chunk delivery tracking is ported"
-    )]
+    /// Compact terrain packets can represent more than one chunk.
+    Chunk(Arc<ChunkBatch>, u16),
+    Snapshot(Arc<ChunkBatch>),
     End(Arc<ChunkBatch>, u16),
 }
 
 impl ChunkBatchPacket {
     pub(super) fn has_started(&self) -> bool {
         match self {
-            Self::Start(batch) | Self::Chunk(batch) | Self::End(batch, _) => batch.has_started(),
+            Self::Start(batch)
+            | Self::Chunk(batch, _)
+            | Self::Snapshot(batch)
+            | Self::End(batch, _) => batch.has_started(),
         }
     }
 
     fn prepare(&self, data: &mut Bytes) -> bool {
         match self {
             Self::Start(_) => true,
-            Self::Chunk(batch) => batch.has_started(),
+            Self::Chunk(batch, _) => {
+                let started = batch.has_started();
+                batch.keep_snapshots.store(started, Ordering::Relaxed);
+                started
+            }
+            Self::Snapshot(batch) => batch.keep_snapshots.load(Ordering::Relaxed),
             Self::End(batch, queued) => {
                 if !batch.has_started() {
                     return false;
@@ -163,7 +164,7 @@ pub(super) enum PacketGroup {
     Single,
     #[expect(
         dead_code,
-        reason = "used again once upstream Java chunk delivery tracking is ported"
+        reason = "the fork frames plugin bundles before enqueueing them"
     )]
     Bundle {
         observed: bool,
@@ -196,8 +197,9 @@ struct FramePacket {
 
 impl FramePacket {
     fn discard(self, ctx: &WriterCtx) {
-        if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
-            batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
+        if let Some(ChunkBatchPacket::Chunk(batch, count)) = self.chunk_batch {
+            batch.keep_snapshots.store(false, Ordering::Relaxed);
+            batch.dropped_chunks.fetch_add(count, Ordering::Relaxed);
         }
         decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
         complete_dropped(self.completion);
