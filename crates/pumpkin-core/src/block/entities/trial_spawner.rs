@@ -816,17 +816,21 @@ impl TrialSpawnerStateData {
             NbtTag::List(write_uuid_list(&self.current_mobs)),
         );
         nbt.put_long("cooldown_ends_at", self.cooldown_ends_at);
-        nbt.put_long("next_mob_spawns_at", self.next_mob_spawns_at);
         nbt.put_int("total_mobs_spawned", self.total_mobs_spawned);
+        self.write_client_nbt(nbt);
+
+        if let Some(loot) = &self.ejecting_loot_table {
+            nbt.put_string("ejecting_loot_table", loot.clone());
+        }
+    }
+
+    fn write_client_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_long("next_mob_spawns_at", self.next_mob_spawns_at);
 
         if let Some(spawn_data) = &self.next_spawn_data {
             let mut spawn_cmp = NbtCompound::new();
             spawn_data.write_nbt(&mut spawn_cmp);
             nbt.put_compound("spawn_data", spawn_cmp);
-        }
-
-        if let Some(loot) = &self.ejecting_loot_table {
-            nbt.put_string("ejecting_loot_table", loot.clone());
         }
     }
 }
@@ -1687,7 +1691,7 @@ impl BlockEntity for TrialSpawnerBlockEntity {
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         self.trial_spawner.try_lock().ok().map(|spawner| {
             let mut nbt = NbtCompound::new();
-            spawner.store(&mut nbt);
+            spawner.data.write_client_nbt(&mut nbt);
             nbt
         })
     }
