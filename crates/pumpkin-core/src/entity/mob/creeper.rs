@@ -142,6 +142,7 @@ impl CreeperEntity {
 }
 
 /// Inherent custom mob-head payout under a charged Creeper death source.
+///
 /// This does not reroll loot, equipment, or experience. A registered native
 /// actor uses its own logical identity, not the head of its vanilla carrier.
 pub fn charged_creeper_head(victim: &dyn EntityBase) -> Option<ItemStack> {
