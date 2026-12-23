@@ -263,7 +263,7 @@ impl MapData {
         z_range: Range<usize>,
         mut source: impl FnMut(&MapOverlay) -> MapOverlaySource,
     ) {
-        let scale = 1_i64 << self.scale;
+        let scale = 1i64 << self.scale;
         let (center_x, center_z) = (self.center_x, self.center_z);
         let sampled = |value: i32, center: i32, range: &Range<usize>| {
             usize::try_from((i64::from(value) - i64::from(center)).div_euclid(scale) + 64)
