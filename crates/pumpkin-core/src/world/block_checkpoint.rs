@@ -857,12 +857,13 @@ impl BlockCellCheckpoint<'_> {
         if expected.incarnation != 0 || expected.entity.is_none() {
             return false;
         }
-        if let Some(input) = &campfire.input {
-            expected.state == state && entity == Some(&input.image)
-        } else {
-            expected.entity.as_ref() == entity
-                && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
-        }
+        campfire.input.as_ref().map_or_else(
+            || {
+                expected.entity.as_ref() == entity
+                    && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
+            },
+            |input| expected.state == state && entity == Some(&input.image),
+        )
     }
 
     /// Flush the pinned chunk and await region durability. The caller holds
@@ -913,6 +914,27 @@ impl BlockCellCheckpoint<'_> {
             })
     }
 
+    fn replace_entity_data(
+        &self,
+        live: &dyn BlockEntity,
+        expected: &BlockCellSnapshot,
+        before: &NbtCompound,
+        after: &NbtCompound,
+    ) -> bool {
+        if let Some(input) = self.campfire.as_ref().and_then(|plan| plan.input.as_ref()) {
+            return live
+                .as_any()
+                .downcast_ref::<CampfireBlockEntity>()
+                .is_some_and(|campfire| campfire.apply_cooking_offer(input.offer, &input.stack));
+        }
+        live.as_any()
+            .downcast_ref::<ContentBlockEntity>()
+            .is_some_and(|custom| {
+                custom.incarnation() == expected.incarnation
+                    && custom.compare_data(before, after).is_some()
+            })
+    }
+
     /// Apply an exact cell image after the journal decision. This only
     /// changes the live/pending representations, never generates item drops.
     /// The caller must flush immediately and fail-stop on a post-decision error.
@@ -939,25 +961,8 @@ impl BlockCellCheckpoint<'_> {
                     let Some(live) = entities.get(&self.position) else {
                         return false;
                     };
-                    if let Some(input) = self.campfire.as_ref().and_then(|plan| plan.input.as_ref())
-                    {
-                        let Some(campfire) = live.as_any().downcast_ref::<CampfireBlockEntity>()
-                        else {
-                            return false;
-                        };
-                        if !campfire.apply_cooking_offer(input.offer, &input.stack) {
-                            return false;
-                        }
-                    } else {
-                        let Some(custom) = live.as_any().downcast_ref::<ContentBlockEntity>()
-                        else {
-                            return false;
-                        };
-                        if custom.incarnation() != expected.incarnation
-                            || custom.compare_data(before, after).is_none()
-                        {
-                            return false;
-                        }
+                    if !self.replace_entity_data(live.as_ref(), expected, before, after) {
+                        return false;
                     }
                     pending.insert(self.position, after.clone());
                 }
