@@ -1,7 +1,11 @@
 use crate::entity::player::Player;
 use dashmap::DashMap;
-use pumpkin_data::dimension::Dimension;
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_data::{dimension::Dimension, map_decoration::MapDecorationType};
+use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::MapIcon};
+use pumpkin_util::{
+    math::{position::BlockPos, vector2::Vector2},
+    text::TextComponent,
+};
 use rustc_hash::FxBuildHasher;
 use std::{
     io,
@@ -129,7 +133,8 @@ pub struct MapData {
     pub center_z: i32,
     pub colors: Box<[u8; 128 * 128]>,
     pub decorations: Vec<MapDecoration>,
-    pub dirty: bool,
+    overlays: Vec<MapOverlay>,
+    raster_revision: u64,
     pub fully_updated: bool,
     save_dirty: bool,
     extra: NbtCompound,
@@ -145,7 +150,8 @@ impl MapData {
             center_z: z,
             colors: Box::new([0; 128 * 128]),
             decorations: Vec::new(),
-            dirty: true,
+            overlays: Vec::new(),
+            raster_revision: 0,
             fully_updated: false,
             save_dirty: true,
             extra: NbtCompound::new(),
@@ -157,10 +163,75 @@ impl MapData {
             let idx = z * 128 + x;
             if self.colors[idx] != color {
                 self.colors[idx] = color;
-                self.dirty = true;
+                self.raster_revision = self.raster_revision.wrapping_add(1);
                 self.save_dirty = true;
             }
         }
+    }
+
+    /// A viewer advances its own receipt only when its raster packet is queued.
+    pub(crate) const fn raster_revision(&self) -> u64 {
+        self.raster_revision
+    }
+
+    /// The exact source is toggled independently of its icon position.
+    /// A station next to its track, for example, draws at the track.
+    #[must_use]
+    pub fn toggle_overlay(&mut self, marker: MapOverlay) -> bool {
+        if !marker.valid() || self.project_marker(marker.source, 0.5).is_none() {
+            return false;
+        }
+        if let Some(index) = self
+            .overlays
+            .iter()
+            .position(|saved| saved.source == marker.source && saved.kind == marker.kind)
+        {
+            self.overlays.remove(index);
+        } else {
+            let tracked_native = self
+                .decorations
+                .iter()
+                .filter(|icon| {
+                    u32::try_from(icon.icon_type)
+                        .ok()
+                        .and_then(MapDecorationType::from_id)
+                        .is_some_and(|kind| kind.track_count)
+                })
+                .count();
+            if self.overlays.len() + tracked_native >= MAX_MAP_MARKERS {
+                return false;
+            }
+            self.overlays.push(marker);
+        }
+        self.save_dirty = true;
+        true
+    }
+
+    fn project_marker(&self, pos: BlockPos, center: f64) -> Option<(i8, i8)> {
+        let units_per_pixel = f64::from(1 << self.scale);
+        let x = (f64::from(pos.0.x) - f64::from(self.center_x) + center) / units_per_pixel;
+        let z = (f64::from(pos.0.z) - f64::from(self.center_z) + center) / units_per_pixel;
+        ((-63.0..=63.0).contains(&x) && (-63.0..=63.0).contains(&z))
+            .then_some(((x * 2.0 + 0.5) as i8, (z * 2.0 + 0.5) as i8))
+    }
+
+    pub(crate) fn overlay_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
+        self.overlays.iter().filter_map(|overlay| {
+            let (x, z) = self.project_marker(overlay.anchor, 0.0)?;
+            // Java 26.3 has a built-in-only decoration registry. Unmodified
+            // clients get a real native waypoint and can read the ordinary
+            // caption. A renderer can recognize the typed sprite in its style.
+            Some(MapIcon {
+                icon_type: VarInt(MapDecorationType::RED_X.id as i32),
+                x,
+                z,
+                direction: 0,
+                display_name: Some(
+                    TextComponent::text(overlay.caption.clone())
+                        .insertion(format!("moddedmc:map_overlay/{}", overlay.kind)),
+                ),
+            })
+        })
     }
 
     pub fn update(&mut self, player: &Player) {
@@ -215,6 +286,39 @@ impl MapData {
                 self.set_color(img_x, img_z, color);
             }
         }
+    }
+}
+
+const MAX_MAP_MARKERS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapOverlay {
+    pub kind: String,
+    pub source: BlockPos,
+    pub anchor: BlockPos,
+    pub caption: String,
+}
+
+impl MapOverlay {
+    fn valid(&self) -> bool {
+        let Some((namespace, path)) = self.kind.split_once(':') else {
+            return false;
+        };
+        self.kind.len() <= 128
+            && self.caption.len() <= 256
+            && !namespace.is_empty()
+            && !path.is_empty()
+            && namespace.bytes().all(|ch| {
+                ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-')
+            })
+            && path.split('/').all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|ch| {
+                        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'-')
+                    })
+            })
+            && crate::world::World::is_valid(self.source)
+            && crate::world::World::is_valid(self.anchor)
     }
 }
 
@@ -276,7 +380,6 @@ pub fn resolve_map_post_processing(
                 new_map.locked = true;
                 *new_map.colors = *orig.colors;
                 new_map.decorations.clone_from(&orig.decorations);
-                new_map.dirty = true;
             }
         }
     }

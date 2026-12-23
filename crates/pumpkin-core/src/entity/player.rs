@@ -873,6 +873,8 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
+    /// Last complete held-map raster queued to each hand on this connection.
+    map_rasters: [Mutex<Option<(i32, u64)>>; 2],
     pub mining_pos: AtomicCell<BlockPos>,
     /// Face of the block being mined (vanilla `Direction` ordinal), for the mining world events.
     pub mining_face: AtomicU8,
@@ -1278,6 +1280,7 @@ impl Player {
             entered_lava_pos: AtomicCell::new(None),
             entered_nether_position: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
+            map_rasters: std::array::from_fn(|_| Mutex::new(None)),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
             pending_riding_jump: AtomicCell::new(None),
@@ -7956,8 +7959,11 @@ impl Player {
         use pumpkin_data::item::Item;
 
         self.tick_inventory_item_components(server);
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
 
-        for hand in Hand::all() {
+        for (hand, receipt) in Hand::all().into_iter().zip(&self.map_rasters) {
             let stack = self.inventory().get_stack_in_hand(hand);
 
             if stack.item.id == Item::FILLED_MAP.id
@@ -7971,8 +7977,13 @@ impl Player {
                         map_data.update(self);
                     }
 
+                    let revision = (map_id, map_data.raster_revision());
+                    let mut receipt = receipt
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let send_raster = *receipt != Some(revision);
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    if map_data.dirty || tick_count % 10 == 0 {
+                    if send_raster || tick_count % 10 == 0 {
                         let scale = 1 << map_data.scale;
                         let pos = self.position();
                         let dx = pos.x - map_data.center_x as f64;
@@ -8016,7 +8027,9 @@ impl Player {
                             }
                         }));
 
-                        let data = map_data.dirty.then(|| MapPatch {
+                        icons.extend(map_data.overlay_icons());
+
+                        let data = send_raster.then(|| MapPatch {
                             columns: 128,
                             rows: 128,
                             x: 0,
@@ -8024,15 +8037,20 @@ impl Player {
                             data: &*map_data.colors,
                         });
 
-                        self.try_send_client_packet(&CMapItemData {
+                        let packet = CMapItemData {
                             map_id: VarInt(map_id),
                             scale: map_data.scale,
                             tracking_position: true,
                             locked: map_data.locked,
                             icons: Some(&icons),
                             data,
-                        });
-                        map_data.dirty = false;
+                        };
+                        if let Ok(bytes) = client.serialize_packet(&packet)
+                            && client.try_enqueue_packet_data(bytes)
+                            && send_raster
+                        {
+                            *receipt = Some(revision);
+                        }
                     }
                 }
             }
