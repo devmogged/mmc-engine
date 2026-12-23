@@ -4009,6 +4009,8 @@ impl Entity {
         eye_level_box.max.y = eye_level_box.min.y;
 
         let mut suffocating = false;
+        let player = caller.get_player();
+        let mut last_entered = None;
         let world = self.world.load();
         let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
             let block = Block::from_state_id(state_id);
@@ -4041,6 +4043,14 @@ impl Entity {
             if bounding_box.intersects(&collision_shape.at_pos(pos)) {
                 if block == &Block::POWDER_SNOW {
                     self.is_in_powder_snow.store(true, Relaxed);
+                }
+                // This is the same loaded inside-shape intersection that
+                // applies vanilla block effects; adjacent cells never match.
+                if let Some(player) = player
+                    && last_entered != Some(block.name)
+                {
+                    last_entered = Some(block.name);
+                    player.trigger_entered_block(block.name);
                 }
                 if let Some(server_arc) = world.server.upgrade() {
                     world.block_registry.on_entity_collision(
