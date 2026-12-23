@@ -471,6 +471,7 @@ impl Server {
         );
 
         let scoreboard = crate::world::scoreboard::Scoreboard::load_saved(&world_path)?;
+        let map_manager = MapManager::for_world(&world_path);
         let server = Self {
             basic_config,
             advanced_config,
@@ -487,7 +488,11 @@ impl Server {
             #[cfg(feature = "gametest")]
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-            map_id: level_info.load().map_id.into(),
+            map_id: level_info
+                .load()
+                .map_id
+                .max(map_manager.next_id_floor())
+                .into(),
             worlds: ArcSwap::from_pointee(vec![]),
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             dimension_transfers: crossbeam::queue::SegQueue::new(),
@@ -500,7 +505,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            map_manager: MapManager::new(),
+            map_manager,
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -1120,6 +1125,7 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .save(&self.basic_config.get_world_path())?;
+        self.map_manager.save_dirty()?;
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -1921,14 +1927,17 @@ impl Server {
     }
 
     /// Generates a new map id.
-    pub fn next_map_id(&self) -> i32 {
-        let id = self.map_id.fetch_add(1, Ordering::SeqCst);
+    pub fn next_map_id(&self) -> Option<i32> {
+        let id = self
+            .map_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+            .ok()?;
         self.level_info.rcu(|level_info| {
             let mut new_level_info = (**level_info).clone();
             new_level_info.map_id = self.map_id.load(Ordering::SeqCst);
             new_level_info
         });
-        id
+        Some(id)
     }
 
     pub const fn get_branding(&self) -> CPluginMessage<'_> {
