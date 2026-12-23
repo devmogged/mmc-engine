@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::entity::projectile::owner::ProjectileOwner;
 
 use crate::entity::projectile::ProjectileHit;
@@ -7,12 +9,16 @@ use crate::{
 };
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 
 const GRAVITY: f64 = 0.03;
 
 pub struct SnowballEntity {
     pub thrown: ThrownItemEntity,
+    flight_item: OnceLock<ItemStack>,
 }
 
 impl SnowballEntity {
@@ -23,16 +29,56 @@ impl SnowballEntity {
             gravity: GRAVITY,
         };
 
-        Self { thrown }
+        Self {
+            thrown,
+            flight_item: OnceLock::new(),
+        }
     }
 
     pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
         let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
-        Self { thrown }
+        Self {
+            thrown,
+            flight_item: OnceLock::new(),
+        }
+    }
+
+    /// Configure the stock thrown-item renderer before first world publication.
+    /// This changes presentation only and never changes collision or item ownership.
+    pub fn set_flight_item(&self, mut item: ItemStack) -> bool {
+        if item.is_empty() {
+            return false;
+        }
+        item.item_count = 1;
+        self.flight_item.set(item).is_ok()
     }
 }
 
 impl EntityBase for SnowballEntity {
+    fn init_data_tracker(&self) {
+        if let Some(item) = self.flight_item.get() {
+            self.get_entity().set_synced_data(
+                pumpkin_data::tracked_data::snowball::DATA_ITEM_STACK,
+                ItemStackSerializer::from(item.clone()),
+            );
+        }
+    }
+
+    fn write_custom_nbt(&self, data: &mut NbtCompound) {
+        if let Some(item) = self.flight_item.get().and_then(ItemStack::to_nbt) {
+            data.put_compound("Item", item);
+        }
+    }
+
+    fn read_custom_nbt(&self, data: &NbtCompound) {
+        if let Some(item) = data
+            .get_compound("Item")
+            .and_then(ItemStack::read_item_stack)
+        {
+            self.set_flight_item(item);
+        }
+    }
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }
