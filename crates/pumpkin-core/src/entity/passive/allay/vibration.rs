@@ -1,8 +1,7 @@
 use pumpkin_data::{
-    BlockDirection,
     game_event::{GameEvent, PositionSourceType},
     particle::Particle,
-    tag::{self, Taggable},
+    tag,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle, ser::WritingError};
@@ -13,7 +12,9 @@ use super::{AllayEntity, ai};
 use crate::entity::EntityBase;
 use crate::world::{
     World,
-    game_event::{GameEventContext, GameEventListener},
+    game_event::{
+        GameEventContext, GameEventListener, vibration_occluded, vibration_source_allows,
+    },
 };
 
 const VIBRATION_EVENT_LISTENER_RANGE: i32 = 16;
@@ -189,7 +190,7 @@ impl GameEventListener for VibrationListener<'_> {
         }
         let destination = allay.get_eye_pos();
         if !allay.can_receive_vibration(world, BlockPos::floored_v(source_position))
-            || is_occluded(world, source_position, destination)
+            || vibration_occluded(world, source_position, destination)
         {
             return false;
         }
@@ -225,30 +226,7 @@ fn is_valid_vibration(event: GameEvent, context: &GameEventContext<'_>) -> bool 
     {
         return false;
     }
-    let Some(source) = context.source_entity else {
-        return true;
-    };
-    let ignored_while_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-        .0
-        .contains(event.name());
-    !source.is_spectator()
-        && (!source.is_stepping_carefully() || !ignored_while_sneaking)
-        && !source.dampens_vibrations()
-}
-
-fn is_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64>) -> bool {
-    let from = BlockPos::floored_v(origin).to_centered_f64();
-    let to = BlockPos::floored_v(destination).to_centered_f64();
-    BlockDirection::all().iter().all(|direction| {
-        let nudged_source = from + direction.to_offset().to_f64() * f64::from(1.0e-5f32);
-        pumpkin_world::clip::traverse_blocks(nudged_source, to, |pos| {
-            world
-                .get_block(pos)
-                .has_tag(&tag::Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS)
-                .then_some(())
-        })
-        .is_some()
-    })
+    vibration_source_allows(event, context)
 }
 
 impl AllayEntity {

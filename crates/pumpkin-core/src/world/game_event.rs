@@ -1,4 +1,8 @@
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::{
+    BlockDirection,
+    game_event::GameEvent,
+    tag::{self, Taggable},
+};
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
@@ -21,6 +25,39 @@ pub fn install_game_event_observer(observer: GameEventObserver) -> bool {
 
 pub struct GameEventContext<'a> {
     pub source_entity: Option<&'a dyn EntityBase>,
+}
+
+/// Test the common source-side spectator, sneaking and vibration-damping rules.
+pub(crate) fn vibration_source_allows(event: GameEvent, context: &GameEventContext<'_>) -> bool {
+    let Some(source) = context.source_entity else {
+        return true;
+    };
+    let ignored_while_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
+        .0
+        .contains(event.name());
+    !source.is_spectator()
+        && (!source.is_stepping_carefully() || !ignored_while_sneaking)
+        && !source.dampens_vibrations()
+}
+
+/// Vanilla vibration rays nudge the source in every face direction before a wool occlusion test.
+pub(crate) fn vibration_occluded(
+    world: &World,
+    origin: Vector3<f64>,
+    destination: Vector3<f64>,
+) -> bool {
+    let from = BlockPos::floored_v(origin).to_centered_f64();
+    let to = BlockPos::floored_v(destination).to_centered_f64();
+    BlockDirection::all().iter().all(|direction| {
+        let nudged_source = from + direction.to_offset().to_f64() * f64::from(1.0e-5f32);
+        pumpkin_world::clip::traverse_blocks(nudged_source, to, |pos| {
+            world
+                .get_block(pos)
+                .has_tag(&tag::Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS)
+                .then_some(())
+        })
+        .is_some()
+    })
 }
 
 pub trait GameEventListener {
