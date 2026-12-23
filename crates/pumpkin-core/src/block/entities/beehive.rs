@@ -54,6 +54,13 @@ const IGNORED_BEE_TAGS: &[&str] = &[
     "UUID",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Release {
+    Scheduled,
+    Neutral,
+    Emergency,
+}
+
 pub struct BeehiveBlockEntity {
     pub position: BlockPos,
     pub bees: Mutex<Option<Vec<NbtTag>>>,
@@ -296,13 +303,36 @@ impl BeehiveBlockEntity {
         emergency: bool,
         player: Option<&Arc<crate::entity::player::Player>>,
     ) -> bool {
+        let release = if emergency {
+            Release::Emergency
+        } else {
+            Release::Scheduled
+        };
+        self.release(world, state, release, player)
+    }
+
+    /// An ordinary no-player release from a harvested hive. It respects a
+    /// blocked or weather-closed entrance but does not wait for residence,
+    /// complete nectar delivery, or assign a raider.
+    pub fn release_neutrally(&self, world: &Arc<World>, state: BlockStateId) {
+        self.release(world, state, Release::Neutral, None);
+    }
+
+    fn release(
+        &self,
+        world: &Arc<World>,
+        state: BlockStateId,
+        mode: Release,
+        player: Option<&Arc<crate::entity::player::Player>>,
+    ) -> bool {
         let block = Block::from_state_id(state);
         let mut props = BeeNestLikeProperties::from_state_id(state);
         let facing = props.facing.to_offset();
         let entrance = self.position.offset(facing);
         let front_blocked = !world.get_block_state(&entrance).collision_shapes.is_empty();
-        let can_release = emergency || !front_blocked && !world.bees_stay_in_hive(&self.position);
-        let Some(candidates) = self.take_ready_occupants(can_release, emergency) else {
+        let can_release = mode == Release::Emergency
+            || !front_blocked && !world.bees_stay_in_hive(&self.position);
+        let Some(candidates) = self.take_ready_occupants(can_release, mode) else {
             return false;
         };
         let flower = self.flower_pos.load();
@@ -329,7 +359,7 @@ impl BeehiveBlockEntity {
                 f64::from(facing.z) * exit_distance,
             );
             entity.set_pos(pos);
-            if !emergency && bee.has_nectar() {
+            if mode == Release::Scheduled && bee.has_nectar() {
                 bee.drop_off_nectar();
                 // Every bee reads the hive state from before this tick, so the last one sets the level.
                 if honey_before < MAX_HONEY_LEVEL {
@@ -386,7 +416,7 @@ impl BeehiveBlockEntity {
         !bees.is_empty()
     }
 
-    fn take_ready_occupants(&self, can_release: bool, emergency: bool) -> Option<Vec<NbtTag>> {
+    fn take_ready_occupants(&self, can_release: bool, mode: Release) -> Option<Vec<NbtTag>> {
         let mut bees = self
             .bees
             .lock()
@@ -397,6 +427,9 @@ impl BeehiveBlockEntity {
                 let NbtTag::Compound(occupant) = entry else {
                     return false;
                 };
+                if mode != Release::Scheduled {
+                    return can_release;
+                }
                 let old_ticks = occupant
                     .get_int("ticks_in_hive")
                     .or_else(|| occupant.get_int("TicksInHive"))
@@ -405,10 +438,8 @@ impl BeehiveBlockEntity {
                     .get_int("min_ticks_in_hive")
                     .or_else(|| occupant.get_int("MinOccupationTicks"))
                     .unwrap_or(MIN_TICKS_IN_HIVE);
-                if !emergency {
-                    occupant.put_int("ticks_in_hive", old_ticks.saturating_add(1));
-                }
-                can_release && (emergency || old_ticks > minimum)
+                occupant.put_int("ticks_in_hive", old_ticks.saturating_add(1));
+                can_release && old_ticks > minimum
             })
             .collect(),
         )
@@ -473,5 +504,39 @@ impl BeehiveBlockEntity {
             .read_chunk_sync(&self.position.chunk_position(), |chunk| {
                 chunk.mark_dirty(true);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn occupied() -> BeehiveBlockEntity {
+        let mut resident = NbtCompound::new();
+        resident.put_int("ticks_in_hive", 0);
+        resident.put_int("min_ticks_in_hive", MIN_TICKS_IN_HIVE);
+        let mut state = NbtCompound::new();
+        state.put_list("bees", vec![NbtTag::Compound(resident)]);
+        BeehiveBlockEntity::from_nbt(&state, BlockPos::new(0, 64, 0))
+    }
+
+    #[test]
+    fn explicit_normal_release_neither_waits_for_dwell_nor_ticks_a_blocked_hive() {
+        let hive = occupied();
+        assert_eq!(
+            hive.take_ready_occupants(true, Release::Scheduled)
+                .map(|rows| rows.len()),
+            Some(0)
+        );
+        assert_eq!(
+            hive.take_ready_occupants(false, Release::Neutral)
+                .map(|rows| rows.len()),
+            Some(0)
+        );
+        let residence = hive
+            .take_ready_occupants(true, Release::Neutral)
+            .and_then(|mut rows| rows.pop())
+            .and_then(|row| row.extract_compound()?.get_int("ticks_in_hive"));
+        assert_eq!(residence, Some(1));
     }
 }
