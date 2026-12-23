@@ -77,6 +77,19 @@ pub(crate) fn write_checkpoint_items(items: &[ItemStack], nbt: &mut NbtCompound)
     pumpkin_inventory::sync_write_items_to_nbt(items, nbt);
 }
 
+/// A durable snapshot reads actual slots even while their gameplay access is
+/// fenced. Share this complete representation between the exact capture and
+/// ordinary chunk saves, rather than reading each slot through gameplay APIs.
+fn write_native_private_inventory<const N: usize>(
+    items: &std::sync::RwLock<Option<Box<[ItemStack; N]>>>,
+    nbt: &mut NbtCompound,
+) {
+    let guard = items
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    write_checkpoint_items(guard.as_deref().map_or(&[], |items| &items[..]), nbt);
+}
+
 /// Freeze the ordinary nine-slot actor while the existing mounted cargo
 /// decision settles. The saved block entity still serializes its full preimage.
 fn reserve_mounted_private_inventory<const N: usize>(

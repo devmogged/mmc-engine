@@ -21,7 +21,7 @@ pub struct DropperBlockEntity {
 
 impl BlockEntity for DropperBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        super::write_native_private_inventory(&self.items, nbt);
         self.metadata.write_nbt(nbt);
     }
 

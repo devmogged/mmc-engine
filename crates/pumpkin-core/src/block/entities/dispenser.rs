@@ -21,7 +21,7 @@ pub struct DispenserBlockEntity {
 
 impl BlockEntity for DispenserBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        super::write_native_private_inventory(&self.items, nbt);
         self.metadata.write_nbt(nbt);
     }
 
