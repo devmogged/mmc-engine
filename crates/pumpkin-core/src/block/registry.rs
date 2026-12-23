@@ -1894,8 +1894,8 @@ impl BlockRegistry {
             }
         }
 
-        world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockPlace.name(),
+        world.emit_game_event_kind_with_context(
+            pumpkin_data::game_event::GameEvent::BlockPlace,
             final_block_pos.to_centered_f64(),
             &crate::world::game_event::GameEventContext::new(
                 Some(player.as_ref()),

@@ -144,6 +144,46 @@ impl World {
         true
     }
 
+    fn post_block_game_event(
+        &self,
+        event: GameEvent,
+        position: Vector3<f64>,
+        context: &GameEventContext<'_>,
+        center: BlockPos,
+        section_min: Vector3<i32>,
+        section_max: Vector3<i32>,
+    ) {
+        for x in section_min.x..=section_max.x {
+            for z in section_min.z..=section_max.z {
+                let chunk = Vector2::new(x, z);
+                if !self.prepare_event_listeners(chunk) {
+                    continue;
+                }
+                let Some(entries) = self.block_game_event_listeners.get(&chunk) else {
+                    continue;
+                };
+                let listeners: Vec<_> = entries
+                    .iter()
+                    .filter(|(pos, entity)| {
+                        let section_y = chunk_section_from_pos(pos).y;
+                        (section_min.y..=section_max.y).contains(&section_y)
+                            && entity.game_event_listener().is_some_and(|listener| {
+                                let radius = listener.listener_radius();
+                                pos.squared_distance(&center) <= radius * radius
+                            })
+                    })
+                    .map(|(_, entity)| std::sync::Arc::clone(entity))
+                    .collect();
+                drop(entries);
+                for entity in listeners {
+                    if let Some(listener) = entity.game_event_listener() {
+                        listener.handle_game_event(self, event, context, position);
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn post_game_event(
         &self,
         event: GameEvent,
@@ -153,50 +193,22 @@ impl World {
         if let Some(observer) = OBSERVER.get() {
             observer(self, event, position, context);
         }
-        if !self
-            .has_game_event_listeners
-            .load(std::sync::atomic::Ordering::Acquire)
+        let entity_listeners = self.has_game_event_listeners.load(Ordering::Acquire);
+        if !entity_listeners
             && !self
-                .has_block_game_event_listeners
-                .load(std::sync::atomic::Ordering::Acquire)
+                .has_seen_block_game_event_listener
+                .load(Ordering::Acquire)
         {
             return;
         }
         let radius = event.notification_radius();
         let center = BlockPos::floored_v(position);
         let (section_min, section_max) = notified_sections(center, radius);
-        let area = notified_area(position, radius);
-        for x in section_min.x..=section_max.x {
-            for z in section_min.z..=section_max.z {
-                let chunk = Vector2::new(x, z);
-                if !self.prepare_event_listeners(chunk) {
-                    continue;
-                }
-                let listeners: Vec<_> =
-                    self.block_entities
-                        .get(&chunk)
-                        .map_or_else(Vec::new, |entities| {
-                            entities
-                                .values()
-                                .filter(|entity| entity.game_event_listener().is_some())
-                                .cloned()
-                                .collect()
-                        });
-                for entity in listeners {
-                    let Some(listener) = entity.game_event_listener() else {
-                        continue;
-                    };
-                    let block = BlockPos::floored_v(listener.listener_position());
-                    let section = chunk_section_from_pos(&block);
-                    if section.y >= section_min.y
-                        && section.y <= section_max.y
-                        && block.squared_distance(&center) <= listener.listener_radius().pow(2)
-                    {
-                        listener.handle_game_event(self, event, context, position);
-                    }
-                }
-            }
+        self.post_block_game_event(event, position, context, center, section_min, section_max);
+        if !entity_listeners {
+            return;
         }
+        let area = notified_area(position, radius);
         for entity in self.entity_index.listeners(&self.entities, area) {
             let Some(mob) = entity.get_mob() else {
                 continue;
@@ -225,5 +237,60 @@ impl World {
                 listener.handle_game_event(self, event, context, position);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_world::{level::ChunkSaveHook, world::BlockFlags};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sensor_index_replaces_releases_and_restores_the_last_listener()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        let key = pos.chunk_position();
+        let chunk = ChunkData::empty_sync(key.x, key.y);
+        world.level.loaded_chunks.insert(key, Arc::clone(&chunk));
+        let indexed = || {
+            world
+                .block_game_event_listeners
+                .get(&key)
+                .and_then(|entries| entries.get(&pos).cloned())
+        };
+        let count = || {
+            world
+                .block_game_event_listener_count
+                .load(Ordering::Acquire)
+        };
+        for block in [&Block::SCULK_SENSOR, &Block::CALIBRATED_SCULK_SENSOR] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+            let live = world.get_live_block_entity(&pos).ok_or("missing sensor")?;
+            assert_eq!(count(), 1);
+            assert!(Arc::ptr_eq(&indexed().ok_or("missing listener")?, &live));
+        }
+        let before = indexed().ok_or("missing calibrated sensor")?;
+        world.before_chunk_save(&chunk, true);
+        assert_eq!(count(), 0);
+        assert!(!world.block_game_event_listeners.contains_key(&key));
+
+        world.emit_game_event_kind(GameEvent::BlockPlace, pos.up().to_centered_f64());
+        let restored = world
+            .get_live_block_entity(&pos)
+            .ok_or("sensor did not wake")?;
+        assert!(!Arc::ptr_eq(&before, &restored));
+        assert!(Arc::ptr_eq(&indexed().ok_or("lost listener")?, &restored));
+        assert_eq!(count(), 1);
+
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        assert_eq!(count(), 0);
+        assert!(indexed().is_none());
+        server.shutdown().await;
+        Ok(())
     }
 }

@@ -833,8 +833,9 @@ pub struct World {
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
     game_event_listener_ids: dashmap::DashSet<i32, FxBuildHasher>,
     pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
-    /// Sticky: set once a listening block entity (sculk sensor or shrieker) is added.
-    pub(super) has_block_game_event_listeners: std::sync::atomic::AtomicBool,
+    /// Keep checking saved snapshots after the last live listener unloads.
+    /// The live count alone cannot detect a sensor waiting for promotion.
+    pub(super) has_seen_block_game_event_listener: std::sync::atomic::AtomicBool,
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
     pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
@@ -881,6 +882,10 @@ pub struct World {
     active_tickable_be_cache: std::sync::Mutex<ActiveTickableBeCache>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
+    /// Only loaded block entities that have a real native world listener.
+    block_game_event_listeners:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    block_game_event_listener_count: std::sync::atomic::AtomicUsize,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
     pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
@@ -1491,7 +1496,7 @@ impl World {
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
             game_event_listener_ids: dashmap::DashSet::with_hasher(FxBuildHasher),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
-            has_block_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
+            has_seen_block_game_event_listener: std::sync::atomic::AtomicBool::new(false),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
             entity_type_counts: (0..256)
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
@@ -1529,6 +1534,8 @@ impl World {
                 false,
             )),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
+            block_game_event_listeners: DashMap::with_hasher(FxBuildHasher),
+            block_game_event_listener_count: std::sync::atomic::AtomicUsize::new(0),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             pending_portal_teleports: crossbeam::queue::SegQueue::new(),
             pending_mounts: crossbeam::queue::SegQueue::new(),
@@ -2717,6 +2724,9 @@ impl World {
                         .is_some_and(|current| Arc::ptr_eq(current, &entity))
                     {
                         live.remove(&pos);
+                        if entity.game_event_listener().is_some() {
+                            self.untrack_block_game_event_listener(chunk_pos, &pos);
+                        }
                     }
                 }
             }
@@ -5073,7 +5083,7 @@ impl World {
                     any_dirty = true;
                 }
             }
-            if self.has_block_game_event_listeners.load(Ordering::Relaxed) {
+            if self.block_game_event_listener_count.load(Ordering::Relaxed) != 0 {
                 for be in block_entities {
                     if be.needs_tick() && be.game_event_listener().is_some() {
                         be.tick(self);
@@ -12032,6 +12042,10 @@ impl World {
             if self.tickable_block_entities.remove(chunk_pos).is_some() {
                 self.tickable_be_gen.fetch_add(1, Ordering::Release);
             }
+            if let Some((_, listeners)) = self.block_game_event_listeners.remove(chunk_pos) {
+                self.block_game_event_listener_count
+                    .fetch_sub(listeners.len(), Ordering::Release);
+            }
             if let Some((_, entities)) = self.block_entities.remove_if(chunk_pos, |_, entities| {
                 for position in entities.keys() {
                     self.clear_block_entity_metadata(position);
@@ -15968,9 +15982,20 @@ impl World {
         entity: &Arc<dyn BlockEntity>,
     ) {
         if entity.game_event_listener().is_some() {
-            self.has_block_game_event_listeners
+            self.has_seen_block_game_event_listener
                 .store(true, Ordering::Release);
+            let mut listeners = self
+                .block_game_event_listeners
+                .entry(chunk_pos)
+                .or_default();
+            if listeners.insert(pos, Arc::clone(entity)).is_none() {
+                self.block_game_event_listener_count
+                    .fetch_add(1, Ordering::Release);
+            }
+        } else {
+            self.untrack_block_game_event_listener(chunk_pos, &pos);
         }
+
         if MovingBlocks::is_moving_block(entity.as_ref()) {
             self.moving_blocks.track_restored(pos);
         } else {
@@ -15983,12 +16008,36 @@ impl World {
                 .insert(pos, Arc::clone(entity));
             self.tickable_be_gen.fetch_add(1, Ordering::Release);
         } else {
-            self.untrack_tickable_block_entity(chunk_pos, &pos);
+            self.remove_tickable_block_entity_entry(chunk_pos, &pos);
+        }
+    }
+
+    fn untrack_block_game_event_listener(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        let became_empty = self
+            .block_game_event_listeners
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut entries| {
+                if entries.remove(pos).is_some() {
+                    self.block_game_event_listener_count
+                        .fetch_sub(1, Ordering::Release);
+                    entries.is_empty()
+                } else {
+                    false
+                }
+            });
+        if became_empty {
+            self.block_game_event_listeners
+                .remove_if(&chunk_pos, |_, entries| entries.is_empty());
         }
     }
 
     pub(crate) fn untrack_tickable_block_entity(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
         self.moving_blocks.untrack(pos);
+        self.untrack_block_game_event_listener(chunk_pos, pos);
+        self.remove_tickable_block_entity_entry(chunk_pos, pos);
+    }
+
+    fn remove_tickable_block_entity_entry(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
         let mut removed = false;
         let became_empty = self
             .tickable_block_entities
@@ -16745,15 +16794,25 @@ impl World {
         kind: pumpkin_data::game_event::GameEvent,
         position: Vector3<f64>,
     ) {
-        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
-            self.emit_game_event(kind.name(), position);
-            return;
-        }
-        self.post_game_event(
+        self.emit_game_event_kind_with_context(
             kind,
             position,
             &game_event::GameEventContext::new(None, None),
         );
+    }
+
+    /// Dispatch a known native event without allocating its id unless plugins are listening.
+    pub(crate) fn emit_game_event_kind_with_context(
+        &self,
+        kind: pumpkin_data::game_event::GameEvent,
+        position: Vector3<f64>,
+        context: &game_event::GameEventContext<'_>,
+    ) {
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            self.emit_game_event_with_context(kind.name(), position, context);
+        } else {
+            self.post_game_event(kind, position, context);
+        }
     }
 
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
