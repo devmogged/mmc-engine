@@ -3374,6 +3374,49 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity,
+            mob::{Mob, creaking::CreakingEntity},
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::position::BlockPos;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let creaking = CreakingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::CREAKING,
+        ));
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 30.0, 0.0),
+            node(12, 500.0, 0.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0))];
+        let joined = || -> Result<bool, &'static str> {
+            let writes = creaking.passive_block_writes().map(|writes| (20, writes));
+            let plan = partition_impl(
+                nodes.len(),
+                |i| (nodes[i].0, &nodes[i].1),
+                &idle,
+                &[],
+                None,
+                writes.as_slice(),
+            )
+            .ok_or("fixture should have parallel islands")?;
+            Ok((0..plan.len()).any(|i| plan.island(i).contains(&0) && plan.island(i).contains(&1)))
+        };
+        assert!(!joined()?);
+        creaking.set_transient(BlockPos::new(30, 64, 0));
+        assert!(joined()?);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn passive_block_writes_join_attackers_to_remote_readers_and_writers()
     -> Result<(), &'static str> {

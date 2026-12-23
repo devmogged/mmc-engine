@@ -224,6 +224,8 @@ use time::LevelTime;
 pub mod block_placer;
 pub mod border;
 pub mod bossbar;
+#[cfg(test)]
+mod creaking_tests;
 pub mod custom_bossbar;
 pub mod dragon_fight;
 pub mod end_podium;
@@ -4321,10 +4323,7 @@ impl World {
                 let Some(mob) = entity.get_mob() else {
                     continue;
                 };
-                let active = active_loaded_chunks.contains(&base.chunk_pos.load());
-                if !active && Arc::ptr_eq(&base.world.load().level, &self.level) {
-                    mob.release_chunk_tickets();
-                }
+                let active = self.creaking_tick_active(mob, &active_loaded_chunks);
                 let writes = mob.passive_block_writes();
                 if (active || writes.is_some()) && mob.requires_serial_tick(plugins) {
                     serial_mob = true;
@@ -5877,6 +5876,19 @@ impl World {
             cache.chunks_dirty = true;
             cache.loaded_dirty = true;
         }
+    }
+
+    fn creaking_tick_active(
+        &self,
+        mob: &dyn crate::entity::mob::Mob,
+        active: &FxHashSet<Vector2<i32>>,
+    ) -> bool {
+        let entity = mob.get_entity();
+        let ticking = active.contains(&entity.chunk_pos.load());
+        if !ticking && Arc::ptr_eq(&entity.world.load().level, &self.level) {
+            mob.release_chunk_tickets();
+        }
+        ticking
     }
 
     fn active_loaded_chunks_set(&self) -> Arc<FxHashSet<Vector2<i32>>> {
@@ -12136,8 +12148,9 @@ impl World {
         // detached with its state before a plugin callback can install a replacement.
         let mut heart = None;
         let written = self.write_block_state_if(position, block_state_id, |current| {
-            if current.to_block() == &Block::CREAKING_HEART
-                && block_state_id.to_block() != &Block::CREAKING_HEART
+            if current.is_vanilla()
+                && current.to_block_id() == Block::CREAKING_HEART.id
+                && block_state_id.to_block_id() != Block::CREAKING_HEART.id
             {
                 heart = Some(current);
                 return false;
@@ -12414,67 +12427,12 @@ impl World {
             true
         };
         if state_unchanged {
-            if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
-                self.send_block_updated(position, replaced_block_state_id, block_state_id);
-            }
-
-            if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
-                self.update_neighbors_at(position, old_block, None);
-                if block_state_id.has_analog_output_signal() {
-                    self.update_neighbour_for_output_signal(position, new_block);
-                } else if !replaced_block_state_id.is_vanilla()
-                    && replaced_block_state_id.has_analog_output_signal()
-                {
-                    self.update_neighbour_for_output_signal(position, old_block);
-                }
-            }
-
-            if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
-                let mut neighbour_update_flags = flags;
-                neighbour_update_flags.remove(BlockFlags::NOTIFY_NEIGHBORS);
-                neighbour_update_flags.remove(BlockFlags::SKIP_DROPS);
-                let skip_wire_power_only_prepare =
-                    !is_new_block && old_block.id == Block::REDSTONE_WIRE.id && {
-                        use pumpkin_data::block_properties::RedstoneWireLikeProperties;
-                        let old_w =
-                            RedstoneWireLikeProperties::from_state_id(replaced_block_state_id);
-                        let new_w = RedstoneWireLikeProperties::from_state_id(block_state_id);
-                        old_w.north == new_w.north
-                            && old_w.south == new_w.south
-                            && old_w.east == new_w.east
-                            && old_w.west == new_w.west
-                    };
-                let needs_prepare = |block: &Block| -> bool {
-                    block.id == Block::REDSTONE_WIRE.id
-                        || block.id == Block::TNT.id
-                        || block.id.as_u16() >= pumpkin_data::BlockId::COUNT
-                };
-                if !skip_wire_power_only_prepare && needs_prepare(old_block) {
-                    self.block_registry.prepare(
-                        self,
-                        position,
-                        old_block,
-                        replaced_block_state_id,
-                        neighbour_update_flags,
-                    );
-                }
-                self.block_registry.update_neighbors_with_state(
-                    self,
-                    position,
-                    block_state_id,
-                    neighbour_update_flags,
-                );
-                if !skip_wire_power_only_prepare && needs_prepare(new_block) {
-                    self.block_registry.prepare(
-                        self,
-                        position,
-                        new_block,
-                        block_state_id,
-                        neighbour_update_flags,
-                    );
-                }
-            }
-
+            self.propagate_block_change(
+                position,
+                (old_block, replaced_block_state_id),
+                (new_block, block_state_id),
+                flags,
+            );
             self.update_poi(
                 position,
                 old_block,
@@ -12484,6 +12442,85 @@ impl World {
             );
         }
 
+        self.update_block_lighting(position, replaced_block_state_id, block_state_id);
+        replaced_block_state_id
+    }
+
+    fn propagate_block_change(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        (old_block, replaced_block_state_id): (&'static Block, BlockStateId),
+        (new_block, block_state_id): (&'static Block, BlockStateId),
+        flags: BlockFlags,
+    ) {
+        let is_new_block = old_block != new_block;
+        if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
+            self.send_block_updated(position, replaced_block_state_id, block_state_id);
+        }
+
+        if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
+            self.update_neighbors_at(position, old_block, None);
+            if block_state_id.has_analog_output_signal() {
+                self.update_neighbour_for_output_signal(position, new_block);
+            } else if !replaced_block_state_id.is_vanilla()
+                && replaced_block_state_id.has_analog_output_signal()
+            {
+                self.update_neighbour_for_output_signal(position, old_block);
+            }
+        }
+
+        if !flags.intersects(BlockFlags::MOVED | BlockFlags::UPDATE_KNOWN_SHAPE) {
+            let mut neighbour_update_flags = flags;
+            neighbour_update_flags.remove(BlockFlags::NOTIFY_NEIGHBORS);
+            neighbour_update_flags.remove(BlockFlags::SKIP_DROPS);
+            let skip_wire_power_only_prepare =
+                !is_new_block && old_block.id == Block::REDSTONE_WIRE.id && {
+                    use pumpkin_data::block_properties::RedstoneWireLikeProperties;
+                    let old_w = RedstoneWireLikeProperties::from_state_id(replaced_block_state_id);
+                    let new_w = RedstoneWireLikeProperties::from_state_id(block_state_id);
+                    old_w.north == new_w.north
+                        && old_w.south == new_w.south
+                        && old_w.east == new_w.east
+                        && old_w.west == new_w.west
+                };
+            let needs_prepare = |block: &Block| -> bool {
+                block.id == Block::REDSTONE_WIRE.id
+                    || block.id == Block::TNT.id
+                    || block.id.as_u16() >= pumpkin_data::BlockId::COUNT
+            };
+            if !skip_wire_power_only_prepare && needs_prepare(old_block) {
+                self.block_registry.prepare(
+                    self,
+                    position,
+                    old_block,
+                    replaced_block_state_id,
+                    neighbour_update_flags,
+                );
+            }
+            self.block_registry.update_neighbors_with_state(
+                self,
+                position,
+                block_state_id,
+                neighbour_update_flags,
+            );
+            if !skip_wire_power_only_prepare && needs_prepare(new_block) {
+                self.block_registry.prepare(
+                    self,
+                    position,
+                    new_block,
+                    block_state_id,
+                    neighbour_update_flags,
+                );
+            }
+        }
+    }
+
+    fn update_block_lighting(
+        &self,
+        position: &BlockPos,
+        replaced_block_state_id: BlockStateId,
+        block_state_id: BlockStateId,
+    ) {
         let old_state = replaced_block_state_id.to_state();
         let new_state = block_state_id.to_state();
         let block_light_changed =
@@ -12504,8 +12541,6 @@ impl World {
                 sky_light_changed,
             );
         }
-
-        replaced_block_state_id
     }
 
     pub(crate) fn remove_creaking_heart(
@@ -12578,8 +12613,27 @@ impl World {
             }
         }
         // A listener can install or change the replacement while the old protector dies.
-        if self.get_block_state_id_if_loaded(position) == Some(replacement) {
-            self.on_block_state_set(position, expected, replacement, flags, true);
+        if let Some(current) = self.get_block_state_id_if_loaded(position) {
+            let block = current.to_block();
+            if block != replacement.to_block()
+                || (block.block_entity_type != u16::MAX
+                    && self.get_live_block_entity(position).is_some())
+            {
+                // The nested change saw only the intermediate block. Propagate the
+                // original loss of support without replacing the listener's new entity.
+                self.propagate_block_change(
+                    position,
+                    (&Block::CREAKING_HEART, expected),
+                    (block, current),
+                    flags,
+                );
+                self.update_block_lighting(position, expected, current);
+                if flags.intersects(BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::MOVED) {
+                    self.update_neighbour_for_output_signal(position, &Block::CREAKING_HEART);
+                }
+            } else {
+                self.on_block_state_set(position, expected, current, flags, true);
+            }
         }
         Some(expected)
     }
