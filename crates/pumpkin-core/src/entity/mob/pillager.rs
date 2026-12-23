@@ -321,6 +321,12 @@ impl Mob for PillagerEntity {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
+        if index >= Self::INVENTORY_SIZE {
+            return false;
+        }
+        if stack.is_empty() && self.inventory.get().is_none() {
+            return true;
+        }
         if !stack.is_empty() {
             stack.item_count = stack.item_count.min(stack.get_max_stack_size());
         }
@@ -456,5 +462,46 @@ impl CrossbowAttackMob for PillagerEntity {
             .living_entity
             .no_action_time
             .store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world_in_dimension;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[tokio::test]
+    async fn only_an_occupied_slot_allocates_inventory() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::OVERWORLD.clone());
+        let pillager = PillagerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PILLAGER,
+        ));
+        assert!(!pillager.set_inventory_slot(299, ItemStack::EMPTY.clone()));
+        assert!(!pillager.set_inventory_slot(305, ItemStack::new(1, &Item::ARROW)));
+        assert!(pillager.set_inventory_slot(304, ItemStack::EMPTY.clone()));
+        let mut empty = NbtCompound::new();
+        pillager.mob_write_nbt(&mut empty);
+        assert!(empty.get_list("Inventory").is_none());
+        assert!(pillager.inventory.get().is_none());
+
+        assert!(pillager.set_inventory_slot(304, ItemStack::new(1, &Item::ARROW)));
+        let mut occupied = NbtCompound::new();
+        pillager.mob_write_nbt(&mut occupied);
+        assert!(
+            occupied
+                .get_list("Inventory")
+                .is_some_and(|items| items.len() == 1)
+        );
+        assert!(pillager.set_inventory_slot(304, ItemStack::EMPTY.clone()));
+        let mut cleared = NbtCompound::new();
+        pillager.mob_write_nbt(&mut cleared);
+        assert!(cleared.get_list("Inventory").is_none());
+        world.level.shutdown().await;
+        Ok(())
     }
 }

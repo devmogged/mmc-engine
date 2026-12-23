@@ -837,6 +837,15 @@ mod tests {
         let piglin = piglin_in(&world);
 
         assert!(piglin.mob_entity.can_pick_up_loot());
+        assert!(piglin.can_add_to_inventory(&ItemStack::new(1, &Item::GOLD_NUGGET)));
+        assert!(piglin.get_slot(307).is_some_and(|stack| stack.is_empty()));
+        assert!(piglin.set_slot(307, ItemStack::EMPTY.clone()));
+        assert!(!piglin.set_slot(308, ItemStack::new(1, &Item::GOLD_INGOT)));
+        let mut empty = NbtCompound::new();
+        piglin.mob_write_nbt(&mut empty);
+        assert!(empty.get_list("Inventory").is_none());
+        assert!(piglin.inventory.get().is_none());
+
         piglin.set_baby(true);
         piglin.set_cannot_hunt(true);
         piglin.set_immune_to_zombification(true);
