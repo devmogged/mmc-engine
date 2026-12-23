@@ -89,6 +89,15 @@ pub struct EmbedderSpawn {
     pub carrier_rules: bool,
     /// Use a newly registered mob's default `ON_GROUND` terrain rules.
     pub default_ground_placement: bool,
+    /// Logical species limits, if the carrier's group behavior does not apply.
+    pub pack_limits: Option<EmbedderSpawnPackLimits>,
+}
+
+/// Class-derived native pack stopping rules, independent of the weighted biome range.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbedderSpawnPackLimits {
+    pub max_cluster_size: i32,
+    pub use_carrier_group_stop: bool,
 }
 
 pub type EmbedderSpawnFactory =
@@ -376,6 +385,19 @@ impl SpawnEntry {
         match self {
             Self::Vanilla(spawner, _) => (spawner.min_count, spawner.max_count),
             Self::Embedder(spawn) => (spawn.min_count, spawn.max_count),
+        }
+    }
+
+    const fn pack_limits(self) -> EmbedderSpawnPackLimits {
+        if let Self::Embedder(spawn) = self
+            && let Some(limits) = spawn.pack_limits
+        {
+            limits
+        } else {
+            EmbedderSpawnPackLimits {
+                max_cluster_size: self.entity_type().limit_per_chunk,
+                use_carrier_group_stop: true,
+            }
         }
     }
 
@@ -2104,9 +2126,11 @@ fn spawn_category_for_position_fast(
                         );
                         cluster_size += 1;
                         group_size += 1;
-                        let max_group_size_reached = entity
-                            .get_mob()
-                            .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
+                        let limits = entry.pack_limits();
+                        let max_group_size_reached = limits.use_carrier_group_stop
+                            && entity
+                                .get_mob()
+                                .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         world.spawn_entity_non_save(entity.clone());
                         let group_id =
                             *group.get_or_insert_with(|| NEXT_SPAWN_GROUP.fetch_add(1, Relaxed));
@@ -2117,7 +2141,7 @@ fn spawn_category_for_position_fast(
                             group_id,
                             &mut group_claimed,
                         );
-                        if cluster_size >= entity_type.limit_per_chunk {
+                        if cluster_size >= limits.max_cluster_size {
                             return;
                         }
 
@@ -3138,8 +3162,24 @@ mod natural_spawner_hotpath_tests {
             max_count: 1,
             carrier_rules: false,
             default_ground_placement: true,
+            pack_limits: None,
         });
         assert!(registered.admits_natural_pool(&MobCategory::MONSTER));
+        assert_eq!(
+            registered.pack_limits().max_cluster_size,
+            TYPE.limit_per_chunk
+        );
+        assert!(registered.pack_limits().use_carrier_group_stop);
+        let SpawnEntry::Embedder(mut registered) = registered else {
+            return;
+        };
+        registered.pack_limits = Some(EmbedderSpawnPackLimits {
+            max_cluster_size: 2,
+            use_carrier_group_stop: false,
+        });
+        let registered = SpawnEntry::Embedder(registered);
+        assert_eq!(registered.pack_limits().max_cluster_size, 2);
+        assert!(!registered.pack_limits().use_carrier_group_stop);
         assert!(!registered.admits_natural_pool(&MobCategory::CREATURE));
         assert!(!registered.admits_natural_pool(&MobCategory::MISC));
         assert!(!SpawnEntry::Vanilla(VANILLA, TYPE).admits_natural_pool(&MobCategory::MONSTER));
