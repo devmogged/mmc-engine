@@ -134,6 +134,10 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
+    /// Subscribe this materialized block entity to nearby native world events.
+    fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
+        None
+    }
     /// Returns `false` when this block entity neither overrides [`Self::tick`] nor
     /// [`Self::is_comparator_dirty`], allowing `World::tick` to skip cloning and scanning it.
     fn needs_tick(&self) -> bool {

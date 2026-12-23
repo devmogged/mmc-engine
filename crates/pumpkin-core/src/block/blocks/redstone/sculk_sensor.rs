@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, Ordering},
+};
 
 use crate::block::entities::calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity;
 use crate::block::entities::sculk_sensor::SculkSensorBlockEntity;
@@ -7,7 +10,10 @@ use crate::block::{
     GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
     OnStateReplacedArgs, PathComputationType, PlacedArgs,
 };
-use crate::world::World;
+use crate::world::{
+    World,
+    game_event::{GameEventContext, vibration::VibrationInfo},
+};
 use pumpkin_data::block_properties::{
     CalibratedSculkSensorLikeProperties, HorizontalFacing, SculkSensorLikeProperties,
     SculkSensorPhase,
@@ -15,6 +21,7 @@ use pumpkin_data::block_properties::{
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
@@ -71,75 +78,101 @@ fn get_calibrated_sculk_sensor_input_strength(
 }
 
 impl SculkSensorBlock {
-    pub fn trigger(world: &Arc<World>, pos: &BlockPos, block: &Block, power: u8) {
-        if block.id == BlockId::SCULK_SENSOR {
-            let state = world.get_block_state(pos);
-            let mut props = SculkSensorLikeProperties::from_state_id(state.id);
-            if props.sculk_sensor_phase == SculkSensorPhase::Inactive {
-                if let Some(be) = world.get_block_entity(pos)
-                    && let Some(sensor_be) = be.as_any().downcast_ref::<SculkSensorBlockEntity>()
-                {
-                    sensor_be
-                        .last_vibration_frequency
-                        .store(i32::from(power), std::sync::atomic::Ordering::Relaxed);
-                }
-
-                props.sculk_sensor_phase = SculkSensorPhase::Active;
-                props.power = power;
-                world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-                update_neighbors(world, pos);
-                if !props.waterlogged {
-                    world.play_block_sound(
-                        Sound::BlockSculkSensorClicking,
-                        SoundCategory::Blocks,
-                        *pos,
-                    );
-                }
-                world.emit_game_event(
-                    GameEvent::SculkSensorTendrilsClicking.name(),
-                    pos.to_centered_f64(),
-                );
-                world.schedule_block_tick(block, *pos, 30, TickPriority::Normal);
+    pub(crate) fn can_schedule_vibration(world: &World, pos: &BlockPos, frequency: u8) -> bool {
+        let (block, state) = world.get_block_and_state(pos);
+        match block.id {
+            BlockId::SCULK_SENSOR => {
+                sculk_sensor_phase(block, state.id) == SculkSensorPhase::Inactive
             }
-        } else if block.id == BlockId::CALIBRATED_SCULK_SENSOR {
-            let state = world.get_block_state(pos);
-            let mut props = CalibratedSculkSensorLikeProperties::from_state_id(state.id);
-            if props.sculk_sensor_phase == SculkSensorPhase::Inactive {
-                let calibrated_freq =
-                    get_calibrated_sculk_sensor_input_strength(world, pos, props.facing);
+            BlockId::CALIBRATED_SCULK_SENSOR => {
+                let props = CalibratedSculkSensorLikeProperties::from_state_id(state.id);
+                if props.sculk_sensor_phase != SculkSensorPhase::Inactive {
+                    return false;
+                }
+                let input = get_calibrated_sculk_sensor_input_strength(world, pos, props.facing);
+                input == 0 || input == frequency
+            }
+            _ => false,
+        }
+    }
 
-                if calibrated_freq > 0 && calibrated_freq != power {
+    pub(crate) fn receive_vibration(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        last_frequency: &AtomicI32,
+        power: u8,
+        pulse: VibrationInfo,
+    ) {
+        // A live pulse does not recheck the calibration side: the original filter
+        // takes effect at selection, not after the wave has reached this block.
+        let (block, state) = world.get_block_and_state(pos);
+        let (next, waterlogged, active_ticks) = match block.id {
+            BlockId::SCULK_SENSOR => {
+                let mut props = SculkSensorLikeProperties::from_state_id(state.id);
+                if props.sculk_sensor_phase != SculkSensorPhase::Inactive {
                     return;
                 }
-
-                if let Some(be) = world.get_block_entity(pos)
-                    && let Some(cal_be) = be
-                        .as_any()
-                        .downcast_ref::<CalibratedSculkSensorBlockEntity>()
-                {
-                    cal_be
-                        .last_vibration_frequency
-                        .store(i32::from(power), std::sync::atomic::Ordering::Relaxed);
-                }
-
                 props.sculk_sensor_phase = SculkSensorPhase::Active;
                 props.power = power;
-                world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-                update_neighbors(world, pos);
-                if !props.waterlogged {
-                    world.play_block_sound(
-                        Sound::BlockSculkSensorClicking,
-                        SoundCategory::Blocks,
-                        *pos,
-                    );
-                }
-                world.emit_game_event(
-                    GameEvent::SculkSensorTendrilsClicking.name(),
-                    pos.to_centered_f64(),
-                );
-                // Vanilla CalibratedSculkSensorBlock.getActiveTicks() is 10 ticks (vs 30 for normal).
-                world.schedule_block_tick(block, *pos, 10, TickPriority::Normal);
+                (props.to_state_id(block), props.waterlogged, 30)
             }
+            BlockId::CALIBRATED_SCULK_SENSOR => {
+                let mut props = CalibratedSculkSensorLikeProperties::from_state_id(state.id);
+                if props.sculk_sensor_phase != SculkSensorPhase::Inactive {
+                    return;
+                }
+                props.sculk_sensor_phase = SculkSensorPhase::Active;
+                props.power = power;
+                (props.to_state_id(block), props.waterlogged, 10)
+            }
+            _ => return,
+        };
+        let frequency = pulse.event.vibration_frequency();
+        last_frequency.store(i32::from(frequency), Ordering::Relaxed);
+        world.set_block_state(pos, next, BlockFlags::NOTIFY_ALL);
+        world.schedule_block_tick(block, *pos, active_ticks, TickPriority::Normal);
+        update_neighbors(world, pos);
+        let source = pulse.source.and_then(|uuid| world.get_entity_by_uuid(uuid));
+        let context = GameEventContext {
+            source_entity: source.as_deref(),
+        };
+        resonate(world, *pos, frequency, &context);
+        world.emit_game_event_with_context(
+            GameEvent::SculkSensorTendrilsClicking.name(),
+            pos.to_centered_f64(),
+            &context,
+        );
+        if !waterlogged {
+            let pitch = rand::random::<f32>().mul_add(0.2, 0.8);
+            world.play_sound_raw(
+                Sound::BlockSculkSensorClicking as u16,
+                SoundCategory::Blocks,
+                &pos.to_centered_f64(),
+                1.0,
+                pitch,
+            );
+        }
+    }
+}
+
+fn resonate(world: &World, pos: BlockPos, frequency: u8, context: &GameEventContext<'_>) {
+    const NOTES: [i8; 16] = [0, 0, 2, 4, 6, 7, 9, 10, 12, 14, 15, 18, 19, 21, 22, 24];
+    let pitch = 2.0_f32.powf(f32::from(NOTES[usize::from(frequency)] - 12) / 12.0);
+    for direction in BlockDirection::all() {
+        let adjacent = pos.offset(direction.to_offset());
+        if world
+            .get_block(&adjacent)
+            .has_tag(&tag::Block::MINECRAFT_VIBRATION_RESONATORS)
+        {
+            let position = adjacent.to_centered_f64();
+            world.emit_game_event_with_context(format!("resonate_{frequency}"), position, context);
+            world.play_sound_raw(
+                Sound::BlockAmethystBlockResonate as u16,
+                SoundCategory::Blocks,
+                &position,
+                1.0,
+                pitch,
+            );
         }
     }
 }
