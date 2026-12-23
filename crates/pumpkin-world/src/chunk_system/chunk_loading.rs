@@ -118,6 +118,15 @@ impl ChunkLoading {
         Self::TICKING_CHUNK_LEVEL - (simulation_distance as i8)
     }
 
+    /// Direct tickets can pin a single entity snapshot even at a non-ticking
+    /// level. A radius ticket also protects every chunk it keeps ticking.
+    pub(crate) fn retains_entities(&self, pos: &ChunkPos) -> bool {
+        self.pos_level
+            .get(pos)
+            .is_some_and(|&level| level <= Self::TICKING_CHUNK_LEVEL)
+            || self.ticket.contains_key(pos)
+    }
+
     pub fn new(sender: Arc<LevelChannel>) -> Self {
         Self {
             is_priority_dirty: true,
@@ -376,6 +385,44 @@ fn test() {
 
         println!("\nloading level:\n{header}\n{grid}");
     }
+}
+
+#[test]
+fn entity_retention_follows_the_ticking_radius_and_overlapping_tickets() {
+    let mut loading = ChunkLoading::new(Arc::new(LevelChannel::new()));
+    let center = ChunkPos::new(-7, 12);
+    let level = ChunkLoading::get_level_from_simulation_distance(9);
+    loading.add_ticket(center, level);
+
+    for x in -10..=10 {
+        for z in -10..=10 {
+            let pos = center.add_raw(x, z);
+            assert_eq!(loading.retains_entities(&pos), x.abs().max(z.abs()) <= 9);
+        }
+    }
+
+    let edge = center.add_raw(9, -9);
+    let smaller = ChunkLoading::get_level_from_simulation_distance(1);
+    loading.add_ticket(edge, smaller);
+    loading.remove_ticket(center, level);
+    assert!(!loading.retains_entities(&center));
+    assert!(!loading.retains_entities(&edge.add_raw(-2, 0)));
+    assert!(loading.retains_entities(&edge.add_raw(-1, 1)));
+    loading.remove_ticket(edge, smaller);
+    assert!(!loading.retains_entities(&edge.add_raw(-1, 1)));
+    assert!(!loading.retains_entities(&edge));
+}
+
+#[test]
+fn direct_non_ticking_ticket_keeps_only_its_own_entities() {
+    let mut loading = ChunkLoading::new(Arc::new(LevelChannel::new()));
+    let pos = ChunkPos::new(5, -10);
+    let level = ChunkLoading::MAX_LEVEL - 1;
+    loading.add_ticket(pos, level);
+    assert!(loading.retains_entities(&pos));
+    assert!(!loading.retains_entities(&pos.add_raw(0, 1)));
+    loading.remove_ticket(pos, level);
+    assert!(!loading.retains_entities(&pos));
 }
 
 // The scheduler rebuilds the level map from the sent deltas, so every send must leave its

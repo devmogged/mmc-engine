@@ -826,20 +826,16 @@ impl Level {
         !self.mark_chunks_as_not_watched([chunk]).is_empty()
     }
 
-    /// A player watcher or direct loading ticket keeps this chunk's entities in memory.
+    /// A player watcher or a loading ticket keeps this chunk's entities in memory.
     pub fn is_chunk_retained(&self, chunk: &Vector2<i32>) -> bool {
         self.chunk_watchers
             .get(chunk)
             .is_some_and(|count| *count != 0)
-            || self.has_loading_ticket(*chunk)
-    }
-
-    fn has_loading_ticket(&self, chunk: Vector2<i32>) -> bool {
-        self.chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ticket
-            .contains_key(&chunk)
+            || self
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retains_entities(chunk)
     }
 
     pub fn clean_entity_chunks(
@@ -859,7 +855,7 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(pos) {
+                if loading.retains_entities(pos) {
                     return None;
                 }
 
@@ -897,7 +893,7 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(&pos)
+                if loading.retains_entities(&pos)
                     || saved_chunk.live.load(Ordering::Acquire)
                     || saved_chunk.is_dirty()
                 {
@@ -1193,14 +1189,6 @@ impl Level {
 
     pub fn clean_memory(self: &Arc<Self>) -> Vec<Vector2<i32>> {
         self.chunk_watchers.retain(|_, watcher| *watcher != 0);
-        let ticketed: FxHashSet<_> = self
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ticket
-            .keys()
-            .copied()
-            .collect();
 
         // The eviction task locks watchers before entity chunks.
         let mut entity_chunks_to_remove: Vec<_> = self
@@ -1208,8 +1196,15 @@ impl Level {
             .iter()
             .map(|entry| *entry.key())
             .collect();
-        entity_chunks_to_remove
-            .retain(|pos| !self.chunk_watchers.contains_key(pos) && !ticketed.contains(pos));
+        entity_chunks_to_remove.retain(|pos| !self.chunk_watchers.contains_key(pos));
+        // Release all watcher and entity map guards before locking the ticket map.
+        if !entity_chunks_to_remove.is_empty() {
+            let loading = self
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            entity_chunks_to_remove.retain(|pos| !loading.retains_entities(pos));
+        }
 
         // We do not clean them here because we want the caller to save any active entities in them first.
 
