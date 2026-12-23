@@ -127,6 +127,19 @@ pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
     RECIPE_TAKEN_HOOK.set(hook).is_ok()
 }
 
+/// A paid native result handler claims one actual packet under the active menu identity.
+type PaidCraftingTakeHook =
+    fn(&Player, &Arc<Mutex<dyn ScreenHandler>>, u8, i32, &SlotActionType, i32) -> bool;
+static PAID_CRAFTING_TAKE_HOOK: OnceLock<PaidCraftingTakeHook> = OnceLock::new();
+
+/// An opted-in recipe takes over its real result gesture before native extraction.
+///
+/// A claimed refusal never falls through to the vanilla slot mutation, and the
+/// hook is always called outside the screen lock. Ordinary recipes are untouched.
+pub fn install_paid_crafting_take_hook(hook: PaidCraftingTakeHook) -> bool {
+    PAID_CRAFTING_TAKE_HOOK.set(hook).is_ok()
+}
+
 type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
 static RECIPE_PERMISSION_HOOK: OnceLock<RecipePermissionHook> = OnceLock::new();
 
@@ -799,6 +812,8 @@ pub struct Player {
     pub(crate) menu_save_lock: std::sync::Mutex<()>,
     /// Serializes cursor movement between handlers with ordinary snapshots.
     pub(crate) menu_cursor_transition: std::sync::Mutex<()>,
+    pub(crate) paid_crafting_screen: Mutex<Option<Weak<Mutex<dyn ScreenHandler>>>>,
+    pub(crate) paid_crafting_recovery: Mutex<Vec<ItemStack>>,
     pub menu_checkpoint: AtomicCell<(i64, [u8; 32])>,
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
@@ -1325,6 +1340,8 @@ impl Player {
             inventory,
             menu_save_lock: std::sync::Mutex::new(()),
             menu_cursor_transition: std::sync::Mutex::new(()),
+            paid_crafting_screen: Mutex::new(None),
+            paid_crafting_recovery: Mutex::new(Vec::new()),
             menu_checkpoint: AtomicCell::new((0, [0; 32])),
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
@@ -8637,10 +8654,39 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
     }
 
+    /// Start tracking the actual grid only for a paid native crafting view.
+    pub fn track_paid_crafting_screen(&self, screen: &Arc<Mutex<dyn ScreenHandler>>) {
+        *self
+            .paid_crafting_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(screen));
+    }
+
+    /// Finish delivering any previously recovered grid stacks before paying another grid.
+    pub fn has_unclaimed_paid_crafting(&self) -> bool {
+        !self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    fn recover_paid_crafting_ingredients(&self) {
+        let mut recovery = self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        recovery.retain_mut(|stack| {
+            self.inventory.insert_stack_anywhere(stack);
+            !stack.is_empty()
+        });
+    }
+
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
         &self,
         screen_handler: &std::sync::Mutex<T>,
     ) {
+        self.recover_paid_crafting_ingredients();
         let mut screen_handler = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9286,6 +9332,19 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if slot == 0
+            && let Some(take) = PAID_CRAFTING_TAKE_HOOK.get()
+            && take(
+                self,
+                &screen_handler_arc,
+                sync_id,
+                packet.revision.0,
+                &packet.mode,
+                i32::from(packet.button),
+            )
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -10303,6 +10362,22 @@ impl EntityBase for Player {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        }
+        if let Some(compounds) = nbt.get_list(crate::data::player_server::PAID_CRAFTING_RECOVERY)
+            && compounds.len() <= 9
+            && let Some(stacks) = compounds
+                .iter()
+                .map(|tag| match tag {
+                    NbtTag::Compound(compound) => ItemStack::read_item_stack(compound),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            *self
+                .paid_crafting_recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = stacks;
+            self.recover_paid_crafting_ingredients();
         }
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
