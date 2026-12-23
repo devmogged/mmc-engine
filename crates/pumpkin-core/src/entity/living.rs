@@ -4461,6 +4461,7 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
     ) -> f32 {
+        let has_source_position = position.is_some() || source.is_some();
         let Some((hand, held, damage_blocked, player_pos)) =
             self.resolve_blocking_item(caller, damage_type, amount, position, source)
         else {
@@ -4585,7 +4586,7 @@ impl LivingEntity {
 
         // Only a hit with a source position can start a follow-up. The follow-up
         // itself has no position or entities, so it cannot start another chain.
-        if source_position.is_some()
+        if has_source_position
             && let Some((damage_type, extra)) = secondary
             && extra > 0.0
             && extra.is_finite()
