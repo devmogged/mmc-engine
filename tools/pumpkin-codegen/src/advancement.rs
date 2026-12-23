@@ -1331,7 +1331,15 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         }
         "minecraft:recipe_crafted" => {
             let r = val.get("recipes").and_then(|v| v.as_str()).unwrap_or("");
-            quote! { AdvancementCondition::RecipeCrafted(#r) }
+            let constrained = val.get("player").is_some()
+                || val.get("ingredients").is_some_and(|ingredients| {
+                    !matches!(ingredients, serde_json::Value::Array(items) if items.is_empty())
+                });
+            if constrained {
+                quote! { AdvancementCondition::RecipeCraftedWithContext(#r) }
+            } else {
+                quote! { AdvancementCondition::RecipeCrafted(#r) }
+            }
         }
         "minecraft:inventory_changed" => {
             if let Some(arr) = val.get("items").and_then(|i| i.as_array())

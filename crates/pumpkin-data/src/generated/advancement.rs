@@ -2181,7 +2181,9 @@ static STATIC_ADVANCEMENTS: [(u16, Advancement); 127usize] = [
             criteria_definitions: &[AdvancementCriterion {
                 name: "pot_crafted_using_only_sherds",
                 trigger: "minecraft:recipe_crafted",
-                conditions: AdvancementCondition::RecipeCrafted("minecraft:decorated_pot"),
+                conditions: AdvancementCondition::RecipeCraftedWithContext(
+                    "minecraft:decorated_pot",
+                ),
             }],
         },
     ),
