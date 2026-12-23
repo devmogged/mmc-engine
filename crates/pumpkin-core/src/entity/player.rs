@@ -4279,8 +4279,10 @@ impl Player {
             self.complete_checkpointed_food_effects();
         }
 
+        let previous_position = self.get_entity().last_pos.load();
         self.living_entity.tick(self, server);
-        melee_admission::tick(self);
+        let swinging = melee_admission::tick(self);
+        self.tick_body_yaw(previous_position, swinging);
 
         self.breath_manager.tick(self);
 
@@ -6180,6 +6182,7 @@ impl Player {
         let entity = self.get_entity();
         entity.set_pos(position);
         entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
         self.send_teleport_correction(position, yaw, pitch);
     }
 

@@ -395,21 +395,41 @@ impl Player {
 
     fn apply_look(&self, requested: ClientMove) {
         let entity = self.get_entity();
-        match (requested.yaw, requested.pitch) {
-            (Some(yaw), Some(pitch)) => {
-                entity.set_rotation(wrap_degrees(yaw) % 360.0, wrap_degrees(pitch));
+        if requested.yaw.is_some() || requested.pitch.is_some() {
+            let yaw = requested
+                .yaw
+                .map_or_else(|| entity.yaw.load(), |yaw| wrap_degrees(yaw) % 360.0);
+            let pitch = requested
+                .pitch
+                .map_or_else(|| entity.pitch.load(), wrap_degrees);
+            if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+                entity.set_look_rotation(yaw, pitch);
+            } else {
+                entity.set_rotation(yaw, pitch);
             }
-            (Some(yaw), None) => {
-                entity.set_rotation(wrap_degrees(yaw) % 360.0, entity.pitch.load());
-            }
-            (None, Some(pitch)) => {
-                entity.set_rotation(entity.yaw.load(), wrap_degrees(pitch));
-            }
-            (None, None) => {}
         }
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
+    }
+
+    pub(super) fn tick_body_yaw(&self, previous_position: Vector3<f64>, swinging: bool) {
+        let entity = self.get_entity();
+        let look = entity.yaw.load();
+        if !matches!(self.client.as_ref(), ClientPlatform::Java(_)) || entity.has_vehicle() {
+            entity.body_yaw.store(look);
+            return;
+        }
+        let body = entity.body_yaw.load();
+        let movement = entity.pos.load() - previous_position;
+        let turned = body_turn(body, look, movement, swinging);
+        let ahead = wrap_degrees(look - turned);
+        let cap = if ahead.abs() > 15.0 && self.living_entity.is_blocking() {
+            15.0
+        } else {
+            50.0
+        };
+        entity.body_yaw.store(limit_head_turn(turned, ahead, cap));
     }
 
     fn kick_invalid_movement(&self) {
@@ -489,6 +509,31 @@ impl Player {
     }
 }
 
+/// Vanilla `LivingEntity` chooses a torso direction from a tick's physical motion,
+/// retaining idle orientation and allowing the head to turn separately.
+fn body_turn(body: f32, look: f32, movement: Vector3<f64>, swinging: bool) -> f32 {
+    let horizontal_squared = movement.x.mul_add(movement.x, movement.z * movement.z) as f32;
+    let desired = if swinging {
+        look
+    } else if horizontal_squared > 0.002_500_000_2 {
+        let walking = movement.z.atan2(movement.x).to_degrees() as f32 - 90.0;
+        let angle = (wrap_degrees(look) - walking).abs();
+        if angle > 95.0 && angle < 265.0 {
+            walking - 180.0
+        } else {
+            walking
+        }
+    } else {
+        body
+    };
+    body + wrap_degrees(desired - body) * 0.3
+}
+
+fn limit_head_turn(body: f32, ahead: f32, cap: f32) -> f32 {
+    let correction = ahead - ahead.clamp(-cap, cap);
+    wrap_degrees(body + correction)
+}
+
 fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
     Vector3::new(
         pos.x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
@@ -500,5 +545,33 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
 fn dismount_if_riding(entity: &crate::entity::Entity) {
     if let Some(vehicle) = entity.get_vehicle() {
         vehicle.get_entity().remove_passenger(entity.entity_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Vector3, body_turn, limit_head_turn, wrap_degrees};
+
+    #[test]
+    fn body_follows_motion_but_not_an_independent_head() {
+        let south = Vector3::new(0.0, 0.0, 0.12);
+        let turned = body_turn(0.0, -80.0, south, false);
+        let head_offset = wrap_degrees(-80.0 - turned);
+        assert!((limit_head_turn(turned, head_offset, 50.0) + 30.0).abs() < f32::EPSILON);
+        assert!((limit_head_turn(turned, head_offset, 15.0) + 65.0).abs() < f32::EPSILON);
+        assert!((body_turn(-30.0, -80.0, Vector3::default(), false) + 30.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn body_preserves_wraparound_backpedaling_and_swing_precedence() {
+        let north = Vector3::new(0.0, 0.0, -0.12);
+        let turned = body_turn(0.0, 0.0, north, false);
+        assert!(turned.abs() < f32::EPSILON);
+        let swung = body_turn(-30.0, -80.0, north, true);
+        assert!((swung + 45.0).abs() < f32::EPSILON);
+        assert!(
+            (limit_head_turn(170.0, wrap_degrees(-135.0 - 170.0), 50.0) - 175.0).abs()
+                < f32::EPSILON
+        );
     }
 }
