@@ -4367,36 +4367,45 @@ impl LivingEntity {
         false
     }
 
-    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
-    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn apply_item_blocking(
+    /// Test the same active item and source that native incoming damage would use.
+    ///
+    /// This has no wear, statistics, sound, cooldown or blocking-hook side effects.
+    pub fn would_block_damage(
         &self,
         caller: &dyn EntityBase,
-        world: &crate::world::World,
         damage_type: &DamageType,
         amount: f32,
         position: Option<Vector3<f64>>,
-        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
-    ) -> f32 {
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.resolve_blocking_item(caller, damage_type, amount, position, source)
+            .is_some()
+    }
+
+    fn resolve_blocking_item(
+        &self,
+        caller: &dyn EntityBase,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+    ) -> Option<(Hand, ItemStack, f32, Vector3<f64>)> {
         if amount <= 0.0 || !self.is_blocking() {
-            return 0.0;
+            return None;
         }
         if source.is_some_and(|src| {
             src.cast_any()
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
         }) {
-            return 0.0;
+            return None;
         }
 
         let active_hand = *self
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(hand) = active_hand else {
-            return 0.0;
-        };
+        let hand = active_hand?;
         let held = self.get_stack_in_hand(caller, hand);
         if held.is_empty()
             || !self
@@ -4406,18 +4415,16 @@ impl LivingEntity {
                 .as_ref()
                 .is_some_and(|active| held.are_items_and_components_equal(active))
         {
-            return 0.0;
+            return None;
         }
-        let Some(blocks_attacks) = held.get_data_component::<BlocksAttacksImpl>() else {
-            return 0.0;
-        };
+        let blocks_attacks = held.get_data_component::<BlocksAttacksImpl>()?;
 
         if blocks_attacks
             .bypassed_by
             .as_ref()
             .is_some_and(|bypassed| bypassed.contains(damage_type))
         {
-            return 0.0;
+            return None;
         }
 
         let player_pos = self.entity.pos.load();
@@ -4437,9 +4444,31 @@ impl LivingEntity {
 
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
         if damage_blocked <= 0.0 {
-            return 0.0;
+            return None;
         }
+        Some((hand, held, damage_blocked, player_pos))
+    }
 
+    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
+    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn apply_item_blocking(
+        &self,
+        caller: &dyn EntityBase,
+        world: &crate::world::World,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
+    ) -> f32 {
+        let Some((hand, held, damage_blocked, player_pos)) =
+            self.resolve_blocking_item(caller, damage_type, amount, position, source)
+        else {
+            return 0.0;
+        };
+        let Some(blocks_attacks) = held.get_data_component::<BlocksAttacksImpl>() else {
+            return 0.0;
+        };
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
         let disable_ticks = blocks_attacks
             .disable_blocking_for_ticks(Self::attacker_shield_disable_seconds(damage_type, source));
