@@ -826,18 +826,39 @@ impl BundleContentsImpl {
         true
     }
 
-    pub fn try_extract(&mut self) -> Option<crate::item_stack::ItemStack> {
+    fn extraction_index(&self) -> Option<usize> {
         if self.items.is_empty() {
-            return None;
-        }
-        let remove_index = if self.index_is_outside_allowed_bounds(self.selected_item) {
-            0
+            None
+        } else if self.index_is_outside_allowed_bounds(self.selected_item) {
+            Some(0)
         } else {
-            self.selected_item as usize
-        };
-        let removed = self.items.remove(remove_index);
+            Some(self.selected_item as usize)
+        }
+    }
+
+    pub fn try_extract(&mut self) -> Option<crate::item_stack::ItemStack> {
+        let index = self.extraction_index()?;
+        let removed = self.items.remove(index);
         self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
         Some(removed)
+    }
+
+    /// The receiver returns the part of the selected stack it did not take.
+    /// That part retains its old index even if current rules prohibit newly
+    /// inserting this item. A refused extraction is not a new insertion.
+    pub fn move_selected_into(
+        &mut self,
+        receive: impl FnOnce(crate::item_stack::ItemStack) -> crate::item_stack::ItemStack,
+    ) {
+        let Some(index) = self.extraction_index() else {
+            return;
+        };
+        let remainder = receive(self.items.remove(index));
+        if remainder.is_empty() {
+            self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
+        } else {
+            self.items.insert(index, remainder);
+        }
     }
 }
 impl DataComponentImpl for BundleContentsImpl {
