@@ -79,7 +79,7 @@ pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
     CRAFTING_FINISHER.set(finisher).is_ok()
 }
 
-/// Disposition for an already matched native shaped recipe.
+/// Disposition for an already matched ordinary native crafting recipe.
 pub enum MatchedPaidCraft {
     Ordinary,
     Rejected,
@@ -173,8 +173,10 @@ fn finish_dynamic(
     else {
         return true;
     };
-    if matches!(recipe, OwnedCraftingRecipe::Shaped { .. })
-        && native_paid_preview_allowed(inventory)
+    if matches!(
+        recipe,
+        OwnedCraftingRecipe::Shaped { .. } | OwnedCraftingRecipe::Shapeless { .. }
+    ) && native_paid_preview_allowed(inventory)
         && let Some(finish) = MATCHED_PAID_CRAFTING.get()
     {
         match finish(id, inventory, result) {
