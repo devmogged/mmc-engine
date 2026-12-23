@@ -16,11 +16,12 @@ use pumpkin_world::world_info::{
     MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, data_files::minecraft_data_dir,
 };
 
-use super::{MapData, MapDecoration};
+use super::{MAX_MAP_MARKERS, MapData, MapDecoration, MapOverlay};
+use pumpkin_util::math::position::BlockPos;
 
 const COLORS: usize = 128 * 128;
 const DECORATIONS: &str = "pumpkin:decorations";
-const MAX_DECORATIONS: usize = 256;
+const OVERLAYS: &str = "moddedmc:map_overlays";
 
 pub(super) struct MapStorage {
     directory: PathBuf,
@@ -138,14 +139,28 @@ fn decode(data: &NbtCompound) -> Option<MapData> {
         .get_list(DECORATIONS)
         .unwrap_or_default()
         .iter()
-        .take(MAX_DECORATIONS)
+        .take(MAX_MAP_MARKERS)
         .filter_map(decode_decoration)
+        .collect();
+    map.overlays = data
+        .get_list(OVERLAYS)
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_MAP_MARKERS)
+        .filter_map(decode_overlay)
         .collect();
     // Keep vanilla banner/frame data and mod fields we don't interpret.
     for (name, tag) in &data.child_tags {
         if !matches!(
             name.as_ref(),
-            "dimension" | "xCenter" | "zCenter" | "scale" | "locked" | "colors" | DECORATIONS
+            "dimension"
+                | "xCenter"
+                | "zCenter"
+                | "scale"
+                | "locked"
+                | "colors"
+                | DECORATIONS
+                | OVERLAYS
         ) {
             map.extra.put(name, tag.clone());
         }
@@ -174,6 +189,48 @@ fn decode_decoration(tag: &NbtTag) -> Option<MapDecoration> {
     })
 }
 
+fn decode_overlay(tag: &NbtTag) -> Option<MapOverlay> {
+    let NbtTag::Compound(tag) = tag else {
+        return None;
+    };
+    let &[sx, sy, sz] = tag.get_int_array("source")? else {
+        return None;
+    };
+    let &[x, y, z] = tag.get_int_array("anchor")? else {
+        return None;
+    };
+    let marker = MapOverlay {
+        kind: tag.get_string("kind")?.to_owned(),
+        source: BlockPos::new(sx, sy, sz),
+        anchor: BlockPos::new(x, y, z),
+        caption: tag.get_string("caption")?.to_owned(),
+    };
+    marker.valid().then_some(marker)
+}
+
+fn encode_overlay(marker: &MapOverlay) -> NbtTag {
+    let mut tag = NbtCompound::new();
+    tag.put_string("kind", marker.kind.clone());
+    tag.put(
+        "source",
+        NbtTag::IntArray(vec![
+            marker.source.0.x,
+            marker.source.0.y,
+            marker.source.0.z,
+        ]),
+    );
+    tag.put(
+        "anchor",
+        NbtTag::IntArray(vec![
+            marker.anchor.0.x,
+            marker.anchor.0.y,
+            marker.anchor.0.z,
+        ]),
+    );
+    tag.put_string("caption", marker.caption.clone());
+    NbtTag::Compound(tag)
+}
+
 pub(super) fn encode(map: &MapData) -> NbtCompound {
     let mut data = map.extra.clone();
     data.put_string("dimension", map.dimension.clone());
@@ -193,7 +250,7 @@ pub(super) fn encode(map: &MapData) -> NbtCompound {
         DECORATIONS,
         map.decorations
             .iter()
-            .take(MAX_DECORATIONS)
+            .take(MAX_MAP_MARKERS)
             .filter_map(|marker| {
                 let icon = MapDecorationType::from_id(u32::try_from(marker.icon_type).ok()?)?;
                 let mut tag = NbtCompound::new();
@@ -208,6 +265,9 @@ pub(super) fn encode(map: &MapData) -> NbtCompound {
             })
             .collect(),
     );
+    if !map.overlays.is_empty() {
+        data.put_list(OVERLAYS, map.overlays.iter().map(encode_overlay).collect());
+    }
     data
 }
 
@@ -225,8 +285,14 @@ mod tests {
         let mut data = original.lock().unwrap_or_else(PoisonError::into_inner);
         data.locked = true;
         data.set_color(17, 42, 187);
-        data.dirty = false;
         data.extra.put_string("example:owner_tag", "keep me".into());
+        let overlay = MapOverlay {
+            kind: "example:waypoint".into(),
+            source: BlockPos::new(-127, 100, 65),
+            anchor: BlockPos::new(-114, 100, 46),
+            caption: "Quarry Station".into(),
+        };
+        assert!(data.toggle_overlay(overlay.clone()));
         data.decorations.push(MapDecoration {
             icon_type: 2,
             x: -29,
@@ -249,10 +315,24 @@ mod tests {
         assert_eq!((data.center_x, data.center_z, data.scale), (-128, 64, 2));
         assert_eq!(data.dimension, "minecraft:overworld");
         assert!(data.locked);
-        assert!(data.dirty);
+        assert_eq!(data.raster_revision(), 0);
         assert_eq!(data.colors[42 * 128 + 17], 187);
         assert_eq!(data.extra.get_string("example:owner_tag"), Some("keep me"));
         assert_eq!(data.decorations[0].display_name.as_deref(), Some("Quarry"));
+        assert_eq!(data.overlays, vec![overlay.clone()]);
+        let icon = data.overlay_icons().next().expect("marker is visible");
+        assert_eq!((icon.x, icon.z, icon.direction), (7, -8, 0));
+        assert_eq!(
+            icon.display_name
+                .as_ref()
+                .and_then(|caption| caption.0.style.insertion.as_deref()),
+            Some("moddedmc:map_overlay/example:waypoint"),
+        );
+        drop(data);
+        let mut data = recovered.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(data.toggle_overlay(overlay));
+        assert!(data.overlay_icons().next().is_none());
+        drop(data);
         Ok(())
     }
 }

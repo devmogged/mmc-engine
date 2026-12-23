@@ -8027,6 +8027,8 @@ impl Player {
                             }
                         }));
 
+                        icons.extend(map_data.overlay_icons());
+
                         let data = send_raster.then(|| MapPatch {
                             columns: 128,
                             rows: 128,
