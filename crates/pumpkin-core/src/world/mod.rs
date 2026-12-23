@@ -11168,6 +11168,11 @@ impl World {
         if tool.is_empty()
             || !Arc::ptr_eq(self, &player.world())
             || !self.is_in_build_limit(*position)
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_block(position.0.x, position.0.z)
             || self.get_block_state_id_if_loaded(position) != Some(expected)
         {
             return None;
