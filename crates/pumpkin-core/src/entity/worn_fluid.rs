@@ -12,7 +12,7 @@ pub enum FluidTravelPhase {
     LavaAfterMove,
 }
 
-/// Instantaneous native movement. A rule may change velocity and on_ground only.
+/// Instantaneous native movement. A rule may change velocity and `on_ground` only.
 pub struct WornFluidMotion {
     pub phase: FluidTravelPhase,
     pub velocity: Vector3<f64>,

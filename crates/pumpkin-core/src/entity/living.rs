@@ -101,8 +101,9 @@ pub(super) fn armor_set_grants_fire_immunity(living: &LivingEntity) -> bool {
         EquipmentSlot::LEGS,
         EquipmentSlot::FEET,
     ];
-    let [head, chest, legs, feet] = slots.map(|slot| equipment.equipment.get(&slot));
-    let (Some(head), Some(chest), Some(legs), Some(feet)) = (head, chest, legs, feet) else {
+    let [Some(head), Some(chest), Some(legs), Some(feet)] =
+        slots.map(|slot| equipment.equipment.get(&slot))
+    else {
         return false;
     };
     let armor = [head.clone(), chest.clone(), legs.clone(), feet.clone()];
