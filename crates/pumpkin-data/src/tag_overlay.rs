@@ -522,6 +522,19 @@ pub fn contains_static(key: RegistryKey, id: u16, tag: &'static str) -> bool {
     lookup_static(key, id, tag, false)
 }
 
+/// Whether an ordinary roll can acquire this enchantment on a plain Book.
+/// This does not restrict eligible equipment, existing stored enchantments,
+/// explicit enchantment commands or anvil transfers.
+#[inline]
+#[must_use]
+pub fn allows_book_acquisition(enchantment: u16) -> bool {
+    !contains_static(
+        RegistryKey::Enchantment,
+        enchantment,
+        "moddedmc:enchanting/no_plain_book_acquisition",
+    )
+}
+
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
 #[must_use]
 pub fn members(key: RegistryKey, tag: &str) -> Vec<u16> {
