@@ -2,8 +2,8 @@
 //! entity lifecycle gate and must finish the durable decision before returning.
 use super::{BlockFlags, World, block_entity_nbt};
 use crate::block::entities::{
-    BlockEntity, barrel::BarrelBlockEntity, content::ContentBlockEntity,
-    jukebox::JukeboxBlockEntity,
+    BlockEntity, barrel::BarrelBlockEntity, campfire::CampfireBlockEntity,
+    content::ContentBlockEntity, jukebox::JukeboxBlockEntity,
 };
 use pumpkin_data::block_properties::{BarrelLikeProperties, JukeboxLikeProperties};
 use pumpkin_data::item_stack::ItemStack;
@@ -23,6 +23,7 @@ thread_local! {
 
 pub struct BlockEntityTickCheckpoint<'a> {
     _guard: Option<std::sync::MutexGuard<'a, ()>>,
+    world: &'a World,
 }
 
 struct SerialBlockEntityScope(*const World);
@@ -65,6 +66,7 @@ pub struct BlockCellCheckpoint<'a> {
     allow_mounted_capture: bool,
     barrel: Option<MountedBarrelCapture>,
     jukebox: Option<JukeboxCheckpoint>,
+    campfire: Option<Arc<dyn BlockEntity>>,
 }
 
 struct JukeboxCheckpoint {
@@ -142,10 +144,14 @@ impl World {
     /// inventory. The serial tail already owns the fence on this thread.
     pub fn try_block_entity_tick_checkpoint(&self) -> Option<BlockEntityTickCheckpoint<'_>> {
         if SERIAL_BLOCK_ENTITY_WORLD.with(|active| active.get() == std::ptr::from_ref(self)) {
-            return Some(BlockEntityTickCheckpoint { _guard: None });
+            return Some(BlockEntityTickCheckpoint {
+                _guard: None,
+                world: self,
+            });
         }
         Some(BlockEntityTickCheckpoint {
             _guard: Some(self.block_entity_tick_gate.try_lock().ok()?),
+            world: self,
         })
     }
 
@@ -269,6 +275,7 @@ impl World {
                 allow_mounted_capture,
                 barrel: None,
                 jukebox: None,
+                campfire: None,
             })
             .collect::<Vec<_>>();
         let result = operation(&mut checkpoints);
@@ -435,6 +442,7 @@ impl World {
                         allow_mounted_capture: false,
                         barrel: None,
                         jukebox: None,
+                        campfire: None,
                     };
                     let result = operation(&mut checkpoint);
                     (
@@ -516,8 +524,12 @@ impl BlockCellCheckpoint<'_> {
                 .map_or(0, ContentBlockEntity::incarnation);
             (incarnation, Some(block_entity_nbt(live.as_ref())))
         });
+        let admitted_campfire = self.campfire.is_some()
+            && entity.as_ref().is_some_and(|tag| {
+                CampfireBlockEntity::valid_waterlogging_image(state, self.position, tag)
+            });
         if records.get(&self.position) != entity.as_ref()
-            || !valid_entity(state, self.position, entity.as_ref())
+            || !(admitted_campfire || valid_entity(state, self.position, entity.as_ref()))
         {
             return None;
         }
@@ -677,6 +689,75 @@ impl BlockCellCheckpoint<'_> {
         ))
     }
 
+    /// Snapshot the native cooking inventory and timers under the tick and cell
+    /// fences. The settlement may only wet this same Campfire and retain this Arc.
+    pub fn prepare_campfire_waterlogging(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        before: BlockStateId,
+        after: BlockStateId,
+    ) -> Option<BlockCellSnapshot> {
+        if !std::ptr::eq(tick_gate.world, self.world)
+            || self.campfire.is_some()
+            || self.state() != Some(before)
+            || CampfireBlockEntity::waterlogged_state(before) != Some(after)
+            || self
+                .world
+                .custom_block_entity_data
+                .contains_key(&self.position)
+        {
+            return None;
+        }
+        let chunk_pos = self.position.chunk_position();
+        let mut records = self.chunk.pending_block_entities.lock().ok()?;
+        let live = self.world.block_entities.get(&chunk_pos)?;
+        let original = live.get(&self.position)?;
+        original.as_any().downcast_ref::<CampfireBlockEntity>()?;
+        let ticking = self.world.tickable_block_entities.get(&chunk_pos)?;
+        if !Arc::ptr_eq(ticking.get(&self.position)?, original) || Arc::strong_count(original) != 2
+        {
+            return None;
+        }
+        let image = block_entity_nbt(original.as_ref());
+        if !CampfireBlockEntity::valid_waterlogging_image(before, self.position, &image) {
+            return None;
+        }
+        if let Some(saved) = records.get(&self.position)
+            && saved != &image
+        {
+            // Native cooking ticks dirty the chunk without rewriting its last
+            // record until needed. Only elapsed cooking progress may lag.
+            let mut synced = saved.clone();
+            synced.put("CookingTimes", image.get("CookingTimes")?.clone());
+            if synced != image {
+                return None;
+            }
+        }
+        if records.get(&self.position) != Some(&image) {
+            records.insert(self.position, image.clone());
+            self.chunk.mark_dirty(true);
+        }
+        self.campfire = Some(Arc::clone(original));
+        Some(BlockCellSnapshot {
+            state: before,
+            incarnation: 0,
+            entity: Some(image),
+        })
+    }
+
+    fn keeps_campfire(
+        &self,
+        expected: &BlockCellSnapshot,
+        state: BlockStateId,
+        entity: Option<&NbtCompound>,
+    ) -> bool {
+        self.campfire.is_some()
+            && expected.incarnation == 0
+            && expected.entity.is_some()
+            && expected.entity.as_ref() == entity
+            && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
+    }
+
     /// Flush the pinned chunk and await region durability. The caller holds
     /// the checkpoint until the corresponding archive/player publication.
     pub async fn flush(&self) -> Result<(), String> {
@@ -698,15 +779,18 @@ impl BlockCellCheckpoint<'_> {
             .jukebox
             .as_ref()
             .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
+        let campfire_fill = self.keeps_campfire(expected, state, entity);
         self.snapshot().as_ref() == Some(expected)
-            && valid_entity(state, self.position, entity)
+            && (campfire_fill || valid_entity(state, self.position, entity))
+            && (self.campfire.is_none() || campfire_fill)
             && (self.barrel.is_none() || mounted_barrel_removal)
             && (self.jukebox.is_none() || jukebox_change)
             // Other settlements never replace an existing native inventory.
             && (expected.incarnation != 0
                 || expected.entity.is_none()
                 || self.barrel.is_some() && mounted_barrel_removal
-                || jukebox_change)
+                || jukebox_change
+                || campfire_fill)
     }
 
     fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
@@ -717,6 +801,10 @@ impl BlockCellCheckpoint<'_> {
                 .jukebox
                 .as_ref()
                 .is_none_or(|jukebox| live.is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
+            && self
+                .campfire
+                .as_ref()
+                .is_none_or(|campfire| live.is_some_and(|live| Arc::ptr_eq(campfire, live)))
     }
 
     /// Apply an exact cell image after the journal decision. This only
@@ -759,7 +847,9 @@ impl BlockCellCheckpoint<'_> {
                 _ => return false,
             }
         } else {
-            let next: Option<Arc<dyn BlockEntity>> = if let Some(saved) = entity {
+            let next: Option<Arc<dyn BlockEntity>> = if self.campfire.is_some() {
+                None
+            } else if let Some(saved) = entity {
                 if let Some(kind) = custom_kind(state) {
                     Some(Arc::new(ContentBlockEntity::from_saved(
                         kind,
@@ -793,21 +883,23 @@ impl BlockCellCheckpoint<'_> {
             {
                 return false;
             }
-            entities.remove(&self.position);
-            if let Some(barrel) = &mut self.barrel {
-                barrel.removed = true;
-            }
-            self.world
-                .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
-            if let Some(next) = next {
-                entities.insert(self.position, next);
+            if self.campfire.is_none() {
+                entities.remove(&self.position);
+                if let Some(barrel) = &mut self.barrel {
+                    barrel.removed = true;
+                }
+                self.world
+                    .sync_tickable_block_entity(chunk_pos, self.position, next.as_ref());
+                if let Some(next) = next {
+                    entities.insert(self.position, next);
+                }
+                self.world.clear_block_entity_metadata(&self.position);
             }
             if let Some(saved) = entity {
                 pending.insert(self.position, saved.clone());
             } else {
                 pending.remove(&self.position);
             }
-            self.world.clear_block_entity_metadata(&self.position);
             self.transition = Some((expected.state, state));
             self.chunk
                 .light_populated
