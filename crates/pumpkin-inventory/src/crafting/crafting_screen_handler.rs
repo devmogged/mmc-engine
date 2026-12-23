@@ -200,6 +200,7 @@ pub struct ResultSlot {
     /// when the player selected it. Never persist an ordinal across grid edits.
     selection: Mutex<Option<CraftingChoice>>,
     recipe_owner: Option<Arc<PlayerInventory>>,
+    native_player_grid: bool,
     /// Zero means either no reliable recipe revision or a cache that must be
     /// regenerated. The server's recipe catalog starts with revision one.
     cached_recipe_revision: AtomicU64,
@@ -1584,11 +1585,13 @@ impl ResultSlot {
             recipe_provider: provider,
             selection: Mutex::new(None),
             recipe_owner: None,
+            native_player_grid: false,
             cached_recipe_revision: AtomicU64::new(0),
         }
     }
 
-    fn with_recipe_owner(mut self, owner: Option<&Arc<PlayerInventory>>) -> Self {
+    fn for_player_grid(mut self, owner: Option<&Arc<PlayerInventory>>) -> Self {
+        self.native_player_grid = true;
         self.recipe_owner = owner.cloned();
         self
     }
@@ -1646,7 +1649,7 @@ impl ResultSlot {
     }
 
     fn recipe_at(&self, ordinal: usize) -> Option<(Option<String>, RecipeResult)> {
-        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let mut current = 0;
         let mut selected = None;
         for_each_matching_crafting_recipe(
@@ -1710,7 +1713,7 @@ impl ResultSlot {
         *self
             .result
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (output, recipe.paid_preview);
         self.cached_recipe_revision
             .store(revision_after.unwrap_or(0), Ordering::Release);
         true
@@ -1813,7 +1816,7 @@ impl ResultSlot {
     }
 
     fn find_preferred_recipe(&self, preferred: &str) -> Option<PreferredRecipe> {
-        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let mut first = None;
         let mut matched = None;
         let mut ordinal = 0;
@@ -1837,7 +1840,7 @@ impl ResultSlot {
     }
 
     fn match_recipe(&self) -> Option<RecipeResult> {
-        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let grid = self.grid_snapshot();
         let selected = {
             let mut choice = self
@@ -2056,7 +2059,7 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
     ) -> Arc<ResultSlot> {
         let owner = recipe_result_cycling_enabled().then_some(player_inventory);
         let result_slot =
-            Arc::new(ResultSlot::new(crafing_inventory.clone(), provider).with_recipe_owner(owner));
+            Arc::new(ResultSlot::new(crafing_inventory.clone(), provider).for_player_grid(owner));
         self.add_slot(result_slot.clone());
         let width = crafing_inventory.get_width();
         let height = crafing_inventory.get_height();
