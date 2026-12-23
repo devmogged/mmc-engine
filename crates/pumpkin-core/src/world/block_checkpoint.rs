@@ -2,8 +2,12 @@
 //! entity lifecycle gate and must finish the durable decision before returning.
 use super::{BlockFlags, World, block_entity_nbt};
 use crate::block::entities::{
-    BlockEntity, barrel::BarrelBlockEntity, campfire::CampfireBlockEntity,
-    content::ContentBlockEntity, dispenser::DispenserBlockEntity, dropper::DropperBlockEntity,
+    BlockEntity,
+    barrel::BarrelBlockEntity,
+    campfire::{CampfireBlockEntity, CookingOffer},
+    content::ContentBlockEntity,
+    dispenser::DispenserBlockEntity,
+    dropper::DropperBlockEntity,
     jukebox::JukeboxBlockEntity,
 };
 use pumpkin_data::block_properties::{BarrelLikeProperties, JukeboxLikeProperties};
@@ -67,7 +71,18 @@ pub struct BlockCellCheckpoint<'a> {
     allow_mounted_capture: bool,
     mounted_inventory: Option<MountedInventoryCapture>,
     jukebox: Option<JukeboxCheckpoint>,
-    campfire: Option<Arc<dyn BlockEntity>>,
+    campfire: Option<CampfireCheckpoint>,
+}
+
+struct CampfireCheckpoint {
+    original: Arc<dyn BlockEntity>,
+    input: Option<CampfireInput>,
+}
+
+struct CampfireInput {
+    offer: CookingOffer,
+    stack: ItemStack,
+    image: NbtCompound,
 }
 
 struct JukeboxCheckpoint {
@@ -733,10 +748,56 @@ impl BlockCellCheckpoint<'_> {
         before: BlockStateId,
         after: BlockStateId,
     ) -> Option<BlockCellSnapshot> {
+        if CampfireBlockEntity::waterlogged_state(before) != Some(after) {
+            return None;
+        }
+        self.pin_campfire(tick_gate, before)
+    }
+
+    /// Plan a single real cooking ingredient without allowing a caller-supplied
+    /// Campfire image. The same checkpoint also pins the original cooking data.
+    pub fn prepare_campfire_input(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        state: BlockStateId,
+        stack: &ItemStack,
+    ) -> Option<(BlockCellSnapshot, BlockCellSnapshot)> {
+        let before = self.pin_campfire(tick_gate, state)?;
+        let pin = self.campfire.as_mut()?;
+        let campfire = pin
+            .original
+            .as_any()
+            .downcast_ref::<CampfireBlockEntity>()?;
+        let offer = campfire.cooking_offer(self.world, stack)?;
+        let planned = CampfireBlockEntity::from_nbt(before.entity.as_ref()?, self.position);
+        if !planned.apply_cooking_offer(offer, stack) {
+            return None;
+        }
+        let image = block_entity_nbt(&planned);
+        pin.input = Some(CampfireInput {
+            offer,
+            stack: stack.clone(),
+            image: image.clone(),
+        });
+        Some((
+            before,
+            BlockCellSnapshot {
+                state,
+                incarnation: 0,
+                entity: Some(image),
+            },
+        ))
+    }
+
+    fn pin_campfire(
+        &mut self,
+        tick_gate: &BlockEntityTickCheckpoint<'_>,
+        before: BlockStateId,
+    ) -> Option<BlockCellSnapshot> {
         if !std::ptr::eq(tick_gate.world, self.world)
             || self.campfire.is_some()
             || self.state() != Some(before)
-            || CampfireBlockEntity::waterlogged_state(before) != Some(after)
+            || !CampfireBlockEntity::is_campfire(before)
             || self
                 .world
                 .custom_block_entity_data
@@ -773,7 +834,10 @@ impl BlockCellCheckpoint<'_> {
             records.insert(self.position, image.clone());
             self.chunk.mark_dirty(true);
         }
-        self.campfire = Some(Arc::clone(original));
+        self.campfire = Some(CampfireCheckpoint {
+            original: Arc::clone(original),
+            input: None,
+        });
         Some(BlockCellSnapshot {
             state: before,
             incarnation: 0,
@@ -781,17 +845,24 @@ impl BlockCellCheckpoint<'_> {
         })
     }
 
-    fn keeps_campfire(
+    fn admits_campfire(
         &self,
         expected: &BlockCellSnapshot,
         state: BlockStateId,
         entity: Option<&NbtCompound>,
     ) -> bool {
-        self.campfire.is_some()
-            && expected.incarnation == 0
-            && expected.entity.is_some()
-            && expected.entity.as_ref() == entity
-            && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
+        let Some(campfire) = &self.campfire else {
+            return false;
+        };
+        if expected.incarnation != 0 || expected.entity.is_none() {
+            return false;
+        }
+        if let Some(input) = &campfire.input {
+            expected.state == state && entity == Some(&input.image)
+        } else {
+            expected.entity.as_ref() == entity
+                && CampfireBlockEntity::waterlogged_state(expected.state) == Some(state)
+        }
     }
 
     /// Flush the pinned chunk and await region durability. The caller holds
@@ -815,10 +886,10 @@ impl BlockCellCheckpoint<'_> {
             .jukebox
             .as_ref()
             .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
-        let campfire_fill = self.keeps_campfire(expected, state, entity);
+        let campfire_edit = self.admits_campfire(expected, state, entity);
         self.snapshot().as_ref() == Some(expected)
-            && (campfire_fill || valid_entity(state, self.position, entity))
-            && (self.campfire.is_none() || campfire_fill)
+            && (campfire_edit || valid_entity(state, self.position, entity))
+            && (self.campfire.is_none() || campfire_edit)
             && (self.mounted_inventory.is_none() || mounted_inventory_removal)
             && (self.jukebox.is_none() || jukebox_change)
             // Other settlements never replace an existing native inventory.
@@ -826,7 +897,7 @@ impl BlockCellCheckpoint<'_> {
                 || expected.entity.is_none()
                 || self.mounted_inventory.is_some() && mounted_inventory_removal
                 || jukebox_change
-                || campfire_fill)
+                || campfire_edit)
     }
 
     fn matches_reserved_entity(&self, live: Option<&Arc<dyn BlockEntity>>) -> bool {
@@ -837,10 +908,9 @@ impl BlockCellCheckpoint<'_> {
                 .jukebox
                 .as_ref()
                 .is_none_or(|jukebox| live.is_some_and(|live| Arc::ptr_eq(&jukebox.original, live)))
-            && self
-                .campfire
-                .as_ref()
-                .is_none_or(|campfire| live.is_some_and(|live| Arc::ptr_eq(campfire, live)))
+            && self.campfire.as_ref().is_none_or(|campfire| {
+                live.is_some_and(|live| Arc::ptr_eq(&campfire.original, live))
+            })
     }
 
     /// Apply an exact cell image after the journal decision. This only
@@ -866,16 +936,28 @@ impl BlockCellCheckpoint<'_> {
         if expected.state == state {
             match (expected.entity.as_ref(), entity) {
                 (Some(before), Some(after)) => {
-                    let Some(custom) = entities
-                        .get(&self.position)
-                        .and_then(|live| live.as_any().downcast_ref::<ContentBlockEntity>())
-                    else {
+                    let Some(live) = entities.get(&self.position) else {
                         return false;
                     };
-                    if custom.incarnation() != expected.incarnation
-                        || custom.compare_data(before, after).is_none()
+                    if let Some(input) = self.campfire.as_ref().and_then(|plan| plan.input.as_ref())
                     {
-                        return false;
+                        let Some(campfire) = live.as_any().downcast_ref::<CampfireBlockEntity>()
+                        else {
+                            return false;
+                        };
+                        if !campfire.apply_cooking_offer(input.offer, &input.stack) {
+                            return false;
+                        }
+                    } else {
+                        let Some(custom) = live.as_any().downcast_ref::<ContentBlockEntity>()
+                        else {
+                            return false;
+                        };
+                        if custom.incarnation() != expected.incarnation
+                            || custom.compare_data(before, after).is_none()
+                        {
+                            return false;
+                        }
                     }
                     pending.insert(self.position, after.clone());
                 }

@@ -26,6 +26,13 @@ pub struct CampfireBlockEntity {
     pub cooking_total_times: [AtomicI32; Self::SLOT_COUNT],
 }
 
+/// A native one-item cooking offer; only the pinned Campfire may apply it.
+#[derive(Clone, Copy)]
+pub(crate) struct CookingOffer {
+    slot: usize,
+    ticks: i32,
+}
+
 impl BlockEntity for CampfireBlockEntity {
     fn resource_location(&self) -> &'static str {
         Self::ID
@@ -251,6 +258,42 @@ impl CampfireBlockEntity {
             cooking_times: std::array::from_fn(|_| AtomicI32::new(0)),
             cooking_total_times: std::array::from_fn(|_| AtomicI32::new(0)),
         }
+    }
+
+    /// Admission for one automation-paid stack, using the live cooking recipe.
+    #[must_use]
+    pub fn accepts_cooking_input(&self, world: &World, stack: &ItemStack) -> bool {
+        self.cooking_offer(world, stack).is_some()
+    }
+
+    pub(crate) fn cooking_offer(&self, world: &World, stack: &ItemStack) -> Option<CookingOffer> {
+        if stack.is_empty() || stack.item_count != 1 {
+            return None;
+        }
+        let recipe = cooking_recipe(world, stack.item, CookingRecipeKind::CampfireCooking)?;
+        let slot = self.items.iter().position(|cell| {
+            cell.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        })?;
+        Some(CookingOffer {
+            slot,
+            ticks: recipe.ticks,
+        })
+    }
+
+    /// Set exactly the reserved free native slot and its first-tick timer.
+    pub(crate) fn apply_cooking_offer(&self, offer: CookingOffer, stack: &ItemStack) -> bool {
+        let mut slot = self.items[offer.slot]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !slot.is_empty() {
+            return false;
+        }
+        *slot = stack.clone();
+        self.cooking_times[offer.slot].store(0, Ordering::Relaxed);
+        self.cooking_total_times[offer.slot].store(offer.ticks, Ordering::Relaxed);
+        true
     }
 
     /// Vanilla waterlogging only changes this exact native block's state.
