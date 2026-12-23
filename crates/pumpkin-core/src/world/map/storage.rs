@@ -277,17 +277,16 @@ mod tests {
         let id = manager.next_map_id().ok_or("no map id")?;
         assert_eq!(id, 0);
         let map = manager.create_fresh_map(id, "minecraft:overworld".into(), 0.5, 3.5, 0);
-        {
-            let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
-            assert_eq!((data.center_x, data.center_z), (0, 0));
-            assert_eq!(
-                data.project_marker(BlockPos::new(3, 151, 0), 0.0),
-                Some((6, 0))
-            );
-            data.tracking_position = false;
-            data.unlimited_tracking = true;
-            data.set_color(17, 42, 187);
-        }
+        let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!((data.center_x, data.center_z), (0, 0));
+        assert_eq!(
+            data.project_marker(BlockPos::new(3, 151, 0), 0.0),
+            Some((6, 0))
+        );
+        data.tracking_position = false;
+        data.unlimited_tracking = true;
+        data.set_color(17, 42, 187);
+        drop(data);
         manager.save_dirty()?;
         assert_eq!(read_map_index(world.path())?, Some(id));
         let vanilla = read_map_data(world.path(), id)?.ok_or("missing vanilla map")?;
