@@ -18,7 +18,7 @@ pub mod test_loader;
 pub mod trade_loader;
 pub mod virtual_pack;
 
-pub use virtual_pack::DatapackArchive;
+pub use virtual_pack::{DatapackArchive, DatapackLoadMemo};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -2398,11 +2398,12 @@ fn merge_tag_entry(
 }
 
 fn pin_builtin_archives(packs: &mut [(String, BuiltinPackSource)]) {
+    let mut memo = DatapackLoadMemo::default();
     for (_, source) in packs {
         // The registry lock is already released. Select once before either parsing
         // path and retain this very same Arc in LoadedDatapack for later reads.
         if let BuiltinPackSource::Archive(archive) = source
-            && let Some(snapshot) = archive.snapshot_for_load()
+            && let Some(snapshot) = archive.snapshot_for_load(&mut memo)
         {
             *archive = snapshot;
         }
@@ -2429,7 +2430,7 @@ mod archive_snapshot_tests {
     struct Dynamic(AtomicU8);
 
     impl DatapackArchive for Dynamic {
-        fn snapshot_for_load(&self) -> Option<Arc<dyn DatapackArchive>> {
+        fn snapshot_for_load(&self, _: &mut DatapackLoadMemo) -> Option<Arc<dyn DatapackArchive>> {
             Some(Arc::new(Snapshot(self.0.load(Ordering::Relaxed))))
         }
 
@@ -2443,10 +2444,34 @@ mod archive_snapshot_tests {
     }
 
     fn archives(packs: &[(String, BuiltinPackSource)]) -> Vec<&Arc<dyn DatapackArchive>> {
-        packs.iter().map(|(_, source)| match source {
-            BuiltinPackSource::Archive(archive) => archive,
-            BuiltinPackSource::Dir(_) => panic!("expected archive fixture"),
-        }).collect()
+        packs
+            .iter()
+            .map(|(_, source)| match source {
+                BuiltinPackSource::Archive(archive) => archive,
+                BuiltinPackSource::Dir(_) => panic!("expected archive fixture"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_inputs_and_misses_are_captured_once_per_load() {
+        let mut memo = DatapackLoadMemo::default();
+        let key = "fixture:shared-config";
+        let miss = "fixture:missing-config";
+        let first = memo
+            .capture_bytes(key, || Some(Arc::from(b"first".as_slice())))
+            .unwrap();
+        assert!(memo.capture_bytes(miss, || None).is_none());
+        let not_read = || panic!("already captured for this load");
+        let same = memo.capture_bytes(key, not_read).unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        assert!(memo.capture_bytes(miss, not_read).is_none());
+        assert_eq!(
+            DatapackLoadMemo::default()
+                .capture_bytes(key, || Some(Arc::from(b"next".as_slice())))
+                .as_deref(),
+            Some(b"next".as_slice()),
+        );
     }
 
     #[test]
@@ -2454,8 +2479,14 @@ mod archive_snapshot_tests {
         let rewriting = Arc::new(Dynamic(AtomicU8::new(7)));
         let unchanged: Arc<dyn DatapackArchive> = Arc::new(Snapshot(42));
         let registered = [
-            ("dynamic".to_owned(), BuiltinPackSource::Archive(rewriting.clone())),
-            ("static".to_owned(), BuiltinPackSource::Archive(unchanged.clone())),
+            (
+                "dynamic".to_owned(),
+                BuiltinPackSource::Archive(rewriting.clone()),
+            ),
+            (
+                "static".to_owned(),
+                BuiltinPackSource::Archive(unchanged.clone()),
+            ),
         ];
         let mut old_generation = registered.clone();
         pin_builtin_archives(&mut old_generation);
