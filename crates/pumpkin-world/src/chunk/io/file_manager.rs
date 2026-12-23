@@ -988,7 +988,7 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
             statuses
         })
         .await
-        .unwrap_or_else(|_| match read {
+        .unwrap_or(match read {
             RegionRead::Metadata => statuses,
             RegionRead::Status => [None; CHUNK_COUNT],
         })
