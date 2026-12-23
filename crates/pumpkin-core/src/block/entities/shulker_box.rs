@@ -1,7 +1,6 @@
 use pumpkin_data::data_component_impl::ContainerImpl;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, fits_inside_container_items};
 use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -458,9 +457,7 @@ impl Inventory for ShulkerBoxBlockEntity {
     }
 
     fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
-        !stack
-            .item
-            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+        fits_inside_container_items(stack.item)
     }
 
     fn is_sided(&self) -> bool {

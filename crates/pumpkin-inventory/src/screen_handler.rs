@@ -1391,16 +1391,14 @@ pub trait ScreenHandler: Send + Sync {
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
                         if can_put
                             && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                            && let Some(extracted) = bundle.try_extract()
                         {
-                            let mut remainder = if slot.can_insert(&extracted) {
-                                slot.insert_stack(extracted)
-                            } else {
-                                extracted
-                            };
-                            if !remainder.is_empty() {
-                                bundle.try_insert(&mut remainder);
-                            }
+                            bundle.move_selected_into(|extracted| {
+                                if slot.can_insert(&extracted) {
+                                    slot.insert_stack(extracted)
+                                } else {
+                                    extracted
+                                }
+                            });
                         }
                         slot.mark_dirty();
                         return;

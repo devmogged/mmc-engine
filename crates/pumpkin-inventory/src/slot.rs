@@ -241,7 +241,7 @@ pub trait Slot: Send + Sync {
 /// A normal inventory slot.
 ///
 /// Just called `Slot` in vanilla Minecraft. This is the basic
-/// slot implementation with no special restrictions.
+/// slot implementation; self-filtering inventories can opt in to validation.
 pub struct NormalSlot {
     /// The inventory containing this slot.
     pub inventory: Arc<dyn Inventory>,
@@ -249,6 +249,7 @@ pub struct NormalSlot {
     pub index: usize,
     /// Protocol ID for this slot (assigned by screen handler).
     pub id: AtomicU8,
+    validate_inventory: bool,
 }
 
 impl NormalSlot {
@@ -262,7 +263,15 @@ impl NormalSlot {
             inventory,
             index,
             id: AtomicU8::new(0),
+            validate_inventory: false,
         }
+    }
+
+    /// Use the target inventory's insertion rule for cursor, swap and shift-click.
+    #[must_use]
+    pub const fn with_inventory_filter(mut self) -> Self {
+        self.validate_inventory = true;
+        self
     }
 }
 
@@ -277,6 +286,10 @@ impl Slot for NormalSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        !self.validate_inventory || self.inventory.is_valid_slot_for(self.index, stack)
     }
 
     fn mark_dirty(&self) {
