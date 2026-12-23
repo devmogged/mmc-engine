@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, atomic::Ordering},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 use crossbeam::atomic::AtomicCell;
@@ -51,21 +54,23 @@ pub struct AreaEffectCloudEntity {
     pub item_stack: Mutex<ItemStack>,
     /// Active potion effects as tuples: (`StatusEffect`, `duration_ticks`, `amplifier`, `ambient`, `show_particles`, `show_icon`)
     pub effects: Mutex<Vec<EffectEntry>>,
+    // Changing the radius also changes the hitbox and tracked data. Serialize
+    // those updates with bottle use, then release the guard before notifying observers.
     pub radius: Mutex<f32>,
-    pub duration: Mutex<i32>,
-    pub age: Mutex<i32>,
+    pub duration: AtomicI32,
+    pub age: AtomicI32,
     /// ticks between reapplications to the same entity
-    pub reapplication_delay: Mutex<i32>,
+    pub reapplication_delay: AtomicI32,
     /// map of `entity_id` -> ticks remaining until that entity can be affected again
     pub reapplication_map: Mutex<HashMap<i32, i32>>,
     /// linear radius change per tick
-    pub radius_on_tick: Mutex<f32>,
+    pub radius_on_tick: AtomicCell<f32>,
     /// radius change when an entity is affected
-    pub radius_on_use: Mutex<f32>,
+    pub radius_on_use: AtomicCell<f32>,
     /// duration change (ticks) when an entity is affected
-    pub duration_on_use: Mutex<i32>,
+    pub duration_on_use: AtomicI32,
     /// ticks to wait before the cloud becomes active and applies effects (grace period)
-    pub wait_time: Mutex<i32>,
+    pub wait_time: AtomicI32,
     pub owner: EntityReference,
     potion_duration_scale: AtomicCell<f32>,
     particle_power: AtomicCell<f32>,
@@ -154,10 +159,7 @@ impl AreaEffectCloudEntity {
             Vector3::new(pos.x + radius, pos.y + 0.5, pos.z + radius),
         );
         let world = self.entity.world.load();
-        let reapply = *self
-            .reapplication_delay
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let reapply = self.reapplication_delay.load(Ordering::Relaxed);
         for candidate in world.get_all_at_box(&aabb) {
             if candidate.is_spectator() || !candidate.get_entity().is_alive() {
                 continue;
@@ -192,40 +194,16 @@ impl AreaEffectCloudEntity {
         data.put_string("Effect", registered.id.clone());
         data.put_int("EffectDuration", registered.effect.duration);
         data.put_int("Amplifier", i32::from(registered.effect.amplifier));
-        data.put_int(
-            "Age",
-            *self.age.lock().unwrap_or_else(PoisonError::into_inner),
-        );
-        data.put_int(
-            "Lifetime",
-            *self.duration.lock().unwrap_or_else(PoisonError::into_inner),
-        );
-        data.put_int(
-            "Wait",
-            *self
-                .wait_time
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        data.put_int(
-            "Reapply",
-            *self
-                .reapplication_delay
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        data.put_int("Age", self.age.load(Ordering::Relaxed));
+        data.put_int("Lifetime", self.duration.load(Ordering::Relaxed));
+        data.put_int("Wait", self.wait_time.load(Ordering::Relaxed));
+        data.put_int("Reapply", self.reapplication_delay.load(Ordering::Relaxed));
         data.put_int("Color", registered.color as i32);
         data.put_float(
             "Radius",
             *self.radius.lock().unwrap_or_else(PoisonError::into_inner),
         );
-        data.put_float(
-            "RadiusPerTick",
-            *self
-                .radius_on_tick
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        data.put_float("RadiusPerTick", self.radius_on_tick.load());
         nbt.put_compound("moddedmc:registered_cloud", data);
     }
 
@@ -262,7 +240,7 @@ impl AreaEffectCloudEntity {
         })();
         let Some((spec, age, delta)) = parsed else {
             // Do not silently resurrect invalid registered data as a stock cloud.
-            *self.duration.lock().unwrap_or_else(PoisonError::into_inner) = 0;
+            self.duration.store(0, Ordering::Relaxed);
             return;
         };
         if self
@@ -277,20 +255,12 @@ impl AreaEffectCloudEntity {
             return;
         }
         *self.radius.lock().unwrap_or_else(PoisonError::into_inner) = spec.radius;
-        *self.duration.lock().unwrap_or_else(PoisonError::into_inner) = spec.lifetime;
-        *self.age.lock().unwrap_or_else(PoisonError::into_inner) = age;
-        *self
-            .wait_time
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = spec.wait;
-        *self
-            .reapplication_delay
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = spec.reapply;
-        *self
-            .radius_on_tick
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = delta;
+        self.duration.store(spec.lifetime, Ordering::Relaxed);
+        self.age.store(age, Ordering::Relaxed);
+        self.wait_time.store(spec.wait, Ordering::Relaxed);
+        self.reapplication_delay
+            .store(spec.reapply, Ordering::Relaxed);
+        self.radius_on_tick.store(delta);
     }
 
     fn effect_color(effects: &[EffectEntry]) -> i32 {
@@ -331,14 +301,14 @@ impl AreaEffectCloudEntity {
             item_stack: Mutex::new(ItemStack::new(0, &Item::GLASS_BOTTLE)),
             effects: Mutex::default(),
             radius: Mutex::new(Self::DEFAULT_RADIUS),
-            duration: Mutex::new(Self::INFINITE_DURATION),
-            age: Mutex::default(),
-            reapplication_delay: Mutex::new(Self::DEFAULT_REAPPLICATION_DELAY),
+            duration: AtomicI32::new(Self::INFINITE_DURATION),
+            age: AtomicI32::default(),
+            reapplication_delay: AtomicI32::new(Self::DEFAULT_REAPPLICATION_DELAY),
             reapplication_map: Mutex::default(),
-            radius_on_tick: Mutex::default(),
-            radius_on_use: Mutex::default(),
-            duration_on_use: Mutex::default(),
-            wait_time: Mutex::new(Self::DEFAULT_WAIT_TIME),
+            radius_on_tick: AtomicCell::default(),
+            radius_on_use: AtomicCell::default(),
+            duration_on_use: AtomicI32::default(),
+            wait_time: AtomicI32::new(Self::DEFAULT_WAIT_TIME),
             potion_duration_scale: AtomicCell::new(1.0),
             particle_power: AtomicCell::new(1.0),
             owner: EntityReference::none(),
@@ -367,12 +337,12 @@ impl AreaEffectCloudEntity {
             item_stack: Mutex::new(item_stack),
             effects: Mutex::new(effects_in),
             radius: Mutex::new(radius_in),
-            duration: Mutex::new(duration_in),
-            reapplication_delay: Mutex::new(reapplication_delay_in),
-            radius_on_tick: Mutex::new(-radius_in / (duration_in as f32).max(1.0)),
-            radius_on_use: Mutex::new(radius_on_use_in),
-            duration_on_use: Mutex::new(duration_on_use_in),
-            wait_time: Mutex::new(wait_time_in),
+            duration: AtomicI32::new(duration_in),
+            reapplication_delay: AtomicI32::new(reapplication_delay_in),
+            radius_on_tick: AtomicCell::new(-radius_in / (duration_in as f32).max(1.0)),
+            radius_on_use: AtomicCell::new(radius_on_use_in),
+            duration_on_use: AtomicI32::new(duration_on_use_in),
+            wait_time: AtomicI32::new(wait_time_in),
             potion_duration_scale: AtomicCell::new(Self::LINGERING_DURATION_SCALE),
             ..Self::base(entity)
         })
@@ -421,8 +391,8 @@ impl AreaEffectCloudEntity {
                 true,
             )]),
             radius: Mutex::new(radius),
-            duration: Mutex::new(duration),
-            radius_on_tick: Mutex::new(radius_per_tick),
+            duration: AtomicI32::new(duration),
+            radius_on_tick: AtomicCell::new(radius_per_tick),
             potion_duration_scale: AtomicCell::new(Self::LINGERING_DURATION_SCALE),
             owner: EntityReference::new(owner),
             ..Self::base(entity)
@@ -478,15 +448,18 @@ impl EntityBase for AreaEffectCloudEntity {
             ("ReapplicationDelay", &self.reapplication_delay),
             ("DurationOnUse", &self.duration_on_use),
         ] {
-            nbt.put_int(name, *value.lock().unwrap_or_else(PoisonError::into_inner));
+            nbt.put_int(name, value.load(Ordering::Relaxed));
         }
         for (name, value) in [
             ("RadiusOnUse", &self.radius_on_use),
             ("RadiusPerTick", &self.radius_on_tick),
-            ("Radius", &self.radius),
         ] {
-            nbt.put_float(name, *value.lock().unwrap_or_else(PoisonError::into_inner));
+            nbt.put_float(name, value.load());
         }
+        nbt.put_float(
+            "Radius",
+            *self.radius.lock().unwrap_or_else(PoisonError::into_inner),
+        );
         self.owner.write_nbt(nbt, "Owner");
         let scale = self.potion_duration_scale.load();
         if scale != 1.0 {
@@ -560,17 +533,20 @@ impl EntityBase for AreaEffectCloudEntity {
             ),
             ("DurationOnUse", &self.duration_on_use, 0),
         ] {
-            *value.lock().unwrap_or_else(PoisonError::into_inner) =
-                nbt.get_numeric_int(name).unwrap_or(default);
+            value.store(
+                nbt.get_numeric_int(name).unwrap_or(default),
+                Ordering::Relaxed,
+            );
         }
         for (name, value) in [
             ("RadiusOnUse", &self.radius_on_use),
             ("RadiusPerTick", &self.radius_on_tick),
         ] {
-            *value.lock().unwrap_or_else(PoisonError::into_inner) = nbt
-                .get_numeric_float(name)
-                .filter(|v| v.is_finite())
-                .unwrap_or_default();
+            value.store(
+                nbt.get_numeric_float(name)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or_default(),
+            );
         }
         let radius = nbt
             .get_numeric_float("Radius")
@@ -673,14 +649,9 @@ impl EntityBase for AreaEffectCloudEntity {
         self.sync_radius(self.radius.lock().unwrap_or_else(PoisonError::into_inner));
 
         // Initial waiting flag
-        let wait_time = *self
-            .wait_time
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let is_waiting = cloud_tracker_is_waiting(
-            wait_time,
-            Some(*self.age.lock().unwrap_or_else(PoisonError::into_inner)),
-        );
+        let wait_time = self.wait_time.load(Ordering::Relaxed);
+        let is_waiting =
+            cloud_tracker_is_waiting(wait_time, Some(self.age.load(Ordering::Relaxed)));
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::area_effect_cloud::WAITING,
             is_waiting,
@@ -690,16 +661,9 @@ impl EntityBase for AreaEffectCloudEntity {
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::semicolon_outside_block)]
     fn tick(&self, _caller: &dyn EntityBase, server: &Server) {
-        let wait_time = *self
-            .wait_time
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let age = {
-            let mut age = self.age.lock().unwrap_or_else(PoisonError::into_inner);
-            *age = age.wrapping_add(1);
-            *age
-        };
-        let duration = *self.duration.lock().unwrap_or_else(PoisonError::into_inner);
+        let wait_time = self.wait_time.load(Ordering::Relaxed);
+        let age = self.age.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let duration = self.duration.load(Ordering::Relaxed);
         if duration != Self::INFINITE_DURATION && age.wrapping_sub(wait_time) >= duration {
             self.entity.remove();
             return;
@@ -718,10 +682,7 @@ impl EntityBase for AreaEffectCloudEntity {
             return;
         }
 
-        let delta = *self
-            .radius_on_tick
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let delta = self.radius_on_tick.load();
         if delta != 0.0 && self.adjust_radius(delta) < Self::MINIMAL_RADIUS {
             self.entity.remove();
             return;
@@ -834,41 +795,32 @@ impl EntityBase for AreaEffectCloudEntity {
             );
 
             // Set reapplication delay for this entity
-            let delay = *self
-                .reapplication_delay
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let delay = self.reapplication_delay.load(Ordering::Relaxed);
             self.reapplication_map
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(ent_id, delay);
 
             // Apply radius-on-use (shrink)
-            let radius_on_use = *self
-                .radius_on_use
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let radius_on_use = self.radius_on_use.load();
             if radius_on_use != 0.0 && self.adjust_radius(radius_on_use) < Self::MINIMAL_RADIUS {
                 self.entity.remove();
                 return;
             }
 
             // Apply duration-on-use (shorten lifespan)
-            let duration_on_use = *self
-                .duration_on_use
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if duration_on_use != 0 {
-                let mut duration_lock =
-                    self.duration.lock().unwrap_or_else(PoisonError::into_inner);
-                if *duration_lock != Self::INFINITE_DURATION {
-                    *duration_lock = duration_lock.wrapping_add(duration_on_use);
-                    if *duration_lock <= 0 {
-                        drop(duration_lock);
-                        self.entity.remove();
-                        return;
-                    }
-                }
+            let duration_on_use = self.duration_on_use.load(Ordering::Relaxed);
+            if duration_on_use != 0
+                && let Ok(previous) =
+                    self.duration
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |duration| {
+                            (duration != Self::INFINITE_DURATION)
+                                .then(|| duration.wrapping_add(duration_on_use))
+                        })
+                && previous.wrapping_add(duration_on_use) <= 0
+            {
+                self.entity.remove();
+                return;
             }
         }
     }
