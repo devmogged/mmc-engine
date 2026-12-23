@@ -402,7 +402,10 @@ impl ShulkerBoxBlockEntity {
             });
         }
         let (block, state) = world.get_block_and_state(&self.position);
-        if !block.id.has_tag(&pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES) {
+        if !block
+            .id
+            .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
+        {
             return;
         }
         if finished || (opening && old == 0.0) || (!opening && old == 1.0) {

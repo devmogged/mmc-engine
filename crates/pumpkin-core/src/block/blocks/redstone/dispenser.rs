@@ -592,7 +592,9 @@ impl DispenserBlock {
         true
     }
 
-    pub(crate) fn shoot_config(item: &ItemStack) -> &'static ShootProjectile {
+    /// Resolve the same projectile settings for stationary and mounted dispensers.
+    #[must_use]
+    pub fn shoot_config(item: &ItemStack) -> &'static ShootProjectile {
         item.get_data_component::<DispenseBehaviorImpl>()
             .and_then(|behavior| shoot_projectile(&behavior.behavior))
             .unwrap_or(&DEFAULT_PROJECTILE)
@@ -628,6 +630,11 @@ impl DispenserBlock {
             .position
             .to_centered_f64()
             .add(&(to_normal(ctx.facing) * 0.5));
+        Self::play_projectile_sound(ctx.world, &position, config);
+    }
+
+    /// Play the configured launch sound at the outlet of a committed dispense.
+    pub fn play_projectile_sound(world: &World, position: &Vector3<f64>, config: &ShootProjectile) {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
         let (sound, volume, pitch) = config.sound.as_ref().map_or(
             (
@@ -643,8 +650,7 @@ impl DispenserBlock {
                 )
             },
         );
-        ctx.world
-            .play_sound_fine(sound, SoundCategory::Blocks, &position, volume, pitch);
+        world.play_sound_fine(sound, SoundCategory::Blocks, position, volume, pitch);
     }
 
     fn play_default_sound(ctx: &DispenseContext<'_>, sound_event: WorldEvent) {
