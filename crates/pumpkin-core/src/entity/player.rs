@@ -11137,6 +11137,14 @@ impl InventoryPlayer for Player {
         self.record_drop_stats(item);
     }
 
+    fn record_committed_menu_inventory(
+        &self,
+        before: &pumpkin_inventory::native_menu::PlayerSnapshot,
+        after: &pumpkin_inventory::native_menu::PlayerSnapshot,
+    ) {
+        self.inventory_changes.record_committed(before, after);
+    }
+
     fn has_infinite_materials(&self) -> bool {
         self.gamemode.load() == GameMode::Creative
     }
