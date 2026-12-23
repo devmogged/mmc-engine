@@ -689,14 +689,11 @@ impl VillagerEntity {
             &generator,
         )?;
         let server = world.server.upgrade()?;
-        let map_id = server.next_map_id();
-        let map = server.map_manager.create_map(
-            map_id,
-            world.dimension.clone(),
-            target.0.x,
-            target.0.z,
-            2,
-        );
+        let map_id = server.next_map_id()?;
+        let map =
+            server
+                .map_manager
+                .create_map(map_id, &world.dimension, target.0.x, target.0.z, 2);
         map.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .decorations

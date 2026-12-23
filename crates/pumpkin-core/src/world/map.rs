@@ -3,10 +3,20 @@ use dashmap::DashMap;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use rustc_hash::FxBuildHasher;
-use std::sync::{Arc, Mutex};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use pumpkin_nbt::NbtCompound;
+
+mod storage;
+use storage::MapStorage;
 
 pub struct MapManager {
     pub maps: DashMap<i32, Arc<Mutex<MapData>>, FxBuildHasher>,
+    storage: Option<MapStorage>,
 }
 
 impl Default for MapManager {
@@ -20,24 +30,92 @@ impl MapManager {
     pub fn new() -> Self {
         Self {
             maps: DashMap::with_hasher_and_shard_amount(FxBuildHasher, 4),
+            storage: None,
+        }
+    }
+
+    #[must_use]
+    pub fn for_world(path: &Path) -> Self {
+        Self {
+            storage: Some(MapStorage::new(path)),
+            ..Self::new()
         }
     }
 
     #[must_use]
     pub fn get_map(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
-        self.maps.get(&id).map(|m| m.clone())
+        if let Some(map) = self.maps.get(&id) {
+            return Some(map.clone());
+        }
+        let saved = self.storage.as_ref()?.read(id)?;
+        Some(
+            self.maps
+                .entry(id)
+                .or_insert_with(|| Arc::new(Mutex::new(saved)))
+                .clone(),
+        )
+    }
+
+    /// An existing map file can be ahead of level metadata after an interrupted save.
+    #[must_use]
+    pub(crate) fn next_id_floor(&self) -> i32 {
+        self.storage.as_ref().map_or(0, MapStorage::next_id_floor)
+    }
+
+    pub fn save_dirty(&self) -> io::Result<()> {
+        let Some(storage) = &self.storage else {
+            return Ok(());
+        };
+        let _save_gate = storage
+            .save_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Do not hold a map or table lock while compressing and writing a save.
+        let maps: Vec<_> = self
+            .maps
+            .iter()
+            .map(|map| (*map.key(), map.value().clone()))
+            .collect();
+        let mut error = None;
+        for (id, map) in maps {
+            let payload = {
+                let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+                if !std::mem::take(&mut data.save_dirty) {
+                    continue;
+                }
+                storage::encode(&data)
+            };
+            if let Err(write_error) = storage.write(id, payload) {
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .save_dirty = true;
+                error.get_or_insert(write_error);
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 
     #[must_use]
     pub fn create_map(
         &self,
         id: i32,
-        dimension: Dimension,
+        dimension: &Dimension,
         x: i32,
         z: i32,
         scale: i8,
     ) -> Arc<Mutex<MapData>> {
-        let map = Arc::new(Mutex::new(MapData::new(dimension, x, z, scale)));
+        self.create_named_map(id, dimension.minecraft_name.to_owned(), x, z, scale)
+    }
+
+    fn create_named_map(
+        &self,
+        id: i32,
+        dimension: String,
+        x: i32,
+        z: i32,
+        scale: i8,
+    ) -> Arc<Mutex<MapData>> {
+        let map = Arc::new(Mutex::new(MapData::new_named(dimension, x, z, scale)));
         self.maps.insert(id, map.clone());
         map
     }
@@ -46,18 +124,19 @@ impl MapManager {
 pub struct MapData {
     pub scale: i8,
     pub locked: bool,
-    pub dimension: Dimension,
+    pub dimension: String,
     pub center_x: i32,
     pub center_z: i32,
     pub colors: Box<[u8; 128 * 128]>,
     pub decorations: Vec<MapDecoration>,
     pub dirty: bool,
     pub fully_updated: bool,
+    save_dirty: bool,
+    extra: NbtCompound,
 }
 
 impl MapData {
-    #[must_use]
-    pub fn new(dimension: Dimension, x: i32, z: i32, scale: i8) -> Self {
+    fn new_named(dimension: String, x: i32, z: i32, scale: i8) -> Self {
         Self {
             scale,
             locked: false,
@@ -68,6 +147,8 @@ impl MapData {
             decorations: Vec::new(),
             dirty: true,
             fully_updated: false,
+            save_dirty: true,
+            extra: NbtCompound::new(),
         }
     }
 
@@ -77,12 +158,16 @@ impl MapData {
             if self.colors[idx] != color {
                 self.colors[idx] = color;
                 self.dirty = true;
+                self.save_dirty = true;
             }
         }
     }
 
     pub fn update(&mut self, player: &Player) {
         let world = player.world();
+        if self.dimension != world.dimension.minecraft_name {
+            return;
+        }
         let scale = 1 << self.scale;
         let center_x = self.center_x;
         let center_z = self.center_z;
@@ -165,11 +250,13 @@ pub fn resolve_map_post_processing(
     let Ok(orig) = orig_arc.try_lock() else {
         return false;
     };
-    let new_id = server.next_map_id();
+    let Some(new_id) = server.next_map_id() else {
+        return false;
+    };
     match post {
         MapPostProcessing::Scale => {
             let new_scale = (orig.scale + 1).min(4);
-            let _ = server.map_manager.create_map(
+            let _ = server.map_manager.create_named_map(
                 new_id,
                 orig.dimension.clone(),
                 orig.center_x,
@@ -178,7 +265,7 @@ pub fn resolve_map_post_processing(
             );
         }
         MapPostProcessing::Lock => {
-            let new_arc = server.map_manager.create_map(
+            let new_arc = server.map_manager.create_named_map(
                 new_id,
                 orig.dimension.clone(),
                 orig.center_x,
