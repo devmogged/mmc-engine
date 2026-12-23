@@ -10,6 +10,7 @@ use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::optional_int::OptionalInt;
@@ -23,6 +24,8 @@ use std::sync::{
 };
 
 const GRAVITY: f64 = 0.0;
+/// A host-staged ownerless rocket, never a generic ownerless projectile.
+pub const DURABLE_MACHINE_FIREWORK_MARKER: &str = "PumpkinMachineFirework";
 
 pub struct FireworkRocketEntity {
     pub entity: ThrownItemEntity,
@@ -34,11 +37,66 @@ pub struct FireworkRocketEntity {
 }
 
 impl FireworkRocketEntity {
-    fn compute_lifetime(stack: &ItemStack, random: &mut RandomGenerator) -> u32 {
-        let flight_count = 1 + stack
+    fn minimum_lifetime(stack: &ItemStack) -> u32 {
+        10 * (1 + stack
             .get_data_component::<FireworksImpl>()
-            .map_or(0, |fw| fw.flight_duration.max(0) as u32);
-        10 * flight_count + random.next_bounded_i32(6) as u32 + random.next_bounded_i32(7) as u32
+            .map_or(0, |fw| fw.flight_duration.max(0) as u32))
+    }
+
+    fn compute_lifetime(stack: &ItemStack, random: &mut RandomGenerator) -> u32 {
+        Self::minimum_lifetime(stack)
+            + random.next_bounded_i32(6) as u32
+            + random.next_bounded_i32(7) as u32
+    }
+
+    /// A fully saved vanilla rocket already has native motion and lifetime.
+    #[must_use]
+    pub fn has_native_rocket_record(record: &NbtCompound) -> bool {
+        record.get_string("id") == Some("minecraft:firework_rocket")
+            && record.get_int("Life").is_some_and(|life| life >= 0)
+            && record
+                .get_int("LifeTime")
+                .is_some_and(|lifetime| lifetime >= 0)
+            && record.get_bool("ShotAtAngle").is_some()
+            && record.get_compound("FireworksItem").is_some()
+    }
+
+    /// Validate only an exact fresh ownerless machine rocket before publication.
+    #[must_use]
+    pub fn is_durable_machine_record(record: &NbtCompound) -> bool {
+        if !Self::has_native_rocket_record(record)
+            || record.get_bool(DURABLE_MACHINE_FIREWORK_MARKER) != Some(true)
+            || record.get_bool(crate::world::DURABLE_ENTITY_MARKER) != Some(true)
+            || record.get_int("Life") != Some(0)
+            || [
+                "Owner",
+                "Passengers",
+                "PumpkinControlledProjectile",
+                "PumpkinControlledLaunchBatch",
+                "PumpkinControlledLaunchOrder",
+            ]
+            .iter()
+            .any(|key| record.get(key).is_some())
+        {
+            return false;
+        }
+        let Some(rocket) = record
+            .get_compound("FireworksItem")
+            .and_then(ItemStack::read_item_stack)
+            .filter(|stack| stack.item == &Item::FIREWORK_ROCKET && stack.item_count == 1)
+        else {
+            return false;
+        };
+        let base = Self::minimum_lifetime(&rocket);
+        record
+            .get_int("LifeTime")
+            .and_then(|life| u32::try_from(life).ok())
+            .is_some_and(|life| (base..=base + 11).contains(&life))
+            && record.get_list("Motion").is_some_and(|motion| {
+                motion.len() == 3 && motion.iter().all(|value| {
+                    matches!(value, NbtTag::Double(speed) if speed.abs() <= crate::entity::MAX_LOADED_MOTION)
+                })
+            })
     }
 
     pub fn new(entity: Entity) -> Self {
@@ -352,5 +410,93 @@ impl EntityBase for FireworkRocketEntity {
     fn on_hit(&self, _hit: crate::entity::projectile::ProjectileHit) {
         let world = self.get_entity().world.load();
         self.explode_and_remove(&world);
+    }
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        let life = i32::try_from(self.life.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
+        let lifetime = i32::try_from(self.life_time.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
+        nbt.put_int("Life", life);
+        nbt.put_int("LifeTime", lifetime);
+        if let Some(stack) = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt()
+        {
+            nbt.put_compound("FireworksItem", stack);
+        }
+        nbt.put_bool("ShotAtAngle", self.shot_at_angle.load(Ordering::Relaxed));
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(life) = nbt
+            .get_int("Life")
+            .and_then(|value| u32::try_from(value).ok())
+        {
+            self.life.store(life, Ordering::Relaxed);
+        }
+        // Old Pumpkin records have no lifetime and keep the existing native default.
+        if let Some(lifetime) = nbt
+            .get_int("LifeTime")
+            .and_then(|value| u32::try_from(value).ok())
+        {
+            self.life_time.store(lifetime, Ordering::Relaxed);
+        }
+        if let Some(stack) = nbt
+            .get_compound("FireworksItem")
+            .and_then(ItemStack::read_item_stack)
+        {
+            *self
+                .item_stack
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
+        }
+        self.set_shot_at_angle(nbt.get_bool("ShotAtAngle").unwrap_or(false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staged_rocket() -> NbtCompound {
+        let mut record = NbtCompound::new();
+        let rocket = ItemStack::new(1, &Item::FIREWORK_ROCKET);
+        record.put_string("id", "minecraft:firework_rocket");
+        record.put_bool(crate::world::DURABLE_ENTITY_MARKER, true);
+        record.put_bool(DURABLE_MACHINE_FIREWORK_MARKER, true);
+        record.put_int("Life", 0);
+        record.put_int(
+            "LifeTime",
+            FireworkRocketEntity::minimum_lifetime(&rocket) as i32,
+        );
+        record.put_bool("ShotAtAngle", true);
+        record.put_compound("FireworksItem", rocket.to_nbt().unwrap());
+        record.put_list("Motion", vec![NbtTag::Double(0.0); 3]);
+        record
+    }
+
+    #[test]
+    fn ownerless_rocket_publication_requires_the_real_paid_item_and_fresh_life() {
+        let record = staged_rocket();
+        assert!(FireworkRocketEntity::is_durable_machine_record(&record));
+        let mut after = record.clone();
+        after.put_int("Life", 1);
+        assert!(!FireworkRocketEntity::is_durable_machine_record(&after));
+        after = record;
+        after.put_compound(
+            "FireworksItem",
+            ItemStack::new(1, &Item::FIREWORK_STAR).to_nbt().unwrap(),
+        );
+        assert!(!FireworkRocketEntity::is_durable_machine_record(&after));
+    }
+
+    #[test]
+    fn saved_rocket_is_distinct_from_a_machine_publication() {
+        let mut record = staged_rocket();
+        record.put_bool(DURABLE_MACHINE_FIREWORK_MARKER, false);
+        record.put_bool("ShotAtAngle", false);
+        assert!(FireworkRocketEntity::has_native_rocket_record(&record));
+        assert!(!FireworkRocketEntity::is_durable_machine_record(&record));
     }
 }
