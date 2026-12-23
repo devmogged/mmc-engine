@@ -1689,39 +1689,56 @@ fn position_rider_with(
 ) -> bool {
     let vehicle_entity = vehicle.get_entity();
     let passenger_entity = passenger.get_entity();
-    let Some(index) = vehicle_entity
+    let Some(offsets) = rider_offsets(vehicle, passenger) else {
+        return false;
+    };
+    if offsets.custom_seat {
+        riding_policy::position_yaw(vehicle_entity, passenger);
+    }
+    move_to(passenger_entity, vehicle_entity.pos.load() + offsets.feet);
+    vehicle.on_rider_positioned(passenger);
+    true
+}
+
+/// Attachment and resulting feet position relative to the live vehicle's origin.
+pub struct RiderOffsets {
+    pub attachment: Vector3<f64>,
+    pub feet: Vector3<f64>,
+    custom_seat: bool,
+}
+
+/// The same offsets used by native rider positioning, for a current direct passenger only.
+pub fn rider_offsets(vehicle: &dyn EntityBase, passenger: &dyn EntityBase) -> Option<RiderOffsets> {
+    let vehicle_entity = vehicle.get_entity();
+    let passenger_entity = passenger.get_entity();
+    let index = vehicle_entity
         .passengers()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
-        .position(|other| other.get_entity().entity_id == passenger_entity.entity_id)
-    else {
-        return false;
-    };
-    if let Some(offset) = passenger_entity.rider_offset_for(vehicle_entity.entity_id) {
-        move_to(passenger_entity, vehicle_entity.pos.load() + offset);
-        vehicle.on_rider_positioned(passenger);
-        return true;
-    }
-    let custom_seat = vehicle_entity.custom_seat_for_passenger(passenger_entity.entity_id, index);
-    let Some(seat) = custom_seat
-        .or_else(|| vehicle.passenger_attachment_point(passenger, index))
-        .or_else(|| default_passenger_attachment_point(vehicle, index))
-    else {
-        return false;
-    };
-    let offset = passenger
+        .position(|other| other.get_entity().entity_id == passenger_entity.entity_id)?;
+    let attachment = passenger
         .vehicle_attachment_point(vehicle)
         .unwrap_or_else(|| {
-            let (own, own_scale) = attachments_of(passenger);
-            attachment_point(own.vehicle, own_scale, passenger_entity.yaw.load())
+            let (own, scale) = attachments_of(passenger);
+            attachment_point(own.vehicle, scale, passenger_entity.yaw.load())
         });
-    if custom_seat.is_some() {
-        riding_policy::position_yaw(vehicle_entity, passenger);
+    if let Some(feet) = passenger_entity.rider_offset_for(vehicle_entity.entity_id) {
+        return Some(RiderOffsets {
+            attachment,
+            feet,
+            custom_seat: false,
+        });
     }
-    move_to(passenger_entity, vehicle_entity.pos.load() + seat - offset);
-    vehicle.on_rider_positioned(passenger);
-    true
+    let custom_seat = vehicle_entity.custom_seat_for_passenger(passenger_entity.entity_id, index);
+    let seat = custom_seat
+        .or_else(|| vehicle.passenger_attachment_point(passenger, index))
+        .or_else(|| default_passenger_attachment_point(vehicle, index))?;
+    Some(RiderOffsets {
+        attachment,
+        feet: seat - attachment,
+        custom_seat: custom_seat.is_some(),
+    })
 }
 
 /// Teleports a mounted entity and its riders within the same world, preserving their seats.

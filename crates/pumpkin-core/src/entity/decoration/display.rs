@@ -925,6 +925,23 @@ impl EntityBase for ItemDisplayEntity {
         }
     }
 
+    fn dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Vector3<f64> {
+        let entity = self.get_entity();
+        let mut position = crate::entity::dismount_helper::vehicle_top(entity);
+        if self.tameable_seat.load(Ordering::Relaxed)
+            && let Some(saved) = entity.custom_data_if_present()
+            && let Some(lift) = saved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_compound("moddedmc:stationary_seat")
+                .and_then(|rule| rule.get_double("dismount_lift"))
+                .filter(|n| (0.0..=2.0).contains(n))
+        {
+            position.y += lift;
+        }
+        position
+    }
+
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();
         self.display.entity.set_synced_data(
