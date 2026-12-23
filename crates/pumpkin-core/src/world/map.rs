@@ -259,6 +259,11 @@ impl MapData {
         Self::new_named(dimension, center_x, center_z, scale)
     }
 
+    fn mark_decorations_changed(&mut self) {
+        self.decoration_revision = self.decoration_revision.wrapping_add(1);
+        self.save_dirty = true;
+    }
+
     pub fn add_target_decoration(&mut self, target: BlockPos, icon_type: i32) {
         let scale = 1 << self.scale;
         let dx = (target.0.x - self.center_x) as f32 / scale as f32;
@@ -272,8 +277,7 @@ impl MapData {
             direction: 8,
             display_name: None,
         });
-        self.decoration_revision = self.decoration_revision.wrapping_add(1);
-        self.save_dirty = true;
+        self.mark_decorations_changed();
     }
 
     /// Ports vanilla `MapItem.renderBiomePreviewMap`.
@@ -394,10 +398,12 @@ impl MapData {
             .overlays
             .iter()
             .position(|saved| saved.source == marker.source && saved.kind == marker.kind);
-        if let Some(index) = previous
-            && self.overlays[index] == marker
-        {
-            self.overlays.remove(index);
+        if let Some(index) = previous {
+            if self.overlays[index] == marker {
+                self.overlays.remove(index);
+            } else {
+                self.overlays[index] = marker;
+            }
         } else {
             let tracked_native = self
                 .decorations
@@ -412,14 +418,9 @@ impl MapData {
             if self.overlays.len() + tracked_native >= MAX_MAP_MARKERS {
                 return false;
             }
-            if let Some(index) = previous {
-                self.overlays[index] = marker;
-            } else {
-                self.overlays.push(marker);
-            }
+            self.overlays.push(marker);
         }
-        self.decoration_revision = self.decoration_revision.wrapping_add(1);
-        self.save_dirty = true;
+        self.mark_decorations_changed();
         true
     }
 
@@ -484,7 +485,9 @@ impl MapData {
                 }
             }
         });
-        self.save_dirty |= changed;
+        if changed {
+            self.mark_decorations_changed();
+        }
     }
 
     pub fn update(&mut self, player: &Player) {
@@ -803,9 +806,31 @@ mod overlay_source_tests {
     }
 
     #[test]
+    fn a_full_map_can_still_refresh_an_existing_marker() {
+        let mut map = MapData::new_named("minecraft:overworld".into(), 0, 0, 0);
+        for y in 0..MAX_MAP_MARKERS as i32 {
+            assert!(map.toggle_overlay(MapOverlay {
+                source: BlockPos::new(5, y, 3),
+                ..station()
+            }));
+        }
+        assert!(!map.toggle_overlay(MapOverlay {
+            source: BlockPos::new(5, -1, 3),
+            ..station()
+        }));
+        assert!(map.toggle_overlay(MapOverlay {
+            caption: "Renamed".into(),
+            ..station()
+        }));
+        assert_eq!(map.overlays.len(), MAX_MAP_MARKERS);
+        assert_eq!(map.overlays[151].caption, "Renamed");
+    }
+
+    #[test]
     fn only_the_sampled_target_updates_and_a_moved_target_is_removed() {
         let mut map = MapData::new_named("minecraft:overworld".into(), 0, 0, 1);
         assert!(map.toggle_overlay(station()));
+        let original = map.decoration_revision;
         map.save_dirty = false;
         map.refresh_overlay_sources(65..66, 65..66, |_| {
             panic!("target is outside the sampled pixel")
@@ -814,11 +839,13 @@ mod overlay_source_tests {
         map.refresh_overlay_sources(65..66, 64..65, |_| MapOverlaySource::Unavailable);
         assert_eq!(map.overlays, [station()]);
         assert!(!map.save_dirty);
+        assert_eq!(map.decoration_revision, original);
         map.refresh_overlay_sources(65..66, 64..65, |marker| MapOverlaySource::Present {
             anchor: marker.anchor,
             caption: "Foundry Relay".into(),
         });
         assert_eq!(map.overlays[0].caption, "Foundry Relay");
+        assert_eq!(map.decoration_revision, original + 1);
         assert!(map.save_dirty);
         map.save_dirty = false;
         map.refresh_overlay_sources(65..66, 64..65, |_| MapOverlaySource::Present {
@@ -827,5 +854,6 @@ mod overlay_source_tests {
         });
         assert!(map.overlays.is_empty());
         assert!(map.save_dirty);
+        assert_eq!(map.decoration_revision, original + 2);
     }
 }
