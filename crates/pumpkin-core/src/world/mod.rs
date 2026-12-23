@@ -4942,58 +4942,56 @@ impl World {
         self.entity_tracker.update_all(self);
 
         let t_be = std::time::Instant::now();
-        let cached_be: Option<(ActiveTickableBeList, bool)> =
-            if self.tickable_block_entities.is_empty() {
-                None
-            } else {
-                let ac_gen = self.active_chunks_gen.load(Ordering::Acquire);
-                let be_gen = self.tickable_be_gen.load(Ordering::Acquire);
-                let mut cache = self
-                    .active_tickable_be_cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if cache.0 != ac_gen || cache.1 != be_gen {
-                    let mut list = Vec::new();
-                    let mut has_moving = false;
-                    let be_chunks = self.tickable_block_entities.len();
-                    if be_chunks < active_chunks.len() {
-                        for chunk_block_entities in &self.tickable_block_entities {
-                            if active_chunks.contains(chunk_block_entities.key()) {
-                                for be in chunk_block_entities.values() {
-                                    has_moving |= MovingBlocks::is_moving_block(be.as_ref());
-                                    list.push(Arc::clone(be));
-                                }
-                            }
-                        }
-                    } else {
-                        for chunk_pos in active_chunks.iter() {
-                            if let Some(chunk_block_entities) =
-                                self.tickable_block_entities.get(chunk_pos)
-                            {
-                                for be in chunk_block_entities.values() {
-                                    has_moving |= MovingBlocks::is_moving_block(be.as_ref());
-                                    list.push(Arc::clone(be));
-                                }
-                            }
-                        }
-                    }
-                    cache.2 = Arc::from(list);
-                    cache.3 = has_moving;
-                    cache.0 = ac_gen;
-                    cache.1 = be_gen;
-                }
-                (!cache.2.is_empty()).then(|| (Arc::clone(&cache.2), cache.3))
-            };
-        let (block_entities, has_moving_be): (&[Arc<dyn BlockEntity>], bool) = cached_be
-            .as_ref()
-            .map_or((&[], false), |(list, moving)| (list.as_ref(), *moving));
-        let mut block_entity_count = 0usize;
-        if !block_entities.is_empty() {
-            // Hoppers may touch other block entities during their turn.
-            let block_entity_ticks = self
+        let cached_be = if self.tickable_block_entities.is_empty() {
+            None
+        } else {
+            // A checkpoint can retire the idle snapshot. Take the tick fence before
+            // cloning it so a waiting tick cannot later use a removed inventory.
+            let ticks = self
                 .block_entity_tick_gate
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ac_gen = self.active_chunks_gen.load(Ordering::Acquire);
+            let be_gen = self.tickable_be_gen.load(Ordering::Acquire);
+            let mut cache = self
+                .active_tickable_be_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.0 != ac_gen || cache.1 != be_gen {
+                let mut list = Vec::new();
+                let mut has_moving = false;
+                let be_chunks = self.tickable_block_entities.len();
+                if be_chunks < active_chunks.len() {
+                    for chunk_block_entities in &self.tickable_block_entities {
+                        if active_chunks.contains(chunk_block_entities.key()) {
+                            for be in chunk_block_entities.values() {
+                                has_moving |= MovingBlocks::is_moving_block(be.as_ref());
+                                list.push(Arc::clone(be));
+                            }
+                        }
+                    }
+                } else {
+                    for chunk_pos in active_chunks.iter() {
+                        if let Some(chunk_block_entities) =
+                            self.tickable_block_entities.get(chunk_pos)
+                        {
+                            for be in chunk_block_entities.values() {
+                                has_moving |= MovingBlocks::is_moving_block(be.as_ref());
+                                list.push(Arc::clone(be));
+                            }
+                        }
+                    }
+                }
+                cache.2 = Arc::from(list);
+                cache.3 = has_moving;
+                cache.0 = ac_gen;
+                cache.1 = be_gen;
+            }
+            (!cache.2.is_empty()).then(|| (Arc::clone(&cache.2), cache.3, ticks))
+        };
+        let mut block_entity_count = 0usize;
+        if let Some((snapshot, has_moving_be, block_entity_ticks)) = cached_be {
+            let block_entities = snapshot.as_ref();
             let mut any_comparator_dirty = false;
             let mut any_dirty = false;
             let serial_hoppers: Vec<_> = {

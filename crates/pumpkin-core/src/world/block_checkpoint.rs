@@ -1,6 +1,6 @@
 //! A pinned live chunk cell for cross-file transactions. The caller owns the
 //! entity lifecycle gate and must finish the durable decision before returning.
-use super::{BlockFlags, World, block_entity_nbt};
+use super::{ActiveTickableBeCache, BlockFlags, World, block_entity_nbt};
 use crate::block::entities::{
     BlockEntity,
     barrel::BarrelBlockEntity,
@@ -16,7 +16,7 @@ use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{chunk::io::Dirtiable, level::SyncChunk};
-use std::sync::{Arc, RwLockReadGuard};
+use std::sync::{Arc, Mutex, RwLockReadGuard};
 
 thread_local! {
     // Only the world thread's serial tail of the block-entity phase may
@@ -123,6 +123,30 @@ impl Drop for MountedInventoryCapture {
             dropper.cancel_mounted_capture();
         }
     }
+}
+
+/// The live and ticking indices must be the only owners. Retire a cached
+/// snapshot only when no tick is using it and it actually pins this object.
+/// The caller holds the tick fence and both index guards, so never wait for
+/// the cache lock or relax the final ownership check.
+fn exclusively_indexed(
+    entity: &Arc<dyn BlockEntity>,
+    cache: &Mutex<ActiveTickableBeCache>,
+) -> bool {
+    match Arc::strong_count(entity) {
+        2 => return true,
+        3 => {}
+        _ => return false,
+    }
+    let Ok(mut cache) = cache.try_lock() else {
+        return false;
+    };
+    if Arc::strong_count(&cache.2) != 1 || !cache.2.iter().any(|entry| Arc::ptr_eq(entry, entity)) {
+        return false;
+    }
+    cache.0 = u64::MAX;
+    cache.2 = Arc::default();
+    Arc::strong_count(entity) == 2
 }
 
 pub struct BlockCellChange {
@@ -608,7 +632,9 @@ impl BlockCellCheckpoint<'_> {
         // Both native indices must contain the same object. Additional Arcs
         // (including queued native ticks/automation) are conservatively refused
         // in addition to the real tick, inventory, and viewer-state guards.
-        if !Arc::ptr_eq(ticks.get(&self.position)?, original) || Arc::strong_count(original) != 2 {
+        if !Arc::ptr_eq(ticks.get(&self.position)?, original)
+            || !exclusively_indexed(original, &self.world.active_tickable_be_cache)
+        {
             return None;
         }
         if let Some(saved) = records.get(&self.position) {
@@ -684,7 +710,7 @@ impl BlockCellCheckpoint<'_> {
         let jukebox = original.as_any().downcast_ref::<JukeboxBlockEntity>()?;
         let ticking = self.world.tickable_block_entities.get(&chunk_pos)?;
         if !Arc::ptr_eq(ticking.get(&self.position)?, original)
-            || Arc::strong_count(original) != 2
+            || !exclusively_indexed(original, &self.world.active_tickable_be_cache)
             || jukebox.get_the_item().to_nbt() != expected.to_nbt()
         {
             return None;
@@ -810,7 +836,8 @@ impl BlockCellCheckpoint<'_> {
         let original = live.get(&self.position)?;
         original.as_any().downcast_ref::<CampfireBlockEntity>()?;
         let ticking = self.world.tickable_block_entities.get(&chunk_pos)?;
-        if !Arc::ptr_eq(ticking.get(&self.position)?, original) || Arc::strong_count(original) != 2
+        if !Arc::ptr_eq(ticking.get(&self.position)?, original)
+            || !exclusively_indexed(original, &self.world.active_tickable_be_cache)
         {
             return None;
         }
@@ -1029,5 +1056,43 @@ impl BlockCellCheckpoint<'_> {
         }
         self.chunk.mark_dirty(true);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_tick_snapshot_does_not_block_exclusive_inventory_capture() {
+        let live: Arc<dyn BlockEntity> = Arc::new(BarrelBlockEntity::new(BlockPos::new(0, 64, 0)));
+        let ticking = Arc::clone(&live);
+        let cache: Mutex<ActiveTickableBeCache> =
+            Mutex::new((5, 7, Arc::from([Arc::clone(&live)]), false));
+        let snapshot = Arc::clone(&cache.lock().unwrap().2);
+        assert!(!exclusively_indexed(&live, &cache));
+        drop(snapshot);
+        let viewer = Arc::clone(&live);
+        assert!(!exclusively_indexed(&live, &cache));
+        drop(viewer);
+        assert!(exclusively_indexed(&live, &cache));
+        let retired = cache.lock().unwrap();
+        assert_eq!(retired.0, u64::MAX);
+        assert!(retired.2.is_empty());
+        assert_eq!(Arc::strong_count(&ticking), 2);
+    }
+
+    #[test]
+    fn unrelated_snapshot_cannot_hide_a_borrowed_inventory() {
+        let pos = BlockPos::new(0, 64, 0);
+        let live: Arc<dyn BlockEntity> = Arc::new(BarrelBlockEntity::new(pos));
+        let _ticking = Arc::clone(&live);
+        let viewer = Arc::clone(&live);
+        let other: Arc<dyn BlockEntity> = Arc::new(BarrelBlockEntity::new(pos));
+        let cache: Mutex<ActiveTickableBeCache> = Mutex::new((5, 7, Arc::from([other]), false));
+        assert!(!exclusively_indexed(&live, &cache));
+        assert_eq!(cache.lock().unwrap().2.len(), 1);
+        drop(viewer);
+        assert!(exclusively_indexed(&live, &cache));
     }
 }
