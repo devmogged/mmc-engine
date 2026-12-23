@@ -5273,6 +5273,14 @@ impl Entity {
 
     /// Sets the `Entity` yaw & pitch rotation
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
+        self.set_look_rotation(yaw, pitch);
+        if self.entity_type == &EntityType::PLAYER {
+            self.body_yaw.store(yaw);
+        }
+    }
+
+    /// Apply a player's live look without snapping their separate torso.
+    fn set_look_rotation(&self, yaw: f32, pitch: f32) {
         let _mutation = self.checkpoint_mutation();
         // TODO
         self.yaw.store(yaw);
