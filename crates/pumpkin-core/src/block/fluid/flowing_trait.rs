@@ -316,21 +316,9 @@ pub trait FlowingFluid: Send + Sync {
             pumpkin_data::content::RetainedInlet::Ordinary => (),
             pumpkin_data::content::RetainedInlet::Refused => return,
             pumpkin_data::content::RetainedInlet::Fill(wet) => {
-                if flow_event_allows(world, pos, wet.to_block())
-                    && world
-                        .set_block_state_if(pos, wet, BlockFlags::NOTIFY_ALL, |id| {
-                            id == current_state_id
-                        })
-                        .is_some()
-                    && !world.is_fluid_tick_scheduled(pos, fluid)
-                {
-                    world.schedule_fluid_tick(
-                        fluid,
-                        *pos,
-                        self.get_flow_speed(world),
-                        TickPriority::Normal,
-                    );
-                }
+                fill_retained_inlet(world, pos, fluid, current_state_id, wet, || {
+                    self.get_flow_speed(world)
+                });
                 return;
             }
         }
@@ -537,6 +525,26 @@ pub trait FlowingFluid: Send + Sync {
 
             self.spread_to(world, fluid, &side_pos, props);
         }
+    }
+}
+
+fn fill_retained_inlet(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    fluid: &'static Fluid,
+    current_state_id: BlockStateId,
+    wet: BlockStateId,
+    delay: impl FnOnce() -> u8,
+) {
+    if flow_event_allows(world, pos, wet.to_block())
+        && world
+            .set_block_state_if(pos, wet, BlockFlags::NOTIFY_ALL, |id| {
+                id == current_state_id
+            })
+            .is_some()
+        && !world.is_fluid_tick_scheduled(pos, fluid)
+    {
+        world.schedule_fluid_tick(fluid, *pos, delay(), TickPriority::Normal);
     }
 }
 
