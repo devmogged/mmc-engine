@@ -1989,7 +1989,18 @@ impl MobEntity {
             return;
         }
 
-        let despawn_distance = f64::from(entity.entity_type.category.despawn_distance);
+        // Only an embedder's named category opts out of the prior carrier rule.
+        let despawn_category = if crate::world::natural_spawner::embedder_categories().is_empty() {
+            entity.entity_type.category
+        } else {
+            let category = crate::world::natural_spawner::spawn_category(mob);
+            if category.id >= crate::world::natural_spawner::FIRST_EMBEDDER_SPAWN_CATEGORY {
+                category
+            } else {
+                entity.entity_type.category
+            }
+        };
+        let despawn_distance = f64::from(despawn_category.despawn_distance);
         if nearest_dist_sq > despawn_distance * despawn_distance {
             mob.get_entity().remove();
             return;
