@@ -4753,18 +4753,29 @@ impl LivingEntity {
         false
     }
 
-    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
-    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn apply_item_blocking(
+    /// Test the same active item and source that native incoming damage would use.
+    ///
+    /// This has no wear, statistics, sound, cooldown or blocking-hook side effects.
+    pub fn would_block_damage(
         &self,
         caller: &dyn EntityBase,
-        world: &crate::world::World,
         damage_type: &DamageType,
         amount: f32,
         position: Option<Vector3<f64>>,
-        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
-    ) -> Option<f32> {
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.resolve_blocking_item(caller, damage_type, amount, position, source)
+            .is_some()
+    }
+
+    fn resolve_blocking_item(
+        &self,
+        caller: &dyn EntityBase,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+    ) -> Option<(Hand, ItemStack, f32, Vector3<f64>)> {
         if !self.is_blocking() {
             return None;
         }
@@ -4817,12 +4828,6 @@ impl LivingEntity {
             }
         });
 
-        let play_block_sound = || {
-            if let Some(ref block_sound) = blocks_attacks.block_sound {
-                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
-            }
-            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
-        };
         // A hit without damage only counts when its weapon would still knock back.
         if amount <= 0.0 {
             let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
@@ -4835,13 +4840,41 @@ impl LivingEntity {
             {
                 return None;
             }
-            play_block_sound();
-            return Some(0.0);
+            return Some((hand, held, 0.0, player_pos));
         }
 
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
         if damage_blocked <= 0.0 {
             return None;
+        }
+        Some((hand, held, damage_blocked, player_pos))
+    }
+
+    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
+    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn apply_item_blocking(
+        &self,
+        caller: &dyn EntityBase,
+        world: &crate::world::World,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
+    ) -> Option<f32> {
+        let has_source_position = position.is_some() || source.is_some();
+        let (hand, held, damage_blocked, player_pos) =
+            self.resolve_blocking_item(caller, damage_type, amount, position, source)?;
+        let blocks_attacks = held.get_data_component::<BlocksAttacksImpl>()?;
+        let play_block_sound = || {
+            if let Some(ref block_sound) = blocks_attacks.block_sound {
+                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
+            }
+            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
+        };
+        if amount <= 0.0 {
+            play_block_sound();
+            return Some(0.0);
         }
 
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
@@ -4963,7 +4996,7 @@ impl LivingEntity {
 
         // Only a hit with a source position can start a follow-up. The follow-up
         // itself has no position or entities, so it cannot start another chain.
-        if source_position.is_some()
+        if has_source_position
             && let Some((damage_type, extra)) = secondary
             && extra > 0.0
             && extra.is_finite()
@@ -7682,6 +7715,51 @@ mod equipment_enchantment_tests {
     use pumpkin_inventory::Inventory;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shield_preview_tracks_activation_and_snowballs_without_wear() -> TestResult {
+        use super::{DamageType, Hand, Ordering};
+        use crate::entity::{Entity, projectile::snowball::SnowballEntity};
+        use pumpkin_data::entity::EntityType;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "ShieldPreview")?;
+        let living = &player.living_entity;
+        let shield = ItemStack::new(1, &Item::SHIELD);
+        player.inventory.set_stack(0, shield.clone());
+        living.set_active_hand(Hand::Right, shield, 100);
+        let snowball = SnowballEntity::new(Entity::new(
+            world.clone(),
+            player.position(),
+            &EntityType::SNOWBALL,
+        ));
+        let preview = |amount, source: Option<&dyn EntityBase>| {
+            living.would_block_damage(player.as_ref(), &DamageType::THROWN, amount, None, source)
+        };
+        assert!(!preview(6.0, Some(&snowball)));
+        living.item_use_time.store(80, Ordering::Relaxed);
+        assert!(preview(6.0, Some(&snowball)));
+        assert!(!preview(0.0, Some(player.as_ref())));
+        assert!(preview(0.0, Some(&snowball)));
+        assert_eq!(player.inventory.get_stack(0).get_damage(), 0);
+        assert_eq!(
+            living.apply_item_blocking(
+                player.as_ref(),
+                &world,
+                &DamageType::THROWN,
+                0.0,
+                None,
+                (Some(&snowball), None),
+            ),
+            Some(0.0)
+        );
+        assert_eq!(player.inventory.get_stack(0).get_damage(), 0);
+        player.inventory.set_stack(0, ItemStack::EMPTY.clone());
+        assert!(!preview(6.0, Some(&snowball)));
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unreported_armor_change_updates_enchantment_effects() -> TestResult {
