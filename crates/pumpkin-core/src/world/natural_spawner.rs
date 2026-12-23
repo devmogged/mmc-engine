@@ -3002,7 +3002,7 @@ mod natural_spawner_hotpath_tests {
             max_count: 1,
             weight: 80,
         };
-        assert!(TYPE.category == &MobCategory::MISC);
+        assert_eq!(TYPE.category, &MobCategory::MISC);
         let registered = SpawnEntry::Embedder(EmbedderSpawn {
             id: "sample:ground_monster",
             index: 0,
