@@ -47,6 +47,17 @@ pub struct Placement {
 
 pub trait Handler: Send + Sync {
     fn sources(&self, source: Source) -> Vec<Vector3<i32>>;
+    /// Zero-allocation variant that writes anchors into a caller-supplied buffer.
+    /// Returns `None` if the source produced more than `MAX_SOURCES` anchors.
+    fn sources_into(&self, source: Source, out: &mut [Vector3<i32>; MAX_SOURCES]) -> Option<usize> {
+        let anchors = self.sources(source);
+        let len = anchors.len();
+        if len > MAX_SOURCES {
+            return None;
+        }
+        out[..len].copy_from_slice(&anchors);
+        Some(len)
+    }
     fn generate(&self, region: &mut Region<'_>, placement: Placement);
 }
 
@@ -65,7 +76,35 @@ pub struct Feature {
     pub handler: Box<dyn Handler>,
 }
 
-static FEATURES: OnceLock<[Vec<Feature>; STEPS]> = OnceLock::new();
+struct InstalledFeature {
+    feature: Feature,
+    id_salt: u64,
+    biome_mask: OnceLock<[u64; 4]>,
+}
+
+impl InstalledFeature {
+    fn biome_mask(&self) -> &[u64; 4] {
+        self.biome_mask.get_or_init(|| {
+            let mut mask = [0u64; 4];
+            for id in 0..=u8::MAX {
+                if let Some(biome) = Biome::from_id(id)
+                    && matches_biome(&self.feature.biomes, biome)
+                {
+                    mask[usize::from(id >> 6)] |= 1u64 << (id & 63);
+                }
+            }
+            mask
+        })
+    }
+
+    #[inline]
+    fn matches_biome_id(&self, id: u8) -> bool {
+        let mask = self.biome_mask();
+        (mask[usize::from(id >> 6)] & (1u64 << (id & 63))) != 0
+    }
+}
+
+static FEATURES: OnceLock<[Vec<InstalledFeature>; STEPS]> = OnceLock::new();
 
 /// Install once after all startup registrations commit, before world generation.
 pub fn install(features: Vec<Feature>) -> Result<(), &'static str> {
@@ -74,7 +113,9 @@ pub fn install(features: Vec<Feature>) -> Result<(), &'static str> {
         .map_err(|_| "native features already installed")
 }
 
-fn ordered_steps(mut features: Vec<Feature>) -> Result<[Vec<Feature>; STEPS], &'static str> {
+fn ordered_steps(
+    mut features: Vec<Feature>,
+) -> Result<[Vec<InstalledFeature>; STEPS], &'static str> {
     if features
         .iter()
         .any(|f| usize::from(f.step) >= STEPS || f.radius > MAX_RADIUS)
@@ -86,9 +127,15 @@ fn ordered_steps(mut features: Vec<Feature>) -> Result<[Vec<Feature>; STEPS], &'
     if !features.iter().all(|f| ids.insert(f.id.as_str())) {
         return Err("duplicate native feature id");
     }
-    let mut steps: [Vec<Feature>; STEPS] = Default::default();
+    let mut steps: [Vec<InstalledFeature>; STEPS] = Default::default();
     for feature in features {
-        steps[usize::from(feature.step)].push(feature);
+        let id_salt = feature_id_salt(&feature.id);
+        let step = usize::from(feature.step);
+        steps[step].push(InstalledFeature {
+            feature,
+            id_salt,
+            biome_mask: OnceLock::new(),
+        });
     }
     Ok(steps)
 }
@@ -313,10 +360,14 @@ pub(crate) fn replace_native_state(
 
 /// Stable independent random stream; adding or reordering features never shifts
 /// a previously registered feature's stream or any vanilla decoration seed.
-fn feature_seed(world_seed: u64, id: &str, x: i32, z: i32) -> u64 {
-    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+fn feature_id_salt(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    });
+    })
+}
+
+#[inline]
+const fn feature_seed_with_salt(world_seed: u64, salt: u64, x: i32, z: i32) -> u64 {
     let mut seed = world_seed ^ salt ^ ((x as u32 as u64) << 32 | z as u32 as u64);
     seed = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     seed = (seed ^ (seed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -360,7 +411,7 @@ pub(crate) fn run_step(
 fn run_features(
     cache: &mut dyn GenerationCache,
     generator: &VanillaGenerator,
-    features: &[Feature],
+    features: &[InstalledFeature],
 ) {
     if features.is_empty() || cache.get_center_chunk().stage != StagedChunkEnum::Carvers {
         return;
@@ -388,35 +439,34 @@ fn run_features(
         biome
     };
     let mut heights = None;
-    for feature in features {
+    let mut anchors_buf = [Vector3::new(0, 0, 0); MAX_SOURCES];
+    for installed in features {
+        let feature = &installed.feature;
         if !matches_id(&feature.dimensions, generator.dimension.minecraft_name)
             || (!feature.biomes.is_empty()
-                && !generator.possible_biomes.iter().any(|&id| {
-                    u8::try_from(id)
-                        .ok()
-                        .and_then(Biome::from_id)
-                        .is_some_and(|biome| matches_biome(&feature.biomes, biome))
-                }))
+                && !generator
+                    .possible_biomes
+                    .iter()
+                    .any(|&id| u8::try_from(id).is_ok_and(|b| installed.matches_biome_id(b))))
         {
             continue;
         }
         let chunk_radius = i32::from(feature.radius.div_ceil(16));
-        let target_seed = feature_seed(world_seed, &feature.id, cx, cz);
+        let target_seed = feature_seed_with_salt(world_seed, installed.id_salt, cx, cz);
         for sx in cx - chunk_radius..=cx + chunk_radius {
             for sz in cz - chunk_radius..=cz + chunk_radius {
                 let source = Source {
                     world_seed,
-                    seed: feature_seed(world_seed, &feature.id, sx, sz),
+                    seed: feature_seed_with_salt(world_seed, installed.id_salt, sx, sz),
                     chunk_x: sx,
                     chunk_z: sz,
                     bottom_y,
                     top_y,
                 };
-                let anchors = feature.handler.sources(source);
-                if anchors.len() > MAX_SOURCES {
+                let Some(count) = feature.handler.sources_into(source, &mut anchors_buf) else {
                     continue;
-                }
-                for anchor in anchors {
+                };
+                for &anchor in &anchors_buf[..count] {
                     if anchor.x >> 4 != sx
                         || anchor.z >> 4 != sz
                         || !(bottom_y..top_y).contains(&anchor.y)
@@ -432,7 +482,7 @@ fn run_features(
                             anchor.y
                         };
                         let biome = sample_biome(Vector3::new(anchor.x, y, anchor.z));
-                        if !matches_biome(&feature.biomes, biome) {
+                        if !installed.matches_biome_id(biome.id) {
                             continue;
                         }
                     }

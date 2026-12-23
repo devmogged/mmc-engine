@@ -2164,13 +2164,30 @@ impl EntityTracker {
         if chunks.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id
-                && chunks.contains(&entry.value().entity.get_entity().chunk_pos.load())
-            {
-                entry.value().update_player(player, world);
+        let snapshot = self.snapshot();
+        if chunks.len() == 1 {
+            let target = chunks[0];
+            for tracked in snapshot.iter() {
+                let entity = tracked.entity.get_entity();
+                if entity.entity_id != entity_id && entity.chunk_pos.load() == target {
+                    tracked.update_player(player, world);
+                }
+            }
+        } else if chunks.len() <= 8 {
+            for tracked in snapshot.iter() {
+                let entity = tracked.entity.get_entity();
+                if entity.entity_id != entity_id && chunks.contains(&entity.chunk_pos.load()) {
+                    tracked.update_player(player, world);
+                }
+            }
+        } else {
+            let chunks: FxHashSet<_> = chunks.iter().copied().collect();
+            for tracked in snapshot.iter() {
+                let entity = tracked.entity.get_entity();
+                if entity.entity_id != entity_id && chunks.contains(&entity.chunk_pos.load()) {
+                    tracked.update_player(player, world);
+                }
             }
         }
     }
