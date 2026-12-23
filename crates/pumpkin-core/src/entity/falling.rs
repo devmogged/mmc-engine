@@ -457,6 +457,10 @@ impl FallingEntity {
     }
 
     /// Apply landing or retain a journaled actor for its pending publication.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep native veto, exact replacement, and journaled settlement in one ordered transition"
+    )]
     fn finish_landing(
         &self,
         world: &Arc<World>,
