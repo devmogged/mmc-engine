@@ -462,13 +462,13 @@ mod tests {
     fn staged_rocket() -> NbtCompound {
         let mut record = NbtCompound::new();
         let rocket = ItemStack::new(1, &Item::FIREWORK_ROCKET);
-        record.put_string("id", "minecraft:firework_rocket");
+        record.put_string("id", "minecraft:firework_rocket".to_owned());
         record.put_bool(crate::world::DURABLE_ENTITY_MARKER, true);
         record.put_bool(DURABLE_MACHINE_FIREWORK_MARKER, true);
         record.put_int("Life", 0);
         record.put_int(
             "LifeTime",
-            FireworkRocketEntity::minimum_lifetime(&rocket) as i32,
+            i32::try_from(FireworkRocketEntity::minimum_lifetime(&rocket)).unwrap(),
         );
         record.put_bool("ShotAtAngle", true);
         record.put_compound("FireworksItem", rocket.to_nbt().unwrap());
