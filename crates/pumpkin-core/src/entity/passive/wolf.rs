@@ -1,3 +1,5 @@
+mod body_armor;
+
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicU8, Ordering},
@@ -396,13 +398,8 @@ impl Mob for WolfEntity {
             }
 
             if self.is_owned_by(&player.gameprofile.id) {
-                if item == &Item::SHEARS {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
-                            entity_type: "minecraft:wolf".to_string(),
-                            item_id: "minecraft:wolf_armor".to_string(),
-                        },
-                    );
+                if self.interact_body_equipment(player, item_stack) {
+                    return true;
                 }
 
                 if let Some(dye) =
@@ -439,6 +436,31 @@ impl Mob for WolfEntity {
 
         self.animal_interact(player, item_stack)
     }
+
+    fn actually_hurt(
+        &self,
+        caller: &dyn EntityBase,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+        region: Option<usize>,
+    ) -> (f32, f32) {
+        if self.absorb_hit_with_armor(&damage_type, damage) {
+            // The accepted hit keeps the native cooldown and reactions, but
+            // no part of it passes to health even when this hit breaks armor.
+            return (0., 0.);
+        }
+        self.mob_entity.reset_love_ticks();
+        self.mob_entity.living_entity.actually_hurt(
+            caller,
+            damage_type,
+            source,
+            cause,
+            damage,
+            region,
+        )
+    }
 }
 
 impl CustomSound for WolfEntity {
@@ -450,6 +472,14 @@ impl CustomSound for WolfEntity {
     }
 
     fn hurt_sound(&self) -> Option<pumpkin_data::sound::Sound> {
+        if self
+            .mob_entity
+            .living_entity
+            .get_last_damage_type()
+            .is_some_and(|kind| self.wolf_armor_absorbs(&kind))
+        {
+            return Some(pumpkin_data::sound::Sound::ItemWolfArmorDamage);
+        }
         let is_baby = self.is_baby();
         let sound_variant = WolfSoundVariant::from_id(self.sound_variant.load(Ordering::Relaxed))
             .unwrap_or_default();
