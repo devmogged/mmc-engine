@@ -294,6 +294,16 @@ fn counted_spawn_cost<'a>(biome: &'a Biome, entity: &dyn EntityBase) -> Option<&
 }
 
 impl SpawnEntry {
+    /// A registered mob declares the real spawning category. Its wire carrier
+    /// may be a vanilla non-natural entity; its isolated vanilla entry may not.
+    fn admits_natural_pool(self, category: &'static MobCategory) -> bool {
+        category != &MobCategory::MISC
+            && match self {
+                Self::Vanilla(_, entity_type) => entity_type.category != &MobCategory::MISC,
+                Self::Embedder(spawn) => spawn.category == category,
+            }
+    }
+
     const fn cost_name(self) -> Option<&'static str> {
         match self {
             Self::Vanilla(..) => None,
@@ -2497,7 +2507,7 @@ fn is_valid_spawn_position_for_entry_fast(
     just_chosen: bool,
 ) -> bool {
     let entity_type = entry.entity_type();
-    if category == &MobCategory::MISC || entity_type.category == &MobCategory::MISC {
+    if !entry.admits_natural_pool(category) {
         return false;
     }
     let (entry_category, can_spawn_far) = match entry {
@@ -2982,6 +2992,35 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod natural_spawner_hotpath_tests {
     use super::*;
+
+    #[test]
+    fn natural_pool_honors_the_registered_category_not_the_carrier_category() {
+        const TYPE: &EntityType = &EntityType::IRON_GOLEM;
+        const VANILLA: &Spawner = &Spawner {
+            r#type: "minecraft:iron_golem",
+            min_count: 1,
+            max_count: 1,
+            weight: 80,
+        };
+        assert!(TYPE.category == &MobCategory::MISC);
+        let registered = SpawnEntry::Embedder(EmbedderSpawn {
+            id: "sample:ground_monster",
+            index: 0,
+            carrier: TYPE,
+            dimensions: None,
+            category: &MobCategory::MONSTER,
+            location: &SpawnLocation::OnGround,
+            weight: 80,
+            min_count: 1,
+            max_count: 1,
+            carrier_rules: false,
+            default_ground_placement: true,
+        });
+        assert!(registered.admits_natural_pool(&MobCategory::MONSTER));
+        assert!(!registered.admits_natural_pool(&MobCategory::CREATURE));
+        assert!(!registered.admits_natural_pool(&MobCategory::MISC));
+        assert!(!SpawnEntry::Vanilla(VANILLA, TYPE).admits_natural_pool(&MobCategory::MONSTER));
+    }
 
     #[test]
     fn named_spawn_costs_override_carriers_at_the_native_energy_boundary() {
