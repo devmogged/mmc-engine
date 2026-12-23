@@ -11195,6 +11195,9 @@ impl World {
                 .block_registry
                 .broken(self, block, player, position, server, state);
         }
+        if mode != pumpkin_util::GameMode::Creative {
+            player.record_survival_mine(block, tool, !flags.contains(BlockFlags::SKIP_DROPS));
+        }
         if let Some(observe) = crate::block::registry::player_block_mining_committed_hook() {
             observe(self, player, *position, broken, tool);
         }
@@ -11525,7 +11528,12 @@ impl World {
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
-        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if tool_override.is_some() {
+            // A distant ability has no client-predicted hand break, including for its owner.
+            self.publish_displaced_block(position, broken_state_id, new_state_id);
+        } else {
+            self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        }
 
         Some(broken_state_id)
     }

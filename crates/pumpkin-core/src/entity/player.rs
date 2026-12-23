@@ -7467,19 +7467,22 @@ impl Player {
                     .broken(&world, block, self, position, server, state);
             }
             self.apply_tool_damage_for_block_break(state);
-            if block_drop {
-                self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-            }
-            let item_id = held.item.id;
-            self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
-            self.increment_stat(
-                statistics::StatisticCategory::Mined,
-                block.id.as_u16() as i32,
-                1,
-            );
+            self.record_survival_mine(block, &held, block_drop);
             return true;
         }
         false
+    }
+
+    pub(crate) fn record_survival_mine(&self, block: &Block, tool: &ItemStack, harvested: bool) {
+        if harvested {
+            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
+        }
+        self.increment_stat(statistics::StatisticCategory::Used, tool.item.id as i32, 1);
+        self.increment_stat(
+            statistics::StatisticCategory::Mined,
+            block.id.as_u16() as i32,
+            1,
+        );
     }
 
     /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
