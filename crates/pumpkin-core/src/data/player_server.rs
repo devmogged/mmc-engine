@@ -178,7 +178,9 @@ impl ServerPlayerData {
         self.with_checked_transfer_cursor(player, |_, _| true, operation)
     }
 
-    pub(crate) fn with_checked_transfer_cursor<T>(
+    /// Check the current native screen while taking the same save and cursor
+    /// fence used for transfer publication. A stale/closed screen cannot pay.
+    pub fn with_checked_transfer_cursor<T>(
         &self,
         player: &Player,
         admits: impl FnOnce(&Arc<std::sync::Mutex<dyn ScreenHandler>>, &dyn ScreenHandler) -> bool,

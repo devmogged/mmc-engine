@@ -2052,6 +2052,13 @@ impl CraftingTableScreenHandler {
             .map_or_else(Vec::new, |slot| slot.grid_snapshot())
     }
 
+    /// The exact transient inventory behind this native result slot. A paid
+    /// action must still hold this screen and compare the observed grid.
+    pub fn crafting_payment_input(&self) -> Option<Arc<dyn RecipeInputInventory>> {
+        self.result_slot.as_ref()?;
+        Some(self.crafting_inventory.clone())
+    }
+
     #[must_use]
     pub fn selected_recipe_id(&self) -> Option<String> {
         self.result_slot.as_ref()?.selected_recipe_id()

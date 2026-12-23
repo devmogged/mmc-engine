@@ -127,6 +127,18 @@ pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
     RECIPE_TAKEN_HOOK.set(hook).is_ok()
 }
 
+/// A paid native result handler claims one actual packet under the active menu identity.
+type PaidCraftingTakeHook =
+    fn(&Player, &Arc<Mutex<dyn ScreenHandler>>, u8, i32, &SlotActionType, i32) -> bool;
+static PAID_CRAFTING_TAKE_HOOK: OnceLock<PaidCraftingTakeHook> = OnceLock::new();
+
+/// An opted-in recipe takes over its real result gesture before native extraction.
+/// A claimed refusal never falls through to the vanilla slot mutation, and the
+/// hook is always called outside the screen lock. Ordinary recipes are untouched.
+pub fn install_paid_crafting_take_hook(hook: PaidCraftingTakeHook) -> bool {
+    PAID_CRAFTING_TAKE_HOOK.set(hook).is_ok()
+}
+
 type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
 static RECIPE_PERMISSION_HOOK: OnceLock<RecipePermissionHook> = OnceLock::new();
 
@@ -9286,6 +9298,19 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if slot == 0
+            && let Some(take) = PAID_CRAFTING_TAKE_HOOK.get()
+            && take(
+                self,
+                &screen_handler_arc,
+                sync_id,
+                packet.revision.0,
+                &packet.mode,
+                i32::from(packet.button),
+            )
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
