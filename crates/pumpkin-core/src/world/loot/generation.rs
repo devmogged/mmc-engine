@@ -10,7 +10,7 @@ use super::{
     check_condition, check_dynamic_condition, get_loot_table, smelt,
 };
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::DataComponentImpl;
+use pumpkin_data::data_component_impl::{DamageImpl, DataComponentImpl};
 use pumpkin_data::effect::StatusEffect;
 
 #[derive(Clone, Copy)]
@@ -700,6 +700,45 @@ impl Generator<'_, '_> {
                     LootFunctionKind::EnchantWithLevels { levels, options } => {
                         let level = self.number_int(levels);
                         enchanting::apply(&mut stack, &mut self.rng, level, &options);
+                    }
+                    LootFunctionKind::EnchantRandomly {
+                        options,
+                        only_compatible,
+                    } => enchanting::apply_randomly(
+                        &mut stack,
+                        &mut self.rng,
+                        &options,
+                        only_compatible,
+                    ),
+                    LootFunctionKind::SetDamage { damage, add } => {
+                        if stack.count <= 0 {
+                            continue;
+                        }
+                        let mut item = ItemStack::new(1, stack.item);
+                        item.patch = std::mem::take(&mut stack.patch);
+                        // Native pack items can publish durability without an
+                        // explicit zero damage default. That still represents
+                        // an unworn item, unlike an explicit stack removal.
+                        let native_unworn_defaults = item.item.id >= Item::VANILLA_COUNT
+                            && !item
+                                .patch
+                                .iter()
+                                .any(|(component, _)| *component == DataComponent::Damage);
+                        if let Some(max) = item.get_max_damage().filter(|max| *max > 0)
+                            && !item.is_unbreakable()
+                            && (item.get_data_component::<DamageImpl>().is_some()
+                                || native_unworn_defaults)
+                        {
+                            let max = max as f32;
+                            let remaining = if add {
+                                1.0 - item.get_damage() as f32 / max
+                            } else {
+                                0.0
+                            };
+                            let remaining = (remaining + self.number_float(damage)).clamp(0.0, 1.0);
+                            item.set_damage(((1.0 - remaining) * max).floor() as i32);
+                        }
+                        stack.patch = item.patch;
                     }
                     LootFunctionKind::SetStewEffect(effects) => {
                         if stack.item != &Item::SUSPICIOUS_STEW || effects.is_empty() {
