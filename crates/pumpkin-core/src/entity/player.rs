@@ -2,6 +2,7 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 pub mod connectionless_actor;
+mod map_receipts;
 pub mod melee_admission;
 pub mod mining_overflow;
 mod recipe_sync;
@@ -964,8 +965,8 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
-    /// Last complete held-map raster queued to each hand on this connection.
-    map_rasters: [Mutex<Option<(i32, u64)>>; 2],
+    /// Allocated when this connection first sees a held or framed map.
+    map_receipts: OnceLock<Box<Mutex<map_receipts::MapReceipts>>>,
     pub mining_pos: AtomicCell<BlockPos>,
     /// Face of the block being mined (vanilla `Direction` ordinal), for the mining world events.
     pub mining_face: AtomicU8,
@@ -1383,7 +1384,7 @@ impl Player {
             entered_lava_pos: AtomicCell::new(None),
             entered_nether_position: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
-            map_rasters: std::array::from_fn(|_| Mutex::new(None)),
+            map_receipts: OnceLock::new(),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
             pending_riding_jump: AtomicCell::new(None),
@@ -9042,7 +9043,7 @@ impl Player {
             return;
         };
 
-        for (hand, receipt) in Hand::all().into_iter().zip(&self.map_rasters) {
+        for (index, hand) in Hand::all().into_iter().enumerate() {
             let stack = self.inventory().get_stack_in_hand(hand);
 
             if stack.item.has_tag(&tag::Item::MINECRAFT_CLONABLE_MAPS)
@@ -9057,10 +9058,8 @@ impl Player {
                     }
 
                     let revision = (map_id, map_data.raster_revision());
-                    let mut receipt = receipt
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let send_raster = *receipt != Some(revision);
+                    let mut receipts = self.map_receipts();
+                    let send_raster = receipts.hands[index] != Some(revision);
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
                     if send_raster || tick_count % 10 == 0 {
                         let mut icons = Vec::new();
@@ -9125,7 +9124,7 @@ impl Player {
                             && client.try_enqueue_packet_data(bytes)
                             && send_raster
                         {
-                            *receipt = Some(revision);
+                            receipts.hands[index] = Some(revision);
                         }
                     }
                 }

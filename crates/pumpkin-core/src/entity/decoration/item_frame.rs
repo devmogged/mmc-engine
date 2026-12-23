@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
@@ -16,8 +16,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CMapItemData, CSetEntityMetadata, MapPatch, Metadata};
+use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 
@@ -423,36 +422,12 @@ impl ItemFrameEntity {
             return;
         };
 
+        // A busy map will be retried on the next item frame update.
+        let Ok(map_data) = map.try_lock() else {
+            return;
+        };
         for player in world.players.load().iter() {
-            let payload = {
-                let mut map_data = map.lock().unwrap_or_else(PoisonError::into_inner);
-                map_data.take_colors_for(player.entity_id()).map(|colors| {
-                    (
-                        map_data.scale,
-                        map_data.tracking_position,
-                        map_data.locked,
-                        map_data.decoration_icons().collect::<Vec<_>>(),
-                        colors,
-                    )
-                })
-            };
-            let Some((scale, tracking_position, locked, icons, colors)) = payload else {
-                continue;
-            };
-            player.try_send_client_packet(&CMapItemData {
-                map_id: VarInt(map_id),
-                scale,
-                tracking_position,
-                locked,
-                icons: Some(&icons),
-                data: Some(MapPatch {
-                    columns: 128,
-                    rows: 128,
-                    x: 0,
-                    z: 0,
-                    data: &*colors,
-                }),
-            });
+            player.send_framed_map(map_id, &map_data);
         }
     }
 

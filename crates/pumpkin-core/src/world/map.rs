@@ -10,9 +10,10 @@ use pumpkin_world::{
     generation::generator::structure_finder::{
         StructureSearch, find_nearest_structure, find_nearest_structure_start,
     },
-    world_info::data_files::{MAP_COLORS_LEN, MAX_MAP_SCALE, NO_MAP_ID, read_map_index, write_map_index},
+    world_info::data_files::{
+        MAP_COLORS_LEN, MAX_MAP_SCALE, NO_MAP_ID, read_map_index, write_map_index,
+    },
 };
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use tracing::warn;
 const MAP_BRIGHTNESS_LOW: u8 = 0;
@@ -98,7 +99,7 @@ impl MapManager {
         )
     }
 
-    /// An existing map file can be ahead of level metadata after an interrupted save.
+    /// Reserve the next unused map ID without wrapping a full index.
     #[must_use]
     pub fn next_map_id(&self) -> Option<i32> {
         let last = self
@@ -197,7 +198,7 @@ pub struct MapData {
     pub tracking_position: bool,
     pub unlimited_tracking: bool,
     pub dimension: String,
-    frame_viewers: HashSet<i32>,
+    pub(crate) decoration_revision: u64,
     pub center_x: i32,
     pub center_z: i32,
     pub colors: Box<[u8; 128 * 128]>,
@@ -216,7 +217,7 @@ impl MapData {
             locked: false,
             tracking_position: true,
             unlimited_tracking: false,
-            frame_viewers: HashSet::new(),
+            decoration_revision: 0,
             dimension,
             center_x: x,
             center_z: z,
@@ -254,7 +255,7 @@ impl MapData {
             direction: 8,
             display_name: None,
         });
-        self.frame_viewers.clear();
+        self.decoration_revision = self.decoration_revision.wrapping_add(1);
         self.save_dirty = true;
     }
 
@@ -333,12 +334,6 @@ impl MapData {
         self.fully_updated = true;
     }
 
-    pub(crate) fn take_colors_for(&mut self, player_id: i32) -> Option<Box<[u8; 128 * 128]>> {
-        self.frame_viewers
-            .insert(player_id)
-            .then(|| self.colors.clone())
-    }
-
     pub fn decoration_icons(&self) -> impl Iterator<Item = MapIcon> + '_ {
         self.decorations
             .iter()
@@ -361,7 +356,6 @@ impl MapData {
             if self.colors[idx] != color {
                 self.colors[idx] = color;
                 self.raster_revision = self.raster_revision.wrapping_add(1);
-                self.frame_viewers.clear();
                 self.save_dirty = true;
             }
         }
@@ -401,7 +395,7 @@ impl MapData {
             }
             self.overlays.push(marker);
         }
-        self.frame_viewers.clear();
+        self.decoration_revision = self.decoration_revision.wrapping_add(1);
         self.save_dirty = true;
         true
     }
@@ -465,6 +459,14 @@ impl MapData {
             for img_z in range_z.clone() {
                 let world_x = (img_x as i32 - 64) * scale + center_x;
                 let world_z = (img_z as i32 - 64) * scale + center_z;
+
+                if !world
+                    .level
+                    .is_chunk_loaded(&Vector2::new(world_x >> 4, world_z >> 4))
+                {
+                    prev_y = -1;
+                    continue;
+                }
 
                 let top_y = world.get_top_block(Vector2::new(world_x, world_z));
                 let state = world.get_block_state_id(&BlockPos::new(world_x, top_y, world_z));

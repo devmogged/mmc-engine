@@ -1175,15 +1175,21 @@ pub fn read_map_data(
         return Ok(None);
     };
 
+    decode_map_data(&data).map(Some)
+}
+
+/// Read vanilla map fields while allowing the caller to retain additional
+/// saved tags (for example, server-specific waypoint decorations).
+pub fn decode_map_data(data: &NbtCompound) -> Result<MapSavedData, WorldInfoError> {
     let dimension = data
         .get_string("dimension")
         .ok_or_else(|| WorldInfoError::DeserializationError("missing 'dimension'".into()))?
         .to_string();
-    let center_x = get_lenient_i32(&data, "xCenter")
+    let center_x = get_lenient_i32(data, "xCenter")
         .ok_or_else(|| WorldInfoError::DeserializationError("missing 'xCenter'".into()))?;
-    let center_z = get_lenient_i32(&data, "zCenter")
+    let center_z = get_lenient_i32(data, "zCenter")
         .ok_or_else(|| WorldInfoError::DeserializationError("missing 'zCenter'".into()))?;
-    let scale = get_lenient_i8(&data, "scale")
+    let scale = get_lenient_i8(data, "scale")
         .unwrap_or(0)
         .clamp(0, MAX_MAP_SCALE);
 
@@ -1196,9 +1202,9 @@ pub fn read_map_data(
         }
     }
 
-    let tracking_position = get_lenient_bool(&data, "trackingPosition").unwrap_or(true);
-    let unlimited_tracking = get_lenient_bool(&data, "unlimitedTracking").unwrap_or(false);
-    let locked = get_lenient_bool(&data, "locked").unwrap_or(false);
+    let tracking_position = get_lenient_bool(data, "trackingPosition").unwrap_or(true);
+    let unlimited_tracking = get_lenient_bool(data, "unlimitedTracking").unwrap_or(false);
+    let locked = get_lenient_bool(data, "locked").unwrap_or(false);
 
     let banners = data
         .get_list("banners")
@@ -1238,7 +1244,7 @@ pub fn read_map_data(
         })
         .unwrap_or_default();
 
-    Ok(Some(MapSavedData {
+    Ok(MapSavedData {
         dimension,
         center_x,
         center_z,
@@ -1249,7 +1255,7 @@ pub fn read_map_data(
         locked,
         banners,
         frames,
-    }))
+    })
 }
 
 /// Saves one map to `data/minecraft/maps/<id>.dat` (vanilla `MapItemSavedData.CODEC`).
