@@ -1396,6 +1396,30 @@ impl<'a> Explosion<'a> {
         count
     }
 
+    /// Collect ordinary terrain rays and then let a mod supply the sole
+    /// entity effect while the pre-explosion terrain is still present.
+    /// This is used by owner-scoped callers through World authorization.
+    pub(super) fn explode_terrain_only(&self, world: &Arc<World>, before_terrain: impl FnOnce()) {
+        world.emit_game_event(
+            pumpkin_data::game_event::GameEvent::Explode.name(),
+            self.pos,
+        );
+        if self.block_interaction == BlockInteraction::Keep {
+            before_terrain();
+            return;
+        }
+        let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
+        let mut blocks = self.get_blocks_to_destroy(world, &chunks);
+        drop(chunks);
+        before_terrain();
+        if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+            filter(world, self.source(), &mut blocks);
+        }
+        if self.allow_block_damage(world) {
+            self.interact_with_blocks(world, &blocks);
+        }
+    }
+
     fn allow_block_damage(&self, world: &World) -> bool {
         if matches!(
             self.block_interaction,
