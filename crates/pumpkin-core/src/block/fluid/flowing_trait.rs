@@ -315,6 +315,16 @@ pub trait FlowingFluid: Send + Sync {
     ) {
         let state_id = new_props.to_state_id(fluid);
         let current_state_id = world.get_block_state_id(pos);
+        match pumpkin_data::content::retained_inlet(current_state_id, fluid) {
+            pumpkin_data::content::RetainedInlet::Ordinary => (),
+            pumpkin_data::content::RetainedInlet::Refused => return,
+            pumpkin_data::content::RetainedInlet::Fill(wet) => {
+                fill_retained_inlet(world, pos, fluid, current_state_id, wet, || {
+                    self.get_flow_speed(world)
+                });
+                return;
+            }
+        }
         let mut expected = current_state_id;
         if fluid.id >= Fluid::VANILLA_COUNT
             && !physics::can_be_replaced(
@@ -368,15 +378,7 @@ pub trait FlowingFluid: Send + Sync {
         }
 
         // Before the replaced block breaks, so a cancel leaves it in place.
-        // TODO: pass the source position as `from`, not the target.
-        let replaced = Block::from_state_id(current_state_id);
-        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
-            world.clone(),
-            *pos,
-            *pos,
-            Block::from_state_id(state_id),
-        );
-        if world.fire_block_event(pos, replaced, event).is_none() {
+        if !flow_event_allows(world, pos, current_state_id, state_id) {
             return;
         }
         if self.get_effective_props(fluid, current_state_id).is_none() {
@@ -531,6 +533,44 @@ pub trait FlowingFluid: Send + Sync {
             self.spread_to(world, fluid, &side_pos, props);
         }
     }
+}
+
+fn fill_retained_inlet(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    fluid: &'static Fluid,
+    current_state_id: BlockStateId,
+    wet: BlockStateId,
+    delay: impl FnOnce() -> u8,
+) {
+    if flow_event_allows(world, pos, current_state_id, wet)
+        && world
+            .set_block_state_if(pos, wet, BlockFlags::NOTIFY_ALL, |id| {
+                id == current_state_id
+            })
+            .is_some()
+        && !world.is_fluid_tick_scheduled(pos, fluid)
+    {
+        world.schedule_fluid_tick(fluid, *pos, delay(), TickPriority::Normal);
+    }
+}
+
+fn flow_event_allows(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    expected: BlockStateId,
+    result: BlockStateId,
+) -> bool {
+    // TODO: pass the source position as `from`, not the target.
+    let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+        world.clone(),
+        *pos,
+        *pos,
+        result.to_block(),
+    );
+    world
+        .fire_block_event(pos, expected.to_block(), event)
+        .is_some()
 }
 
 fn write_flow_state(

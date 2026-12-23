@@ -67,7 +67,7 @@ pub(super) struct FluidRegistry {
     states: HashMap<BlockStateId, (&'static Fluid, &'static FluidState)>,
     families: HashMap<u16, FluidFamily>,
     buckets: HashMap<u16, &'static Fluid>,
-    fills: HashMap<(BlockStateId, u16), BlockStateId>,
+    fills: HashMap<BlockStateId, Vec<(u16, BlockStateId)>>,
     retained: HashMap<BlockStateId, RetainedSource>,
 }
 
@@ -113,10 +113,11 @@ impl Registry {
                 .ok_or_else(|| invalid("retained fluid must name a registered source"))?;
             (family.source, family.flowing.id, family.bucket)
         };
-        if self.fluids.fills.contains_key(&(dry, family_id)) {
+        let inlet = self.fluids.fills.entry(dry).or_default();
+        if inlet.iter().any(|&(family, _)| family == family_id) {
             return Err(invalid("duplicate dry state for fluid family"));
         }
-        self.fluids.fills.insert((dry, family_id), wet);
+        inlet.push((family_id, wet));
         self.fluids
             .retained
             .insert(wet, RetainedSource { dry, fluid, bucket });
@@ -277,17 +278,44 @@ pub fn retained_source(id: BlockStateId) -> Option<RetainedSource> {
     CONTENT.get()?.fluids.retained.get(&id).copied()
 }
 
+/// The named-family natural-flow policy for a declared dry inlet.
+pub enum RetainedInlet {
+    Ordinary,
+    Refused,
+    Fill(BlockStateId),
+}
+
+fn inlet_filled(row: &[(u16, BlockStateId)], fluid: &Fluid) -> Option<BlockStateId> {
+    let family = Fluid::family_id(fluid.id);
+    row.iter()
+        .find_map(|&(id, wet)| (id == family).then_some(wet))
+}
+
+#[must_use]
+pub fn retained_inlet(id: BlockStateId, fluid: &Fluid) -> RetainedInlet {
+    if id.is_vanilla() {
+        return RetainedInlet::Ordinary;
+    }
+    let Some(row) = CONTENT
+        .get()
+        .and_then(|content| content.fluids.fills.get(&id))
+    else {
+        return RetainedInlet::Ordinary;
+    };
+    // Only the registered custom families are opted into natural flow here.
+    // Vanilla water poured from a physical bucket still uses retained_fill.
+    if fluid.id < Fluid::VANILLA_COUNT {
+        return RetainedInlet::Refused;
+    }
+    inlet_filled(row, fluid).map_or(RetainedInlet::Refused, RetainedInlet::Fill)
+}
+
 #[must_use]
 pub fn retained_fill(id: BlockStateId, fluid: &Fluid) -> Option<BlockStateId> {
     if id.is_vanilla() {
         return None;
     }
-    CONTENT
-        .get()?
-        .fluids
-        .fills
-        .get(&(id, Fluid::family_id(fluid.id)))
-        .copied()
+    inlet_filled(CONTENT.get()?.fluids.fills.get(&id)?, fluid)
 }
 
 #[must_use]

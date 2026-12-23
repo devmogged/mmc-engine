@@ -13,6 +13,13 @@ pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static 
         return false;
     }
 
+    // An owner-declared dry inlet is not replaceable terrain for a wrong fluid.
+    match pumpkin_data::content::retained_inlet(block_state.id, fluid) {
+        pumpkin_data::content::RetainedInlet::Ordinary => (),
+        pumpkin_data::content::RetainedInlet::Refused => return false,
+        pumpkin_data::content::RetainedInlet::Fill(_) => return true,
+    }
+
     // Fluid Logic
     if let Some((other, state)) = pumpkin_data::content::fluid_at_state(block_state.id) {
         return fluid.matches_type(other) && !state.is_source;
