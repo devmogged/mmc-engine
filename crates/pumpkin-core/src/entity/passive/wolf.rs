@@ -229,12 +229,7 @@ impl Mob for WolfEntity {
         if self.is_baby() {
             meta = meta.baby(true);
         }
-        if self.is_tame() {
-            meta = meta.tamed(true);
-        }
-        if self.is_in_sitting_pose() {
-            meta = meta.sitting(true);
-        }
+        meta = meta.tamable(self.is_tame(), self.is_in_sitting_pose());
         if self.is_angry() {
             meta = meta.angry(true);
         }

@@ -251,8 +251,7 @@ impl Mob for ParrotEntity {
         // Unconditional so a cleared flag reaches Bedrock clients as false.
         Some(
             crate::entity::mob::MobMetadata::new()
-                .tamed(self.is_tame())
-                .sitting(self.is_in_sitting_pose())
+                .tamable(self.is_tame(), self.is_in_sitting_pose())
                 .no_ai(self.get_mob_entity().is_no_ai()),
         )
     }
