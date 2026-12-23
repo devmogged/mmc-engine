@@ -21,6 +21,8 @@ use pumpkin_data::{
     statistic::StatisticCategory,
     tag::{self, Taggable},
 };
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     GameMode, Hand,
@@ -421,54 +423,127 @@ fn registered_source(state: BlockStateId) -> Option<&'static Item> {
     (family.source.default_state().block_state_id == state).then_some(family.bucket)
 }
 
-fn take_registered_source(world: &Arc<World>, pos: BlockPos, expected: BlockStateId) -> bool {
-    world
-        .set_block_state_if(&pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |current| {
-            current == expected
-        })
-        .is_some()
+fn resync_bucket_hand(player: &Player, hand: Hand) {
+    let slot_index = match hand {
+        Hand::Right => player.inventory.get_selected_slot() as usize,
+        Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+    };
+    let stack = player.inventory.get_stack_in_hand(hand);
+    player.sync_hand_slot(slot_index, stack);
+    // The client may have predicted a filled bucket in another slot; overwrite predictions.
+    if let Ok(mut handler) = player.player_screen_handler.lock() {
+        handler.sync_state();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FluidPickup {
+    Registered(&'static Item),
+    PowderSnow,
+    BubbleColumn,
+    Waterlogged,
+    WaterSource,
+    LavaSource,
+}
+
+impl FluidPickup {
+    const fn item(self) -> &'static Item {
+        match self {
+            Self::Registered(bucket) => bucket,
+            Self::PowderSnow => &Item::POWDER_SNOW_BUCKET,
+            Self::BubbleColumn | Self::Waterlogged | Self::WaterSource => &Item::WATER_BUCKET,
+            Self::LavaSource => &Item::LAVA_BUCKET,
+        }
+    }
+}
+
+/// Identifies a pickup target without changing the world.
+fn identify_fluid_pickup(
+    world: &Arc<World>,
+    block_pos: BlockPos,
+) -> Option<(FluidPickup, BlockStateId)> {
+    let (block, state) = world.get_block_and_state_id(&block_pos);
+
+    if let Some(bucket) = registered_source(state) {
+        return Some((FluidPickup::Registered(bucket), state));
+    }
+    if block == &Block::POWDER_SNOW {
+        return Some((FluidPickup::PowderSnow, state));
+    }
+    // Vanilla `BubbleColumnBlock.pickupBlock`.
+    if block == &Block::BUBBLE_COLUMN {
+        return Some((FluidPickup::BubbleColumn, state));
+    }
+    if block.is_waterlogged(state) {
+        return Some((FluidPickup::Waterlogged, state));
+    }
+    if state == Block::LAVA.default_state.id {
+        return Some((FluidPickup::LavaSource, state));
+    }
+    if state == Block::WATER.default_state.id {
+        return Some((FluidPickup::WaterSource, state));
+    }
+    None
+}
+
+/// Removes `pickup` only if the target still has `target_state_id`; returns the bucket item.
+/// The state check and the write are one conditional write, so a parallel pickup or a block
+/// placed meanwhile is not overwritten.
+fn remove_fluid_pickup(
+    world: &Arc<World>,
+    block_pos: BlockPos,
+    pickup: FluidPickup,
+    target_state_id: BlockStateId,
+) -> Option<&'static Item> {
+    let removed = match pickup {
+        FluidPickup::PowderSnow => world
+            .break_block_if_state(
+                &block_pos,
+                target_state_id,
+                BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
+                None,
+            )
+            .is_some(),
+        FluidPickup::Registered(_)
+        | FluidPickup::BubbleColumn
+        | FluidPickup::WaterSource
+        | FluidPickup::LavaSource => world
+            .set_block_state_if(
+                &block_pos,
+                Block::AIR.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+                |state_id| state_id == target_state_id,
+            )
+            .is_some(),
+        FluidPickup::Waterlogged => {
+            let block = Block::from_state_id(target_state_id);
+            let drained_state_id = block.set_waterlogged(target_state_id, false)?;
+            let removed = world
+                .set_block_state_if(
+                    &block_pos,
+                    drained_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                    |state_id| state_id == target_state_id,
+                )
+                .is_some();
+            if removed {
+                world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
+            }
+            removed
+        }
+    };
+    removed.then_some(pickup.item())
 }
 
 pub(crate) fn try_pickup_fluid_at(
     world: &Arc<World>,
     block_pos: BlockPos,
 ) -> Option<&'static Item> {
-    let (block, state) = world.get_block_and_state_id(&block_pos);
-
-    if let Some(bucket) = registered_source(state) {
-        return take_registered_source(world, block_pos, state).then_some(bucket);
-    }
-
-    if block == &Block::POWDER_SNOW {
-        world.break_block(
-            &block_pos,
-            None,
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-        );
-        return Some(&Item::POWDER_SNOW_BUCKET);
-    }
-
-    if block.is_waterlogged(state) {
-        let state_id = block.set_waterlogged(state, false).unwrap_or(state);
-        world.set_block_state(&block_pos, state_id, BlockFlags::NOTIFY_ALL);
-        world.schedule_fluid_tick(&Fluid::WATER, block_pos, 5, TickPriority::Normal);
-        return Some(&Item::WATER_BUCKET);
-    }
-
-    if state == Block::LAVA.default_state.id || state == Block::WATER.default_state.id {
-        world.set_block_state(
-            &block_pos,
-            Block::AIR.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
-        return Some(if state == Block::LAVA.default_state.id {
-            &Item::LAVA_BUCKET
-        } else {
-            &Item::WATER_BUCKET
-        });
-    }
-
-    None
+    let (pickup, target_state_id) = identify_fluid_pickup(world, block_pos)?;
+    let filled = remove_fluid_pickup(world, block_pos, pickup, target_state_id)?;
+    world.play_block_sound(get_fill_sound(filled), SoundCategory::Blocks, block_pos);
+    world.emit_game_event(GameEvent::FluidPickup.name(), block_pos.to_centered_f64());
+    Some(filled)
 }
 
 /// The fluid and the held mob item have distinct registry entries.
@@ -609,25 +684,13 @@ pub fn place_native_fluid(
                 && plan.sound.is_none() =>
         {
             if !simulate {
-                let expected = if !target_state.is_air() && !target_state.is_liquid() {
-                    if world
-                        .break_block_if_state(&pos, target_state.id, BlockFlags::NOTIFY_ALL, None)
-                        .is_none()
-                    {
-                        return refused;
-                    }
-                    BlockStateId::AIR
-                } else {
-                    target_state.id
-                };
-                if world
-                    .set_block_state_if(
-                        &pos,
-                        fluid.default_state().block_state_id,
-                        BlockFlags::NOTIFY_ALL,
-                        |current| current == expected,
-                    )
-                    .is_none()
+                if replace_bucket_target(
+                    world,
+                    pos,
+                    target_state,
+                    fluid.default_state().block_state_id,
+                )
+                .is_none()
                 {
                     return refused;
                 }
@@ -642,10 +705,56 @@ pub fn place_native_fluid(
     }
 }
 
-fn try_place_powder_snow(
+fn allow_player_bucket_empty(
+    world: &Arc<World>,
+    player: Option<&Player>,
+    pos: BlockPos,
+    item: &Item,
+) -> bool {
+    let Some(player) = player else {
+        return true;
+    };
+    let Some(server) = world.server.upgrade() else {
+        return true;
+    };
+    let Some(player_arc) = player.event_player(world) else {
+        return true;
+    };
+    let mut event = crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
+        world.clone(),
+        player_arc,
+        pos,
+        item.registry_key.to_string(),
+    );
+    event = server.plugin_manager.fire_blocking(&server, event);
+    !event.cancelled && Arc::ptr_eq(&player.world(), world)
+}
+
+/// Recheck the selected cell after plugin callbacks, including callbacks made by breaking plants.
+fn replace_bucket_target(
     world: &Arc<World>,
     pos: BlockPos,
+    target: &BlockState,
+    replacement: BlockStateId,
+) -> Option<()> {
+    let expected = if target.is_air() || target.is_liquid() {
+        target.id
+    } else {
+        world.break_block_if_state(&pos, target.id, BlockFlags::NOTIFY_ALL, None)?;
+        Fluid::fluid_state_of(target.id).1.block_state_id
+    };
+    world.set_block_state_if(&pos, replacement, BlockFlags::NOTIFY_ALL, |current| {
+        current == expected
+    })?;
+    Some(())
+}
+
+fn try_place_powder_snow(
+    world: &Arc<World>,
+    item: &Item,
+    pos: BlockPos,
     direction: BlockDirection,
+    player: Option<&Player>,
 ) -> Option<PlacedLiquid> {
     let state = world.get_block_state(&pos);
     let target_pos = if state.replaceable() {
@@ -657,20 +766,15 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !target_state.is_air()
-        && !target_state.is_liquid()
-        && world
-            .break_block(&target_pos, None, BlockFlags::NOTIFY_ALL)
-            .is_none()
-        && crate::world::has_non_player_break_hook(target_state.id)
-    {
+    if !allow_player_bucket_empty(world, player, pos, item) {
         return None;
     }
-    world.set_block_state(
-        &target_pos,
+    replace_bucket_target(
+        world,
+        target_pos,
+        target_state,
         Block::POWDER_SNOW.default_state.id,
-        BlockFlags::NOTIFY_ALL,
-    );
+    )?;
     world.play_sound(
         Sound::ItemBucketEmptyPowderSnow,
         SoundCategory::Blocks,
@@ -799,6 +903,9 @@ fn try_place_liquid(
     source: NativeFluidPlacementSource,
 ) -> Option<BucketPlacement> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
+        if !allow_player_bucket_empty(world, player, pos, item) {
+            return None;
+        }
         return Some(BucketPlacement::Placed(PlacedLiquid {
             pos: pos.offset(direction.to_offset()),
             handled: false,
@@ -806,7 +913,8 @@ fn try_place_liquid(
         }));
     }
     if item.id == Item::POWDER_SNOW_BUCKET.id {
-        return try_place_powder_snow(world, pos, direction).map(BucketPlacement::Placed);
+        return try_place_powder_snow(world, item, pos, direction, player)
+            .map(BucketPlacement::Placed);
     }
 
     let (block, state) = world.get_block_and_state(&pos);
@@ -837,24 +945,16 @@ fn try_place_liquid(
     {
         return None;
     }
-    if fluid.id >= Fluid::VANILLA_COUNT
-        && let Some(player) = player
-        && let Some(server) = world.server.upgrade()
-        && let Some(player) = player.event_player(world)
+    // Native buckets expose the actual placement cell, vanilla buckets expose the clicked cell.
+    let event_pos = if fluid.id >= Fluid::VANILLA_COUNT {
+        place_pos
+    } else {
+        pos
+    };
+    if !allow_player_bucket_empty(world, player, event_pos, item)
+        || world.get_block_state_id(&place_pos) != target_state.id
     {
-        let event = crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
-            player.world(),
-            player,
-            place_pos,
-            item.registry_key.to_string(),
-        );
-        if server
-            .plugin_manager
-            .fire_blocking(&server, event)
-            .cancelled
-        {
-            return None;
-        }
+        return None;
     }
 
     if fluid.id >= Fluid::VANILLA_COUNT
@@ -885,8 +985,10 @@ fn try_place_liquid(
     }
 
     if let Some(fill) = waterlogging {
+        world.set_block_state_if(&place_pos, fill.state, BlockFlags::NOTIFY_ALL, |current| {
+            current == target_state.id
+        })?;
         fill.publish(world, &place_pos);
-        world.set_block_state(&place_pos, fill.state, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
         return Some(BucketPlacement::Placed(PlacedLiquid {
             pos: place_pos,
@@ -912,24 +1014,12 @@ fn try_place_liquid(
         };
     }
 
-    if !target_state.is_air()
-        && !target_state.is_liquid()
-        && world
-            .break_block(&place_pos, None, BlockFlags::NOTIFY_ALL)
-            .is_none()
-        && crate::world::has_non_player_break_hook(target_state.id)
-    {
-        return None;
-    }
-    world.set_block_state(
-        &place_pos,
-        if *fluid == Fluid::LAVA {
-            Block::LAVA.default_state.id
-        } else {
-            Block::WATER.default_state.id
-        },
-        BlockFlags::NOTIFY_ALL,
-    );
+    replace_bucket_target(
+        world,
+        place_pos,
+        target_state,
+        fluid.default_state().block_state_id,
+    )?;
     Some(BucketPlacement::Placed(PlacedLiquid {
         pos: place_pos,
         handled: false,
@@ -1044,24 +1134,6 @@ pub(crate) fn dispense_filled_bucket_at(
     true
 }
 
-fn allow_bucket_fill(world: &World, player: &Player, pos: BlockPos, item: &Item) -> bool {
-    if let Some(server) = world.server.upgrade()
-        && let Some(player) = player.event_player(world)
-    {
-        let event = crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
-            player.world(),
-            player,
-            pos,
-            item.registry_key.to_string(),
-        );
-        return !server
-            .plugin_manager
-            .fire_blocking(&server, event)
-            .cancelled;
-    }
-    true
-}
-
 impl ItemBehaviour for EmptyBucketItem {
     fn normal_use(&self, item: &Item, player: &Player) {
         let (yaw, pitch) = player.rotation();
@@ -1087,23 +1159,40 @@ impl ItemBehaviour for EmptyBucketItem {
         }
 
         let block_pos = hit.block_pos;
+        let Some((pickup, target_state_id)) = identify_fluid_pickup(&world, block_pos) else {
+            return;
+        };
+        if world.is_in_spawn_protection(player, &block_pos) {
+            player.sync_block_state(&world, block_pos);
+            resync_bucket_hand(player, hand);
+            return;
+        }
+        let filled_item = pickup.item();
 
-        let expected = world.get_block_state_id(&block_pos);
-        let filled_item = if let Some(bucket) = registered_source(expected) {
-            if !allow_bucket_fill(&world, player, block_pos, bucket)
-                || !take_registered_source(&world, block_pos, expected)
-            {
+        if let Some(server) = world.server.upgrade()
+            && let Some(player_arc) = player.event_player(&world)
+        {
+            let mut event =
+                crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
+                    world.clone(),
+                    player_arc,
+                    block_pos,
+                    filled_item.registry_key.to_string(),
+                );
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+                if Arc::ptr_eq(&player.world(), &world) {
+                    player.sync_block_state(&world, block_pos);
+                }
+                resync_bucket_hand(player, hand);
                 return;
             }
-            bucket
-        } else {
-            let Some(bucket) = try_pickup_fluid_at(&world, block_pos) else {
-                return;
-            };
-            if !allow_bucket_fill(&world, player, block_pos, bucket) {
-                return;
-            }
-            bucket
+        }
+
+        let Some(filled_item) = remove_fluid_pickup(&world, block_pos, pickup, target_state_id)
+        else {
+            resync_bucket_hand(player, hand);
+            return;
         };
 
         world.play_sound(
@@ -1181,22 +1270,9 @@ impl ItemBehaviour for FilledBucketItem {
             Some(player),
             NativeFluidPlacementSource::PlayerBucket,
         ) else {
+            resync_bucket_hand(player, hand);
             return;
         };
-
-        if bucket_content(item).id < Fluid::VANILLA_COUNT
-            && let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = player.event_player(&world)
-        {
-            let event =
-                crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
-                    player_arc.world(),
-                    player_arc,
-                    pos,
-                    item.registry_key.to_string(),
-                );
-            server.plugin_manager.fire_blocking(&server, event);
-        }
 
         let bucket_stack = player.inventory.get_stack_in_hand(hand);
         if let BucketPlacement::Placed(place_pos) = placement {
@@ -1326,5 +1402,184 @@ mod waterlogging_tests {
             assert_eq!(quiet.state, wet);
             assert!(quiet.extinguish.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod pickup_tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{
+            EventPriority,
+            player::player_bucket::{PlayerBucketEmptyEvent, PlayerBucketFillEvent},
+        },
+    };
+    use crate::server::Server;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+    use std::sync::atomic::AtomicUsize;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct CancelBucket(AtomicUsize);
+
+    impl EventRwHandler<PlayerBucketFillEvent> for CancelBucket {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerBucketFillEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
+        }
+    }
+
+    impl EventRwHandler<PlayerBucketEmptyEvent> for CancelBucket {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerBucketEmptyEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                event.cancelled = true;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_fill_and_empty_preserve_the_source_and_hand() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let listener = Arc::new(CancelBucket(AtomicUsize::new(0)));
+        server
+            .plugin_manager
+            .register_blocking::<PlayerBucketFillEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<PlayerBucketEmptyEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        let pos = BlockPos::new(4, 65, 6);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Bucket")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(4.5, 64.0, 4.5));
+        world.set_block_state(
+            &pos,
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        player
+            .inventory
+            .set_held_item(ItemStack::new(1, &Item::BUCKET));
+        EmptyBucketItem.normal_use_with_hand(&Item::BUCKET, &player, 0.0, 0.0, Hand::Right);
+        assert_eq!(
+            world.get_block_state_id(&pos),
+            Block::WATER.default_state.id
+        );
+        assert_eq!(player.inventory.held_item().item.id, Item::BUCKET.id);
+        assert_eq!(listener.0.load(Ordering::Relaxed), 1);
+
+        world.set_block_state(
+            &pos,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        for (i, item) in [
+            &Item::WATER_BUCKET,
+            &Item::POWDER_SNOW_BUCKET,
+            &Item::SULFUR_CUBE_BUCKET,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            player.inventory.set_held_item(ItemStack::new(1, item));
+            FilledBucketItem.normal_use_with_hand(item, &player, 0.0, 0.0, Hand::Right);
+            assert_eq!(listener.0.load(Ordering::Relaxed), i + 2);
+            assert_eq!(player.inventory.held_item().item.id, item.id);
+            assert_eq!(
+                world.get_block_state_id(&BlockPos::new(4, 65, 5)),
+                BlockStateId::AIR
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pickup_skips_replaced_targets_and_drains_the_selected_state_once() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = BlockPos::new(4, 65, 6);
+        let dry = Block::OAK_STAIRS.default_state.id;
+        let wet = Block::OAK_STAIRS
+            .set_waterlogged(dry, true)
+            .ok_or("dry stair")?;
+        for (state, expected, bucket) in [
+            (
+                Block::BUBBLE_COLUMN.default_state.id,
+                BlockStateId::AIR,
+                &Item::WATER_BUCKET,
+            ),
+            (
+                Block::WATER.default_state.id,
+                BlockStateId::AIR,
+                &Item::WATER_BUCKET,
+            ),
+            (
+                Block::LAVA.default_state.id,
+                BlockStateId::AIR,
+                &Item::LAVA_BUCKET,
+            ),
+            (
+                Block::POWDER_SNOW.default_state.id,
+                BlockStateId::AIR,
+                &Item::POWDER_SNOW_BUCKET,
+            ),
+            (wet, dry, &Item::WATER_BUCKET),
+        ] {
+            world.set_block_state(&pos, state, BlockFlags::NOTIFY_LISTENERS);
+            let (pickup, id) = identify_fluid_pickup(&world, pos).ok_or("no pickup")?;
+            world.set_block_state(
+                &pos,
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_LISTENERS,
+            );
+            assert!(remove_fluid_pickup(&world, pos, pickup, id).is_none());
+            assert_eq!(
+                world.get_block_state_id(&pos),
+                Block::STONE.default_state.id
+            );
+            world.set_block_state(&pos, state, BlockFlags::NOTIFY_LISTENERS);
+            assert_eq!(
+                try_pickup_fluid_at(&world, pos).map(|item| item.id),
+                Some(bucket.id)
+            );
+            assert_eq!(world.get_block_state_id(&pos), expected);
+            assert!(remove_fluid_pickup(&world, pos, pickup, id).is_none());
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 }

@@ -299,18 +299,9 @@ fn clip_fluid(
     // Vanilla `ClipContext.Fluid.canPick` tests the block state's fluid state.
     let should_clip = match fluid_mode {
         ClipFluid::None => false,
-        ClipFluid::SourceOnly => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|fluid| fluid.is_source(state.id))
-        }
-        ClipFluid::Any => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f != &Fluid::EMPTY)
-        }
-        ClipFluid::Water => {
-            state.is_waterlogged()
-                || Fluid::from_state_id(state.id).is_some_and(|f| f.matches_type(&Fluid::WATER))
-        }
+        ClipFluid::SourceOnly => Fluid::fluid_state_of(state.id).1.is_source,
+        ClipFluid::Any => !Fluid::fluid_state_of(state.id).1.is_empty,
+        ClipFluid::Water => Fluid::of_block_state(state.id).matches_type(&Fluid::WATER),
     };
 
     if !should_clip {
@@ -629,4 +620,358 @@ pub fn traverse_blocks<T>(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::BlockStateId;
+    use rustc_hash::FxHashMap;
+
+    struct TestWorld {
+        blocks: FxHashMap<BlockPos, BlockStateId>,
+    }
+
+    impl TestWorld {
+        fn new() -> Self {
+            Self {
+                blocks: FxHashMap::default(),
+            }
+        }
+
+        fn set_block(&mut self, pos: BlockPos, block: &'static Block) {
+            self.blocks.insert(pos, block.default_state.id);
+        }
+    }
+
+    impl BlockAccessor for TestWorld {
+        fn get_block(&self, position: &BlockPos) -> &'static Block {
+            let state_id = self.get_block_state_id(position);
+            Block::from_state_id(state_id)
+        }
+
+        fn get_block_state(&self, position: &BlockPos) -> &'static BlockState {
+            self.get_block_state_id(position).to_state()
+        }
+
+        fn get_block_state_id(&self, position: &BlockPos) -> BlockStateId {
+            self.blocks
+                .get(position)
+                .copied()
+                .unwrap_or(Block::AIR.default_state.id)
+        }
+
+        fn get_block_and_state(
+            &self,
+            position: &BlockPos,
+        ) -> (&'static Block, &'static BlockState) {
+            let state_id = self.get_block_state_id(position);
+            BlockState::from_id_with_block(state_id)
+        }
+    }
+
+    #[test]
+    fn ray_miss_in_air() {
+        let world = TestWorld::new();
+        let context = ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::None,
+        );
+        let hit = world.clip(&context);
+        assert!(hit.is_miss());
+        assert!(!hit.is_hit());
+        assert_eq!(hit.block_pos, BlockPos::new(5, 0, 0));
+    }
+
+    #[test]
+    fn ray_hits_solid_block() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(3, 0, 0), &Block::STONE);
+
+        let context = ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::None,
+        );
+        let hit = world.clip(&context);
+        assert!(hit.is_hit());
+        assert!(!hit.is_miss());
+        assert_eq!(hit.block_pos, BlockPos::new(3, 0, 0));
+        assert_eq!(hit.direction, BlockDirection::West);
+        assert!((hit.location.x - 3.0).abs() < 1e-5);
+        assert!((hit.location.y - 0.5).abs() < 1e-5);
+        assert!((hit.location.z - 0.5).abs() < 1e-5);
+        assert!(!hit.is_inside);
+    }
+
+    #[test]
+    fn ray_fluid_handling() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        // Fluid NONE should pass right through water
+        let hit_none = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::None,
+        ));
+        assert!(hit_none.is_miss());
+
+        // Fluid SOURCE_ONLY should hit water
+        let hit_source = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(hit_source.is_hit());
+        assert_eq!(hit_source.block_pos, BlockPos::new(3, 0, 0));
+        assert_eq!(hit_source.direction, BlockDirection::West);
+
+        // Fluid ANY should hit water
+        let hit_any = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Collider,
+            ClipFluid::Any,
+        ));
+        assert!(hit_any.is_hit());
+        assert_eq!(hit_any.block_pos, BlockPos::new(3, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_skips_flowing_water() {
+        use pumpkin_data::block_properties::WaterLikeProperties;
+
+        let mut world = TestWorld::new();
+        let flowing = WaterLikeProperties { level: 1 }.to_state_id(&Block::WATER);
+        world.blocks.insert(BlockPos::new(2, 0, 0), flowing);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        let to = Vector3::new(5.5, 0.5, 0.5);
+
+        // SOURCE_ONLY ignores flowing water, so a bucket pick reaches the source behind it
+        let source_only = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(source_only.is_hit());
+        assert_eq!(source_only.block_pos, BlockPos::new(3, 0, 0));
+
+        let any = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Outline,
+            ClipFluid::Any,
+        ));
+        assert!(any.is_hit());
+        assert_eq!(any.block_pos, BlockPos::new(2, 0, 0));
+    }
+
+    #[test]
+    fn ray_fluid_source_hits_bubble_column() {
+        use pumpkin_data::fluid::Fluid;
+
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(2, 0, 0), &Block::BUBBLE_COLUMN);
+        world.set_block(BlockPos::new(3, 0, 0), &Block::WATER);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(5.5, 0.5, 0.5),
+            ClipBlock::Outline,
+            ClipFluid::SourceOnly,
+        ));
+        assert!(hit.is_hit());
+        assert_eq!(hit.block_pos, BlockPos::new(2, 0, 0));
+        // The glass bottle consumer accepts this hit via its water fluid type (#5025).
+        assert!(
+            Fluid::of_block_state(Block::BUBBLE_COLUMN.default_state.id)
+                .matches_type(&Fluid::WATER)
+        );
+    }
+
+    #[test]
+    fn ray_inside_block() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.5, 0.5, 0.5),
+            Vector3::new(0.5, 2.5, 0.5),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(hit.is_hit());
+        assert!(hit.is_inside);
+        assert_eq!(hit.block_pos, BlockPos::new(0, 0, 0));
+    }
+
+    #[test]
+    fn ray_starting_on_a_block_face_only_hits_when_entering_the_block() {
+        let mut world = TestWorld::new();
+        let floor = BlockPos::new(0, 0, 0);
+        world.set_block(floor, &Block::STONE);
+        let from = Vector3::new(0.5, 1.0, 0.5);
+        let away = world.clip(&ClipContext::new(
+            from,
+            from.add_raw(2.0, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(away.is_miss());
+
+        let toward = world.clip(&ClipContext::new(
+            from,
+            from.add_raw(0.0, -2.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(toward.is_inside);
+        assert_eq!(toward.block_pos, floor);
+        assert_eq!(BlockPos::floored_v(toward.location), floor);
+
+        let inside = Vector3::new(0.5, 0.5, 0.5);
+        let diagonal = world.clip(&ClipContext::new(
+            inside,
+            inside.add_raw(1.000_000_01, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(diagonal.is_inside);
+        assert_eq!(diagonal.direction, BlockDirection::Down);
+
+        let x_dominant = world.clip(&ClipContext::new(
+            inside,
+            inside.add_raw(1.01, 1.0, 0.0),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(x_dominant.is_inside);
+        assert_eq!(x_dominant.direction, BlockDirection::West);
+    }
+
+    #[test]
+    fn visual_shapes_line_of_sight() {
+        let mut world = TestWorld::new();
+        let from = Vector3::new(0.5, 0.5, 0.5);
+        let to = Vector3::new(5.5, 0.5, 0.5);
+
+        // Clear line of sight in air
+        let hit_air = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Visual,
+            ClipFluid::None,
+        ));
+        assert!(hit_air.is_miss());
+
+        world.set_block(BlockPos::new(2, 0, 0), &Block::GLASS);
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Visual,
+                    ClipFluid::None
+                ))
+                .is_miss()
+        );
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Collider,
+                    ClipFluid::None
+                ))
+                .is_hit()
+        );
+
+        // Blocked line of sight with stone
+        world.set_block(BlockPos::new(2, 0, 0), &Block::STONE);
+        let hit_stone = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Visual,
+            ClipFluid::None,
+        ));
+        assert!(hit_stone.is_hit());
+        assert_eq!(hit_stone.block_pos, BlockPos::new(2, 0, 0));
+
+        world.set_block(BlockPos::new(2, 0, 0), &Block::GLASS);
+        let visual_glass = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Visual,
+            ClipFluid::None,
+        ));
+        let collider_glass = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(visual_glass.is_miss());
+        assert_eq!(collider_glass.block_pos, BlockPos::new(2, 0, 0));
+        assert!(collider_glass.is_hit());
+    }
+
+    #[test]
+    fn scaffolding_visual_shape_uses_viewer_context() {
+        let mut world = TestWorld::new();
+        let position = BlockPos::new(2, 10, 0);
+        world.set_block(position, &Block::SCAFFOLDING);
+        let across = |y| {
+            ClipContext::new(
+                Vector3::new(0.5, y, 0.5),
+                Vector3::new(5.5, y, 0.5),
+                ClipBlock::Visual,
+                ClipFluid::None,
+            )
+        };
+
+        let top = 10.9375;
+        assert!(world.clip(&across(top)).is_hit());
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(10.0, false))
+                .is_miss()
+        );
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(11.0, false))
+                .is_hit()
+        );
+        assert!(
+            world
+                .clip(&across(top).with_visual_viewer(11.0, true))
+                .is_miss()
+        );
+
+        let mut props = ScaffoldingLikeProperties::default(&Block::SCAFFOLDING);
+        props.distance = 1;
+        props.bottom = true;
+        world
+            .blocks
+            .insert(position, props.to_state_id(&Block::SCAFFOLDING));
+        let bottom = 10.0625;
+        assert!(
+            world
+                .clip(&across(bottom).with_visual_viewer(10.0, false))
+                .is_hit()
+        );
+        assert!(
+            world
+                .clip(&across(bottom).with_visual_viewer(9.5, false))
+                .is_miss()
+        );
+    }
 }
