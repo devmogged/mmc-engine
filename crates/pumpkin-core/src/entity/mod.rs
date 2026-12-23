@@ -767,6 +767,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
 
+    /// Restore seat presentation after attaching a passenger from ordinary saved entity data.
+    /// This does not fire mount events or any live admission hooks.
+    fn on_passenger_restored(&self, _passenger: &dyn EntityBase) {}
+
     /// Called after a passenger has been removed from this entity.
     fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
 
@@ -8038,12 +8042,13 @@ impl Entity {
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
-            passengers.insert(0, passenger);
+            passengers.insert(0, Arc::clone(&passenger));
         } else {
-            passengers.push(passenger);
+            passengers.push(Arc::clone(&passenger));
         }
         self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
+        vehicle.on_passenger_restored(passenger.as_ref());
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {

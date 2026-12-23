@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
 use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
@@ -747,6 +747,7 @@ pub struct ItemDisplayEntity {
     pub item_stack: Mutex<ItemStack>,
     pub item_display: AtomicU8,
     transient: bool,
+    tameable_seat: AtomicBool,
 }
 
 impl ItemDisplayEntity {
@@ -764,7 +765,22 @@ impl ItemDisplayEntity {
             transient,
             item_stack: Mutex::new(ItemStack::new(0, &pumpkin_data::item::Item::AIR)),
             item_display: AtomicU8::new(0),
+            tameable_seat: AtomicBool::new(false),
         })
+    }
+
+    /// Enable the native sitting pose for pets using this invisible seat carrier.
+    /// This is separate from the owner's standing/sitting order.
+    pub fn enable_tameable_seat(&self) {
+        self.tameable_seat.store(true, Ordering::Relaxed);
+    }
+
+    fn update_rider_pose(&self, rider: &dyn EntityBase, seated: bool) {
+        if self.tameable_seat.load(Ordering::Relaxed)
+            && let Some(pet) = rider.get_mob().and_then(|mob| mob.as_tamable())
+        {
+            pet.set_in_sitting_pose(seated);
+        }
     }
 
     pub fn get_item(&self) -> ItemStack {
@@ -804,8 +820,23 @@ impl EntityBase for ItemDisplayEntity {
         !self.transient
     }
 
+    fn on_passenger_added(&self, rider: &dyn EntityBase, _first: bool) {
+        self.update_rider_pose(rider, true);
+    }
+
+    fn on_passenger_restored(&self, rider: &dyn EntityBase) {
+        self.update_rider_pose(rider, true);
+    }
+
+    fn on_passenger_removed(&self, rider: &dyn EntityBase, _last: bool) {
+        self.update_rider_pose(rider, false);
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
+        if self.tameable_seat.load(Ordering::Relaxed) {
+            nbt.put_bool("moddedmc_tameable_seat", true);
+        }
         let display_mode_str = match self.item_display.load(Ordering::Relaxed) {
             1 => "thirdperson_lefthand",
             2 => "thirdperson_righthand",
@@ -825,6 +856,10 @@ impl EntityBase for ItemDisplayEntity {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
+        self.tameable_seat.store(
+            nbt.get_bool("moddedmc_tameable_seat").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         if let Some(item) = nbt
             .get_compound("item")
             .and_then(ItemStack::read_item_stack)
