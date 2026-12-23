@@ -356,10 +356,11 @@ fn runtime_egg_type(stack: &ItemStack) -> Option<&'static EntityType> {
     Some(ty)
 }
 
-/// Construct one real, ownerless egg spawn before the paid outlet publishes it.
-/// The caller must atomically pay and publish this native entity; this never
-/// adds the creature to the world. Refuse external spawn hooks rather than
-/// announcing an entity before its corresponding archive debit is final.
+/// Stage one real, ownerless creature from its registered egg.
+///
+/// The caller must pay and publish the native creature; staging alone never
+/// adds it to the world. Refuse external spawn hooks rather than announcing
+/// a creature before its corresponding archive debit is final.
 pub fn stage_mounted_spawn_egg(
     stack: &ItemStack,
     world: &Arc<World>,
