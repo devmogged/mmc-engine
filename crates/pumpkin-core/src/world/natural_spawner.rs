@@ -1,6 +1,8 @@
 use crate::block::PathComputationType;
 use crate::entity::EntityBase;
-use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData, finalize_spawn, mark_spawn};
+use crate::entity::mob::spawn::{
+    EntitySpawnReason, SpawnGroupData, SpawnRuleLevel, finalize_spawn, mark_spawn,
+};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use dashmap::DashMap;
@@ -21,6 +23,7 @@ use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomImpl, get_seed};
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
+use pumpkin_world::world::BlockAccessor;
 use rand::{RngExt, rng};
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::fmt;
@@ -420,17 +423,18 @@ impl SpawnEntry {
     fn check_rules(
         self,
         world: &Arc<World>,
+        level: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         is_thundering: bool,
         reason: EntitySpawnReason,
     ) -> bool {
         match self {
             Self::Vanilla(_, entity_type) => {
-                check_spawn_rules(entity_type, world.as_ref(), pos, is_thundering, reason)
+                check_spawn_rules(entity_type, level, pos, is_thundering, reason)
             }
             Self::Embedder(spawn) => {
                 (!spawn.carrier_rules
-                    || check_spawn_rules(spawn.carrier, world.as_ref(), pos, is_thundering, reason))
+                    || check_spawn_rules(spawn.carrier, level, pos, is_thundering, reason))
                     && EMBEDDER_SPAWNS
                         .get()
                         .is_some_and(|spawns| (spawns.check)(world, &spawn, pos, reason))
@@ -439,16 +443,73 @@ impl SpawnEntry {
     }
 }
 
-/// A chunk generation spawn group member waiting for its chunk to join the world, so its spawn
-/// rules read the generated blocks instead of an unloaded chunk.
+/// An entire group enters the pending queue together so a tick cannot split its
+/// vanilla group data or the embedder's one-per-group claim.
 struct PendingGenerationSpawn {
     world: Weak<World>,
     entry: SpawnEntry,
     group: u64,
     chunk: Vector2<i32>,
-    /// The positions vanilla would try in order; the first that passes spawns.
-    candidates: Vec<(Vector3<f64>, BlockPos)>,
+    members: Vec<Vec<GenerationCandidate>>,
     queued: i64,
+}
+
+struct GenerationCandidate {
+    position: Vector3<f64>,
+    check: BlockPos,
+    biome: &'static Biome,
+}
+
+/// The fork lights generated chunks as they join the level. Use those blocks
+/// and lights with WorldGenRegion's daylight and block-only collision rules.
+/// The generator supplied the biome before the chunk was made visible.
+struct SpawnRegion<'a> {
+    world: &'a World,
+    candidate: &'a GenerationCandidate,
+}
+
+impl BlockAccessor for SpawnRegion<'_> {
+    fn get_block(&self, position: &BlockPos) -> &'static Block {
+        BlockAccessor::get_block(self.world, position)
+    }
+
+    fn get_block_state(&self, position: &BlockPos) -> &'static BlockState {
+        BlockAccessor::get_block_state(self.world, position)
+    }
+
+    fn get_block_state_id(&self, position: &BlockPos) -> pumpkin_data::BlockStateId {
+        BlockAccessor::get_block_state_id(self.world, position)
+    }
+
+    fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
+        BlockAccessor::get_block_and_state(self.world, position)
+    }
+}
+
+impl SpawnRuleLevel for SpawnRegion<'_> {
+    fn world(&self) -> &World {
+        self.world
+    }
+
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_block_light_level(pos).unwrap_or(0)
+    }
+
+    fn get_sky_darken(&self) -> u8 {
+        0
+    }
+
+    fn get_biome(&self, pos: &BlockPos) -> &'static Biome {
+        if *pos == self.candidate.check {
+            self.candidate.biome
+        } else {
+            self.world.get_biome(pos)
+        }
+    }
 }
 
 static PENDING_GENERATION: Mutex<Vec<PendingGenerationSpawn>> = Mutex::new(Vec::new());
@@ -475,37 +536,44 @@ pub fn spawn_pending_generation(world: &Arc<World>) {
                 return true;
             }
             if world.level.is_chunk_loaded(&spawn.chunk) {
-                ready.push((
-                    spawn.entry,
-                    spawn.group,
-                    std::mem::take(&mut spawn.candidates),
-                ));
+                ready.push((spawn.entry, spawn.group, std::mem::take(&mut spawn.members)));
                 return false;
             }
             now - spawn.queued < PENDING_GENERATION_TICKS
         });
         ready
     };
-    let mut groups = rustc_hash::FxHashMap::<u64, bool>::default();
-    for (entry, group, candidates) in ready {
-        for (position, check_pos) in candidates {
-            let reason = EntitySpawnReason::ChunkGeneration(world.get_biome(&check_pos));
-            if world.is_space_empty(entry.spawn_bounds(position))
-                && entry.check_rules(world, &check_pos, false, reason)
-                && let Some(entity) = entry.create(world, position)
-            {
+    for (entry, group, members) in ready {
+        let mut group_data = None;
+        let mut claimed = false;
+        for candidates in members {
+            for candidate in candidates {
+                let region = SpawnRegion {
+                    world,
+                    candidate: &candidate,
+                };
+                let reason = EntitySpawnReason::ChunkGeneration(candidate.biome);
+                if !region.is_space_empty(entry.spawn_bounds(candidate.position))
+                    || !entry.check_rules(world, &region, &candidate.check, false, reason)
+                {
+                    continue;
+                }
+                let Some(entity) = entry.create(world, candidate.position) else {
+                    continue;
+                };
                 entity
                     .get_entity()
                     .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-                entry.prepare_spawn(&entity, world, reason, None);
+                if entry.uses_carrier_rules()
+                    && !entity.get_mob().is_some_and(|mob| {
+                        mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region)
+                    })
+                {
+                    continue;
+                }
+                group_data = entry.prepare_spawn(&entity, world, reason, group_data);
                 world.spawn_entity_non_save(entity.clone());
-                entry.spawned(
-                    world,
-                    entity.as_ref(),
-                    reason,
-                    group,
-                    groups.entry(group).or_default(),
-                );
+                entry.spawned(world, entity.as_ref(), reason, group, &mut claimed);
                 break;
             }
         }
@@ -1658,6 +1726,7 @@ pub fn spawn_mobs_for_chunk_generation(
         return;
     }
 
+    let border = BorderBounds::from_world(world);
     let xo = chunk_x << 4;
     let zo = chunk_z << 4;
 
@@ -1674,7 +1743,7 @@ pub fn spawn_mobs_for_chunk_generation(
         let mut z = zo + rand::random_range(0..16);
         let start_x = x;
         let start_z = z;
-        let group = NEXT_SPAWN_GROUP.fetch_add(1, Relaxed);
+        let mut members = Vec::new();
 
         for _ in 0..count {
             let mut candidates = Vec::new();
@@ -1696,6 +1765,8 @@ pub fn spawn_mobs_for_chunk_generation(
                 let summonable = matches!(entry, SpawnEntry::Embedder(_)) || entity_type.summonable;
                 if summonable
                     && is_spawn_position_ok_cache_at(
+                        world,
+                        border,
                         cache,
                         &pos,
                         entry.placement_type(),
@@ -1714,10 +1785,12 @@ pub fn spawn_mobs_for_chunk_generation(
                         (f64::from(x)).clamp(f64::from(xo) + width, f64::from(xo) + 16.0 - width);
                     let fz =
                         (f64::from(z)).clamp(f64::from(zo) + width, f64::from(zo) + 16.0 - width);
-                    candidates.push((
-                        Vector3::new(fx, f64::from(pos.0.y), fz),
-                        BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32),
-                    ));
+                    let check = BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32);
+                    candidates.push(GenerationCandidate {
+                        position: Vector3::new(fx, f64::from(pos.0.y), fz),
+                        check,
+                        biome: cache.get_biome_for_terrain_gen(check.0.x, check.0.y, check.0.z),
+                    });
                 }
 
                 x += rand::random_range(0..5) - rand::random_range(0..5);
@@ -1728,18 +1801,21 @@ pub fn spawn_mobs_for_chunk_generation(
                 }
             }
             if !candidates.is_empty() {
-                PENDING_GENERATION
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(PendingGenerationSpawn {
-                        world: Arc::downgrade(world),
-                        entry,
-                        group,
-                        chunk: Vector2::new(chunk_x, chunk_z),
-                        candidates,
-                        queued: world.get_world_age(),
-                    });
+                members.push(candidates);
             }
+        }
+        if !members.is_empty() {
+            PENDING_GENERATION
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(PendingGenerationSpawn {
+                    world: Arc::downgrade(world),
+                    entry,
+                    group: NEXT_SPAWN_GROUP.fetch_add(1, Relaxed),
+                    chunk: Vector2::new(chunk_x, chunk_z),
+                    members,
+                    queued: world.get_world_age(),
+                });
         }
     }
 }
@@ -2580,7 +2656,13 @@ fn is_valid_spawn_position_for_entry_fast(
     if !valid_placement {
         return false;
     }
-    if !entry.check_rules(world, block_pos, is_thundering, EntitySpawnReason::Natural) {
+    if !entry.check_rules(
+        world,
+        world.as_ref(),
+        block_pos,
+        is_thundering,
+        EntitySpawnReason::Natural,
+    ) {
         return false;
     }
     world.is_space_empty(entry.spawn_bounds(Vector3::new(
@@ -2689,7 +2771,7 @@ fn on_ground_placement_fast(
     border: BorderBounds,
     same_chunk: Option<&ChunkData>,
 ) -> bool {
-    if !world.is_in_build_limit(*pos) || !border.contains(f64::from(pos.0.x), f64::from(pos.0.z)) {
+    if !world.is_in_build_limit(*pos) || !border.contains_block(pos.0.x, pos.0.z) {
         return false;
     }
     if let Some(chunk) = same_chunk {
@@ -2703,14 +2785,14 @@ fn on_ground_placement_fast(
             return false;
         }
         let current = BlockState::from_id(current_id.unwrap_or(Block::AIR.default_state.id));
-        if !valid_spawn_cell(current, placement_type) {
+        if !valid_spawn_cell(world, current, placement_type) {
             return false;
         }
         if pos.0.y == world.get_top_y() {
             return true;
         }
         let above = BlockState::from_id(above_id.unwrap_or(Block::AIR.default_state.id));
-        return valid_spawn_cell(above, placement_type);
+        return valid_spawn_cell(world, above, placement_type);
     }
     let Some(floor) = block_state_if_loaded_fast(world, &pos.down(), None) else {
         return false;
@@ -2721,14 +2803,14 @@ fn on_ground_placement_fast(
     let Some(current) = block_state_if_loaded_fast(world, pos, None) else {
         return false;
     };
-    if !valid_spawn_cell(current, placement_type) {
+    if !valid_spawn_cell(world, current, placement_type) {
         return false;
     }
     if pos.0.y == world.get_top_y() {
         return true;
     }
     block_state_if_loaded_fast(world, &pos.up(), None)
-        .is_some_and(|above| valid_spawn_cell(above, placement_type))
+        .is_some_and(|above| valid_spawn_cell(world, above, placement_type))
 }
 
 #[must_use]
@@ -2796,7 +2878,7 @@ fn on_ground_placement(world: &World, pos: &BlockPos, placement_type: Option<&En
             .worldborder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(f64::from(pos.0.x), f64::from(pos.0.z))
+            .contains_block(pos.0.x, pos.0.z)
     {
         return false;
     }
@@ -2809,7 +2891,7 @@ fn on_ground_placement(world: &World, pos: &BlockPos, placement_type: Option<&En
     let Some(current) = world.get_block_state_if_loaded(pos) else {
         return false;
     };
-    if !valid_spawn_cell(current, placement_type) {
+    if !valid_spawn_cell(world, current, placement_type) {
         return false;
     }
     // Vanilla reads void air above the build ceiling, but missing in-range
@@ -2819,16 +2901,19 @@ fn on_ground_placement(world: &World, pos: &BlockPos, placement_type: Option<&En
     }
     world
         .get_block_state_if_loaded(&pos.up())
-        .is_some_and(|above| valid_spawn_cell(above, placement_type))
+        .is_some_and(|above| valid_spawn_cell(world, above, placement_type))
 }
 
 #[must_use]
 pub fn is_spawn_position_ok_cache(
+    world: &World,
     cache: &dyn GenerationCache,
     block_pos: &BlockPos,
     entity_type: &'static EntityType,
 ) -> bool {
     is_spawn_position_ok_cache_at(
+        world,
+        BorderBounds::from_world(world),
         cache,
         block_pos,
         Some(entity_type),
@@ -2837,12 +2922,19 @@ pub fn is_spawn_position_ok_cache(
 }
 
 fn is_spawn_position_ok_cache_at(
+    world: &World,
+    border: BorderBounds,
     cache: &dyn GenerationCache,
     block_pos: &BlockPos,
     placement_type: Option<&EntityType>,
     location: &SpawnLocation,
 ) -> bool {
     let pos_vec = block_pos.0;
+    if !matches!(location, SpawnLocation::Unrestricted)
+        && !border.contains_block(pos_vec.x, pos_vec.z)
+    {
+        return false;
+    }
     let state = GenerationCache::get_block_state(cache, &pos_vec).to_state();
 
     match location {
@@ -2866,7 +2958,8 @@ fn is_spawn_position_ok_cache_at(
             let is_valid_spawn_below = valid_spawn_floor(down, placement_type);
 
             if is_valid_spawn_below {
-                valid_spawn_cell(state, placement_type) && valid_spawn_cell(up, placement_type)
+                valid_spawn_cell(world, state, placement_type)
+                    && valid_spawn_cell(world, up, placement_type)
             } else {
                 false
             }
@@ -2877,18 +2970,24 @@ fn is_spawn_position_ok_cache_at(
 
 #[must_use]
 pub fn is_valid_empty_spawn_block(
+    world: &World,
     state: &'static BlockState,
     entity_type: &'static EntityType,
 ) -> bool {
-    valid_spawn_cell(state, Some(entity_type))
+    valid_spawn_cell(world, state, Some(entity_type))
 }
 
-fn valid_spawn_cell(state: &'static BlockState, placement_type: Option<&EntityType>) -> bool {
+fn valid_spawn_cell(
+    world: &World,
+    state: &'static BlockState,
+    placement_type: Option<&EntityType>,
+) -> bool {
     if state.is_full_cube() {
         return false;
     }
     let block = Block::from_state_id(state.id);
     if is_signal_source(block.id)
+        || (!state.id.is_vanilla() && world.block_registry.is_signal_source(block, state))
         || state.is_liquid()
         || ((placement_type.is_none() || !state.id.is_vanilla())
             && !pumpkin_data::fluid::Fluid::fluid_state_of(state.id)
@@ -2909,7 +3008,8 @@ fn valid_spawn_cell(state: &'static BlockState, placement_type: Option<&EntityTy
 const fn is_signal_source(id: BlockId) -> bool {
     matches!(
         id,
-        BlockId::DETECTOR_RAIL
+        BlockId::TEST_BLOCK
+            | BlockId::DETECTOR_RAIL
             | BlockId::REDSTONE_WIRE
             | BlockId::LEVER
             | BlockId::STONE_PRESSURE_PLATE
@@ -3022,6 +3122,31 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 #[cfg(test)]
 mod natural_spawner_hotpath_tests {
     use super::*;
+
+    #[test]
+    fn fast_spawn_cell_matches_vanilla_registry_and_fluid_checks() {
+        use pumpkin_data::{BlockStateId, fluid::Fluid};
+        let registry = crate::block::registry::default_registry();
+        for raw in 0..BlockStateId::COUNT {
+            let id = BlockStateId::new(raw).expect("vanilla state");
+            let (block, state) = BlockState::from_id_with_block(id);
+            if state.is_full_cube() {
+                continue;
+            }
+            assert_eq!(
+                is_signal_source(block.id),
+                registry.is_signal_source(block, state),
+                "{}",
+                block.name
+            );
+            assert_eq!(
+                state.is_liquid(),
+                Fluid::of_block_state(id).id != Fluid::EMPTY.id,
+                "{}",
+                block.name
+            );
+        }
+    }
 
     #[test]
     fn natural_pool_honors_the_registered_category_not_the_carrier_category() {
@@ -3160,5 +3285,341 @@ mod natural_spawner_hotpath_tests {
                 assert_eq!(bounds.contains_block(x, z), wb.contains_block(x, z));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn wolf_pack_uses_first_spawn_biome_before_chunk_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, mob::spawn::SpawnGroupData};
+        use pumpkin_data::wolf_variant::WolfVariant;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mut group = None;
+        for (x, biome) in [(4.0, &Biome::GROVE), (8.0, &Biome::FOREST)] {
+            let wolf = from_type(
+                &EntityType::WOLF,
+                Vector3::new(x, 64.0, 4.0),
+                &world,
+                Uuid::new_v4(),
+            );
+            group = finalize_spawn(
+                &wolf,
+                &world,
+                EntitySpawnReason::ChunkGeneration(biome),
+                group,
+            );
+            assert!(matches!(
+                group,
+                Some(SpawnGroupData::WolfPack(WolfVariant::Snowy))
+            ));
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawn_state_counts_entities_outside_active_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        // Nothing has been marked active, so the entity's chunk is outside the
+        // simulation-distance set. Vanilla still counts it through `getFullChunk`.
+        assert!(
+            world
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+        let entity: Arc<dyn EntityBase> = from_type(
+            &EntityType::ZOMBIE,
+            Vector3::new(8.0, 64.0, 8.0),
+            &world,
+            Uuid::new_v4(),
+        );
+        let entities = crate::world::EntityStore::new();
+        entities.push(entity);
+
+        let state = SpawnState::new(289, &entities, &world);
+
+        assert_eq!(
+            state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),
+            1
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pack_crossing_into_a_neighbor_requires_the_whole_chunk_inside_the_border()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(96, 64, 0);
+        *world.active_chunks.write().map_err(|_| "active chunks")? =
+            Arc::new(std::iter::once(pos.chunk_position()).collect());
+        let allowed = || {
+            is_right_distance_to_player_and_spawn_point(&world, &pos, &Vector2::new(5, 0), 625.0)
+        };
+
+        world.worldborder.lock().map_err(|_| "border")?.new_diameter = 200.0;
+        assert!(!allowed());
+        world.worldborder.lock().map_err(|_| "border")?.new_diameter = 224.0;
+        assert!(allowed());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spawn_distance_uses_the_configured_respawn_dimension()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let mut info = (**world.level_info.load()).clone();
+        let pos = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
+        let allowed = || {
+            is_right_distance_to_player_and_spawn_point(&world, &pos, &pos.chunk_position(), 625.0)
+        };
+        assert!(allowed());
+        info.spawn_dimension = world.dimension.minecraft_name.to_owned();
+        world.level_info.store(Arc::new(info));
+        assert!(!allowed());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stationary_mob_uses_spawn_cost_from_newly_loaded_neighbor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{ai::test_support::world, r#type::from_type};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = BlockPos::new(0, 64, 5);
+        let mob: Arc<dyn EntityBase> = from_type(
+            &EntityType::ENDERMAN,
+            Vector3::new(0.5, 64.0, 5.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let entities = crate::world::EntityStore::new();
+        entities.push(mob);
+        // Vanilla 26.4 BiomeManager with seed 0 selects quart (-1, 16, 0).
+        let chunk = ChunkData::empty_sync(-1, 0);
+        chunk
+            .section
+            .biome_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[8]
+            .set(3, 0, 0, Biome::WARPED_FOREST.id);
+        world.level.loaded_chunks.insert(Vector2::new(-1, 0), chunk);
+        let state = SpawnState::new(289, &entities, &world);
+        assert!(!state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn potential_change_is_finite_beyond_i32_range() {
+        let origin = BlockPos::new(0, 64, 0);
+        for (far, distance) in [
+            (BlockPos::new(46_342, 64, 0), 46_342.0),
+            (
+                BlockPos::new(40_000, 64, 40_000),
+                40_000f64.hypot(40_000f64),
+            ),
+        ] {
+            let change = PointCharge(far, 1.0).get_potential_change(&origin);
+
+            assert_eq!(change, 1.0 / distance, "wrong potential for {far:?}");
+        }
+    }
+
+    #[test]
+    fn vanilla_spawn_floor_predicates_are_preserved() {
+        for (block, entity_type, expected) in [
+            (&Block::BEDROCK, &EntityType::CREEPER, false),
+            (&Block::STONE, &EntityType::CREEPER, true),
+            (&Block::GLASS, &EntityType::CREEPER, false),
+            (&Block::OAK_LEAVES, &EntityType::OCELOT, true),
+            (&Block::OAK_LEAVES, &EntityType::CREEPER, false),
+            (&Block::ICE, &EntityType::POLAR_BEAR, true),
+            (&Block::ICE, &EntityType::CREEPER, false),
+            (&Block::MAGMA_BLOCK, &EntityType::BLAZE, true),
+            (&Block::MAGMA_BLOCK, &EntityType::CREEPER, false),
+            (&Block::JACK_O_LANTERN, &EntityType::CREEPER, true),
+        ] {
+            assert_eq!(
+                is_valid_spawn_floor(block.default_state, entity_type),
+                expected,
+                "{}",
+                block.name
+            );
+        }
+    }
+
+    #[test]
+    fn spawners_are_picked_by_weight() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        const fn spawner(r#type: &'static str, weight: i32) -> Spawner {
+            Spawner {
+                r#type,
+                min_count: 1,
+                max_count: 1,
+                weight,
+            }
+        }
+        static WEIGHTED: [Spawner; 2] = [
+            spawner("minecraft:zombie", 99),
+            spawner("minecraft:skeleton", 1),
+        ];
+        static ZERO: [Spawner; 2] = [
+            spawner("minecraft:zombie", 0),
+            spawner("minecraft:skeleton", 1),
+        ];
+        let mut rng = StdRng::seed_from_u64(0);
+        let mut pick = |spawners| {
+            choose_weighted_with_rng(spawners, &[], &mut rng)
+                .map(|entry| entry.entity_type().resource_name)
+        };
+        let rare = (0..10_000)
+            .filter(|_| pick(&WEIGHTED) == Some("skeleton"))
+            .count();
+        assert!(
+            (50..=150).contains(&rare),
+            "rare spawner picked {rare} times"
+        );
+        for _ in 0..1_000 {
+            assert_eq!(pick(&ZERO), Some("skeleton"));
+        }
+        assert!(pick(&ZERO[..1]).is_none());
+        assert!(pick(&[]).is_none());
+    }
+
+    #[test]
+    fn structure_spawn_overrides_match_piece_and_full_bounds() {
+        use pumpkin_data::structures::StructureKeys;
+        use pumpkin_util::math::block_box::BlockBox;
+        use pumpkin_world::chunk::ChunkStructureBounds;
+
+        let structure_spawn_override_at =
+            |bounds: &[ChunkStructureBounds], category, pos: &BlockPos, bricks| {
+                structure_spawn_pool_in_bounds(bounds, category, pos, bricks, None)
+                    .map(|pool| pool.vanilla)
+            };
+
+        let fortress = [ChunkStructureBounds {
+            structure: StructureKeys::Fortress,
+            bounding_box: BlockBox::new(0, 40, 0, 31, 80, 31),
+            pieces: Box::new([BlockBox::new(4, 50, 4, 12, 60, 12)]),
+        }];
+
+        // Inside a fortress piece: returns fortress monster overrides with 26.4 counts.
+        let in_piece = structure_spawn_override_at(
+            &fortress,
+            &MobCategory::MONSTER,
+            &BlockPos::new(8, 55, 8),
+            false,
+        )
+        .expect("fortress piece override");
+        let wither = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:wither_skeleton")
+            .expect("wither skeleton");
+        assert_eq!(
+            (wither.weight, wither.min_count, wither.max_count),
+            (8, 5, 5)
+        );
+        let skeleton = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:skeleton")
+            .expect("skeleton");
+        assert_eq!(
+            (skeleton.weight, skeleton.min_count, skeleton.max_count),
+            (2, 5, 5)
+        );
+        let blaze = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:blaze")
+            .expect("blaze");
+        assert_eq!((blaze.weight, blaze.min_count, blaze.max_count), (10, 2, 3));
+
+        // Outside pieces but inside outer fortress bounds: only overrides on nether bricks.
+        let outside_piece = BlockPos::new(20, 55, 20);
+        assert!(
+            structure_spawn_override_at(&fortress, &MobCategory::MONSTER, &outside_piece, false)
+                .is_none()
+        );
+        assert!(
+            structure_spawn_override_at(&fortress, &MobCategory::MONSTER, &outside_piece, true)
+                .is_some()
+        );
+
+        // Ancient City full bounds suppresses monster spawning with an empty slice (not None).
+        let ancient_city = [ChunkStructureBounds {
+            structure: StructureKeys::AncientCity,
+            bounding_box: BlockBox::new(0, -50, 0, 15, -20, 15),
+            pieces: Box::new([]),
+        }];
+        let suppressed = structure_spawn_override_at(
+            &ancient_city,
+            &MobCategory::MONSTER,
+            &BlockPos::new(5, -35, 5),
+            false,
+        );
+        assert!(matches!(suppressed, Some(&[])));
+
+        // Swamp hut piece overrides both monster (witch) and creature (cat).
+        let swamp_hut = [ChunkStructureBounds {
+            structure: StructureKeys::SwampHut,
+            bounding_box: BlockBox::new(0, 60, 0, 10, 70, 10),
+            pieces: Box::new([BlockBox::new(2, 62, 2, 8, 68, 8)]),
+        }];
+        let hut_monsters = structure_spawn_override_at(
+            &swamp_hut,
+            &MobCategory::MONSTER,
+            &BlockPos::new(5, 64, 5),
+            false,
+        )
+        .expect("swamp hut monster");
+        assert_eq!(hut_monsters.len(), 1);
+        assert_eq!(hut_monsters[0].r#type, "minecraft:witch");
+        let hut_creatures = structure_spawn_override_at(
+            &swamp_hut,
+            &MobCategory::CREATURE,
+            &BlockPos::new(5, 64, 5),
+            false,
+        )
+        .expect("swamp hut creature");
+        assert_eq!(hut_creatures.len(), 1);
+        assert_eq!(hut_creatures[0].r#type, "minecraft:cat");
+    }
+
+    #[test]
+    fn unlit_campfire_is_not_dangerous_for_spawning() {
+        use pumpkin_data::block_properties::CampfireLikeProperties;
+        let mut unlit = CampfireLikeProperties::default(&Block::CAMPFIRE);
+        unlit.lit = false;
+        let unlit_state = BlockState::from_id(unlit.to_state_id(&Block::CAMPFIRE));
+
+        let mut lit = CampfireLikeProperties::default(&Block::CAMPFIRE);
+        lit.lit = true;
+        let lit_state = BlockState::from_id(lit.to_state_id(&Block::CAMPFIRE));
+
+        assert!(!is_block_dangerous(Some(&EntityType::ZOMBIE), unlit_state));
+        assert!(is_block_dangerous(Some(&EntityType::ZOMBIE), lit_state));
+        assert!(!is_block_dangerous(Some(&EntityType::BLAZE), lit_state));
     }
 }

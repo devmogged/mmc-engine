@@ -315,10 +315,9 @@ impl Mob for IronGolemEntity {
             return false;
         }
         let entity_type = &EntityType::IRON_GOLEM;
-        [pos, pos.up(), pos.up().up()]
-            .iter()
-            .all(|pos| is_valid_empty_spawn_block(level.get_block_state(pos), entity_type))
-            && water_animal::check_spawn_obstruction(self, level)
+        [pos, pos.up(), pos.up().up()].iter().all(|pos| {
+            is_valid_empty_spawn_block(level.world(), level.get_block_state(pos), entity_type)
+        }) && water_animal::check_spawn_obstruction(self, level)
     }
 
     fn mob_init_data_tracker(&self) {

@@ -117,7 +117,7 @@ impl PatrolSpawner {
             return false;
         }
         let state = world.get_block_state(&pos);
-        if !is_valid_empty_spawn_block(state, &EntityType::PILLAGER) {
+        if !is_valid_empty_spawn_block(world, state, &EntityType::PILLAGER) {
             return false;
         }
         let is_thundering = world
