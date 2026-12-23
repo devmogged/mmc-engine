@@ -17,6 +17,7 @@
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -160,14 +161,39 @@ fn finish_dynamic(
     finisher(id, &grid, result)
 }
 
+thread_local! {
+    static NATIVE_PAID_PREVIEW: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct NativePaidPreview(Option<usize>);
+
+impl NativePaidPreview {
+    fn enter(grid: &dyn RecipeInputInventory, player_owned: bool) -> Self {
+        let address = player_owned.then_some(std::ptr::from_ref(grid).addr());
+        Self(NATIVE_PAID_PREVIEW.replace(address))
+    }
+}
+
+impl Drop for NativePaidPreview {
+    fn drop(&mut self) {
+        NATIVE_PAID_PREVIEW.set(self.0);
+    }
+}
+
+/// Paid previews belong only to this live player's exact native grid; a pure
+/// recipe probe or machine inventory must never gain a claimable result.
+pub fn native_paid_preview_allowed(grid: &dyn RecipeInputInventory) -> bool {
+    NATIVE_PAID_PREVIEW.get() == Some(std::ptr::from_ref(grid).addr())
+}
+
 /// The result slot in a crafting screen.
 pub struct ResultSlot {
     /// The crafting inventory (grid) that provides recipe input.
     pub inventory: Arc<dyn RecipeInputInventory>,
     /// Protocol ID for this slot (assigned by screen handler).
     pub id: AtomicU8,
-    /// The cached result item stack.
-    pub result: Arc<Mutex<ItemStack>>,
+    /// The cached result item and whether it must go through paid extraction.
+    result: Mutex<(ItemStack, bool)>,
     /// Provider for dynamic recipes.
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
     /// A menu-local choice is valid only for the exact grid that was presented
@@ -222,6 +248,7 @@ pub struct RecipeResult {
     pub assembled_stack: Option<ItemStack>,
     pub remaining_items: Option<Vec<Option<ItemStack>>>,
     explicit_remainders: bool,
+    paid_preview: bool,
 }
 
 impl RecipeResult {
@@ -239,6 +266,7 @@ impl RecipeResult {
             assembled_stack: None,
             remaining_items: None,
             explicit_remainders: false,
+            paid_preview: false,
         }
     }
 
@@ -252,6 +280,7 @@ impl RecipeResult {
             assembled_stack: Some(stack),
             remaining_items,
             explicit_remainders: false,
+            paid_preview: false,
         }
     }
 
@@ -262,6 +291,13 @@ impl RecipeResult {
             explicit_remainders: true,
             ..Self::from_stack(stack, Some(remainders))
         }
+    }
+
+    /// A visible hint, not a stack the ordinary native result slot can deliver.
+    #[must_use]
+    pub const fn into_paid_preview(mut self) -> Self {
+        self.paid_preview = true;
+        self
     }
 
     #[must_use]
@@ -1138,6 +1174,7 @@ fn recipe_matches(
                 assembled_stack: None,
                 remaining_items: None,
                 explicit_remainders: false,
+                paid_preview: false,
             })
         }
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {
@@ -1543,7 +1580,7 @@ impl ResultSlot {
         Self {
             inventory,
             id: AtomicU8::new(0),
-            result: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
+            result: Mutex::new((ItemStack::EMPTY.clone(), false)),
             recipe_provider: provider,
             selection: Mutex::new(None),
             recipe_owner: None,
@@ -1577,7 +1614,15 @@ impl ResultSlot {
         self.result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
             .clone()
+    }
+
+    fn paid_result(&self) -> bool {
+        self.result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
     }
 
     pub(crate) fn grid_snapshot(&self) -> Vec<ItemStack> {
@@ -1601,6 +1646,7 @@ impl ResultSlot {
     }
 
     fn recipe_at(&self, ordinal: usize) -> Option<(Option<String>, RecipeResult)> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
         let mut current = 0;
         let mut selected = None;
         for_each_matching_crafting_recipe(
@@ -1767,6 +1813,7 @@ impl ResultSlot {
     }
 
     fn find_preferred_recipe(&self, preferred: &str) -> Option<PreferredRecipe> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
         let mut first = None;
         let mut matched = None;
         let mut ordinal = 0;
@@ -1790,6 +1837,7 @@ impl ResultSlot {
     }
 
     fn match_recipe(&self) -> Option<RecipeResult> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.recipe_owner.is_some());
         let grid = self.grid_snapshot();
         let selected = {
             let mut choice = self
@@ -1851,22 +1899,22 @@ impl ResultSlot {
 
     fn refill_output(&self) -> ItemStack {
         let revision_before = self.recipe_revision();
-        let result = self.match_recipe().map_or_else(
-            || ItemStack::EMPTY.clone(),
-            |matched| matched.to_item_stack(),
+        let (result, paid) = self.match_recipe().map_or_else(
+            || (ItemStack::EMPTY.clone(), false),
+            |matched| (matched.to_item_stack(), matched.paid_preview),
         );
         let revision_after = self.recipe_revision();
         // If recipes changed while matching, refuse the output and force a
         // fresh resolution. Never cache a result from a mixed catalog epoch.
-        let result = if revision_before == revision_after {
-            result
+        let (result, paid) = if revision_before == revision_after {
+            (result, paid)
         } else {
-            ItemStack::EMPTY.clone()
+            (ItemStack::EMPTY.clone(), false)
         };
         *self
             .result
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = result.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (result.clone(), paid);
         self.cached_recipe_revision.store(
             if revision_before == revision_after {
                 revision_after.unwrap_or(0)
@@ -1888,7 +1936,8 @@ impl Slot for ResultSlot {
         let inputs: Vec<_> = (0..self.inventory.size())
             .map(|i| self.inventory.get_stack(i))
             .collect();
-        player.can_take_recipe_result(&inputs, &self.current_result())
+        let result = self.current_result();
+        !self.paid_result() && player.can_take_recipe_result(&inputs, &result)
     }
 
     fn get_inventory(&self) -> Arc<dyn Inventory> {
@@ -1973,7 +2022,12 @@ impl Slot for ResultSlot {
         count
     }
     fn take_stack(&self, _amount: u8) -> ItemStack {
-        self.current_result()
+        let result = self.current_result();
+        if self.paid_result() {
+            ItemStack::EMPTY.clone()
+        } else {
+            result
+        }
     }
 }
 
