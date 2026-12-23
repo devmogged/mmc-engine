@@ -83,7 +83,7 @@ pub enum RegisteredCloudParticle {
 }
 
 impl RegisteredCloudParticle {
-    fn key(self) -> &'static str {
+    const fn key(self) -> &'static str {
         match self {
             Self::ColoredEffect => "minecraft:entity_effect",
             Self::SquidInk => "minecraft:squid_ink",
@@ -990,8 +990,8 @@ fn registered_cloud_round_trips_group_and_legacy_cold_records() {
     assert_eq!(loaded.effects[1].effect_type.id, StatusEffect::GLOWING.id);
     assert_eq!(loaded.effects[1].duration, 300);
     assert_eq!(age, 12);
-    assert_eq!(loaded.radius.to_bits(), 1.6_f32.to_bits());
-    assert_eq!(delta.to_bits(), (-2.0_f32 / 60.0).to_bits());
+    assert_eq!(loaded.radius.to_bits(), 1.6f32.to_bits());
+    assert_eq!(delta.to_bits(), (-2.0f32 / 60.0).to_bits());
     assert!(loaded.particle.metadata(0).data.is_empty());
 
     let mut bad_particle = saved.clone();
