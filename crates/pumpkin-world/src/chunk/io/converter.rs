@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
@@ -365,35 +368,45 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
     Ok(count)
 }
 
-fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
+/// A new world need not have all storage folders. Other errors must reach the
+/// caller so a partial scan cannot be reported as a successful upgrade.
+fn folder_entries(folder: &Path) -> io::Result<impl Iterator<Item = io::Result<fs::DirEntry>>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => Some(entries),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    Ok(entries.into_iter().flatten())
+}
+
+fn discover_dimension_folders(root_folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dim_folders = vec![
         root_folder.to_path_buf(),
         root_folder.join("DIM-1"),
         root_folder.join("DIM1"),
     ];
 
-    let dimensions_dir = root_folder.join("dimensions");
-    if let Ok(namespaces) = std::fs::read_dir(&dimensions_dir) {
-        for ns_entry in namespaces.flatten() {
-            if let Ok(dims) = std::fs::read_dir(ns_entry.path()) {
-                for dim_entry in dims.flatten() {
-                    dim_folders.push(dim_entry.path());
-                }
+    for namespace in folder_entries(&root_folder.join("dimensions"))? {
+        let namespace = namespace?.path();
+        if !namespace.metadata()?.is_dir() {
+            continue;
+        }
+        for dimension in folder_entries(&namespace)? {
+            let dimension = dimension?.path();
+            if dimension.metadata()?.is_dir() {
+                dim_folders.push(dimension);
             }
         }
     }
-    dim_folders
+    Ok(dim_folders)
 }
 
 /// Upgrades any legacy `PCHK` v1/v2/v3 chunks in `.pump` region files under `root_folder` to v4.
 pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
     let mut pump_regions = Vec::new();
-    for dim_folder in discover_dimension_folders(root_folder) {
+    for dim_folder in discover_dimension_folders(root_folder)? {
         let region_dir = dim_folder.join("region");
-        let Ok(entries) = std::fs::read_dir(&region_dir) else {
-            continue;
-        };
-        for entry in entries {
+        for entry in folder_entries(&region_dir)? {
             let entry = entry?;
             let file_name = entry.file_name();
             if let Some(name_str) = file_name.to_str()
@@ -492,13 +505,10 @@ pub fn force_upgrade_world(
     }
 
     let mut targets: Vec<(PathBuf, Vector2<i32>, RegionFormat, bool)> = Vec::new();
-    for dim_folder in discover_dimension_folders(root_folder) {
+    for dim_folder in discover_dimension_folders(root_folder)? {
         for (subfolder, is_entities) in [("region", false), ("entities", true)] {
             let folder = dim_folder.join(subfolder);
-            let Ok(entries) = std::fs::read_dir(&folder) else {
-                continue;
-            };
-            for entry in entries {
+            for entry in folder_entries(&folder)? {
                 let entry = entry?;
                 let file_name = entry.file_name();
                 if let Some(name_str) = file_name.to_str()
@@ -547,17 +557,9 @@ pub fn convert_folder(
     target: &ChunkConfig,
     remove_source: bool,
 ) -> Result<ConversionStats, ChunkConversionError> {
-    let entries = match std::fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ConversionStats::default());
-        }
-        Err(err) => return Err(ChunkConversionError::Io(err)),
-    };
-
     let target_format = RegionFormat::from_config(target);
     let mut to_convert: Vec<(PathBuf, Vector2<i32>, RegionFormat)> = Vec::new();
-    for entry in entries {
+    for entry in folder_entries(folder)? {
         let entry = entry?;
         let file_name = entry.file_name();
         let Some(name_str) = file_name.to_str() else {
@@ -600,12 +602,10 @@ pub fn convert_world(
     if matches!(target, ChunkConfig::Pump) {
         total.add(upgrade_pump_world(root_folder)?);
     }
-    for dim_folder in discover_dimension_folders(root_folder) {
+    for dim_folder in discover_dimension_folders(root_folder)? {
         for subfolder in ["region", "entities"] {
             let folder = dim_folder.join(subfolder);
-            if folder.is_dir() {
-                total.add(convert_folder(&folder, target, remove_source)?);
-            }
+            total.add(convert_folder(&folder, target, remove_source)?);
         }
     }
     Ok(total)
@@ -627,6 +627,46 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use tempfile::TempDir;
+
+    #[test]
+    fn upgrades_distinguish_missing_folders_from_invalid_storage() {
+        let root = TempDir::new().unwrap();
+        let config = AnvilChunkConfig::default();
+        let dimension = root.path().join("dimensions/test/empty");
+        std::fs::create_dir_all(&dimension).unwrap();
+        std::fs::write(dimension.parent().unwrap().join("notes.txt"), b"notes").unwrap();
+
+        assert_eq!(
+            force_upgrade_world(root.path(), &config).unwrap(),
+            ConversionStats::default()
+        );
+        assert_eq!(
+            upgrade_pump_world(root.path()).unwrap(),
+            ConversionStats::default()
+        );
+
+        // A regular file in place of a storage folder must fail even for a privileged process.
+        for folder in ["entities", "region"] {
+            let path = dimension.join(folder);
+            std::fs::write(&path, b"untouched").unwrap();
+            assert!(matches!(
+                force_upgrade_world(root.path(), &config),
+                Err(ChunkConversionError::Io(_))
+            ));
+            assert!(matches!(
+                convert_world(root.path(), &ChunkConfig::Linear, true),
+                Err(ChunkConversionError::Io(_))
+            ));
+            if folder == "region" {
+                assert!(matches!(
+                    upgrade_pump_world(root.path()),
+                    Err(ChunkConversionError::Io(_))
+                ));
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"untouched");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn converts_regions_across_anvil_linear_and_pump() {
