@@ -12233,16 +12233,25 @@ impl World {
         stack: ItemStack,
         options: crate::entity::living::DeathDropOptions,
     ) {
+        self.spawn_directed_death_item(position, Vector3::default(), stack, options);
+    }
+
+    pub(crate) fn spawn_directed_death_item(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        velocity: Vector3<f64>,
+        stack: ItemStack,
+        options: crate::entity::living::DeathDropOptions,
+    ) -> bool {
         if stack.is_empty() {
-            return;
+            return false;
         }
         let entity = Entity::new(self.clone(), position, &EntityType::ITEM);
         if !self.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         entity.set_has_no_gravity(options.no_gravity);
-        let item =
-            ItemEntity::new_with_velocity(entity, stack, Vector3::default(), options.pickup_delay);
+        let item = ItemEntity::new_with_velocity(entity, stack, velocity, options.pickup_delay);
         item.set_drop_presentation(
             options.glowing,
             options.extended_lifetime && !options.unlimited_lifetime,
@@ -12250,7 +12259,7 @@ impl World {
         if options.unlimited_lifetime {
             item.set_unlimited_lifetime();
         }
-        self.spawn_entity(Arc::new(item));
+        self.spawn_entity(Arc::new(item))
     }
 
     pub fn drop_stack_from_face(
