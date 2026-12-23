@@ -162,6 +162,14 @@ pub trait InventoryPlayer: Send + Sync {
     /// statistics without spawning another entity.
     fn record_durable_menu_drop(&self, _item: &ItemStack) {}
 
+    /// Witness a successful live owned-slot commit, never a trial or cursor.
+    fn record_committed_menu_inventory(
+        &self,
+        _before: &crate::native_menu::PlayerSnapshot,
+        _after: &crate::native_menu::PlayerSnapshot,
+    ) {
+    }
+
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
