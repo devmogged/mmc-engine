@@ -150,10 +150,10 @@ impl PlayerScreenHandler {
     ///
     /// The action must still hold this screen and compare the full observed grid.
     pub fn crafting_payment_input(&self) -> Option<Arc<dyn RecipeInputInventory>> {
-        self.result_slot
-            .as_ref()?
-            .exposes_paid_result()
-            .then(|| self.crafting_inventory.clone() as Arc<dyn RecipeInputInventory>)
+        if !self.result_slot.as_ref()?.exposes_paid_result() {
+            return None;
+        }
+        Some(self.crafting_inventory.clone())
     }
 
     #[must_use]
