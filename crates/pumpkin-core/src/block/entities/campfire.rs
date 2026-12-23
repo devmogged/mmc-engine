@@ -3,11 +3,11 @@ use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::server::recipe::cooking_recipe;
 use crate::world::World;
-use pumpkin_data::Block;
 use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::CookingRecipeKind;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -253,6 +253,32 @@ impl CampfireBlockEntity {
         }
     }
 
+    /// Vanilla waterlogging only changes this exact native block's state.
+    #[must_use]
+    pub fn waterlogged_state(state: BlockStateId) -> Option<BlockStateId> {
+        if !Self::is_campfire(state) || state.is_waterlogged() {
+            return None;
+        }
+        crate::item::items::bucket::bucket_waterlogging(state).map(|fill| fill.state)
+    }
+
+    #[must_use]
+    pub fn is_campfire(state: BlockStateId) -> bool {
+        state.is_vanilla()
+            && (state.to_block() == &Block::CAMPFIRE || state.to_block() == &Block::SOUL_CAMPFIRE)
+    }
+
+    /// Round-trip the complete cooking state, rejecting opaque or lossy NBT.
+    #[must_use]
+    pub fn valid_waterlogging_image(state: BlockStateId, pos: BlockPos, tag: &NbtCompound) -> bool {
+        if !Self::is_campfire(state) {
+            return false;
+        }
+        let mut exact = NbtCompound::new();
+        Self::from_nbt(tag, pos).write_internal(&mut exact);
+        &exact == tag
+    }
+
     fn write_cooking_nbt(&self, nbt: &mut NbtCompound) {
         let mut items = Vec::new();
         for (slot, item) in self.items.iter().enumerate() {
@@ -336,4 +362,49 @@ pub fn build_campfire_actor(position: BlockPos, items: &[ItemStack; 4]) -> NbtCo
         }
     }
     builder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::Item;
+
+    #[test]
+    fn waterlogging_replays_either_campfire_without_reinterpreting_its_cooking_image() {
+        let pos = BlockPos::new(24, 66, 42);
+        let campfire = CampfireBlockEntity::new(pos);
+        *campfire.items[2].lock().unwrap() = ItemStack::new(1, &Item::BEEF);
+        campfire.cooking_times[2].store(35, Ordering::Relaxed);
+        campfire.cooking_total_times[2].store(600, Ordering::Relaxed);
+        let mut image = NbtCompound::new();
+        campfire.write_internal(&mut image);
+        for block in [&Block::CAMPFIRE, &Block::SOUL_CAMPFIRE] {
+            let mut properties = CampfireLikeProperties::from_state_id(block.default_state.id);
+            properties.signal_fire = true;
+            properties.lit = true;
+            let before = properties.to_state_id(block);
+            let after = CampfireBlockEntity::waterlogged_state(before).unwrap();
+            properties.waterlogged = true;
+            properties.lit = false;
+            assert_eq!(after, properties.to_state_id(block));
+            assert_eq!(CampfireBlockEntity::waterlogged_state(after), None);
+            assert!(CampfireBlockEntity::valid_waterlogging_image(
+                before, pos, &image
+            ));
+            assert!(CampfireBlockEntity::valid_waterlogging_image(
+                after, pos, &image
+            ));
+        }
+        assert!(!CampfireBlockEntity::valid_waterlogging_image(
+            Block::CHEST.default_state.id,
+            pos,
+            &image
+        ));
+        image.put_int("private", 1);
+        assert!(!CampfireBlockEntity::valid_waterlogging_image(
+            Block::CAMPFIRE.default_state.id,
+            pos,
+            &image
+        ));
+    }
 }
