@@ -7415,9 +7415,9 @@ impl Player {
         }
 
         if gamemode == GameMode::Creative {
-            let new_state = world.break_block(
+            let new_state = world.mine_player_block(
                 position,
-                Some(self),
+                self,
                 pumpkin_world::world::BlockFlags::NOTIFY_ALL
                     | pumpkin_world::world::BlockFlags::SKIP_DROPS,
             );
@@ -7440,7 +7440,7 @@ impl Player {
                 | pumpkin_world::world::BlockFlags::NOTIFY_ALL
         };
 
-        let new_state = world.break_block(position, Some(self), flags);
+        let new_state = world.mine_player_block(position, self, flags);
         if new_state.is_some() {
             if let Some(server) = &server {
                 server
