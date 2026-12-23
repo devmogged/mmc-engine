@@ -15568,17 +15568,27 @@ impl World {
         if !state.to_block().has_block_entity() {
             return BlockEntityLookup::Loaded(None);
         }
+        let chunk_pos = pos.chunk_position();
         let mut entity = self.get_block_entity(pos);
         if entity.is_none()
             && state.to_block() == &Block::CREAKING_HEART
             && pumpkin_data::block_properties::CreakingHeartLikeProperties::from_state_id(state)
                 .natural
+            // A malformed saved record is not a missing generated heart. Leave
+            // it intact and avoid recovering unrelated hearts on this lookup.
+            && self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(pos)
+            }) == Some(false)
         {
             // Protectors can load before their home chunk becomes active.
-            self.recover_creaking_hearts(pos.chunk_position());
+            self.recover_creaking_hearts(chunk_pos);
             entity = self.get_block_entity(pos);
         }
-        if self.level.is_chunk_loaded(&pos.chunk_position()) {
+        if self.level.is_chunk_loaded(&chunk_pos) {
             BlockEntityLookup::Loaded(entity)
         } else {
             BlockEntityLookup::Unloaded
