@@ -2540,3 +2540,79 @@ impl Level {
         .unwrap_or(false)
     }
 }
+
+#[test]
+fn level_open_propagates_storage_errors_without_overwriting_a_file() -> std::io::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let dimension = Dimension::OVERWORLD;
+    let path = Level::dimension_folder(root, &dimension);
+    std::fs::create_dir_all(&path)?;
+    let occupied = path.join("region");
+    std::fs::write(&occupied, b"existing data")?;
+    let config = LevelConfig::default();
+    assert!(matches!(
+        LevelFolder::open(root.to_owned(), &dimension, &config.chunk),
+        Err(ChunkConversionError::Io(_))
+    ));
+    assert!(Level::from_root_folder(&config, root.to_owned(), 0, dimension).is_err());
+    assert_eq!(std::fs::read(occupied)?, b"existing data");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_pump_chunk_waits_for_its_custom_biome() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{biome::custom, chunk::palette::BiomePalette};
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir()?;
+    let level = Level::from_root_folder(
+        &LevelConfig::default(),
+        folder.path().to_path_buf(),
+        0,
+        Dimension::OVERWORLD,
+    )?;
+    let old_id = 243;
+    let new_id = 244;
+    let name = "pumpkin_test:late_pump_biome";
+    let pos = Vector2::new(0, 0);
+    let marker = Block::DIAMOND_BLOCK.default_state.id;
+    custom::register(old_id, name);
+    let saved = ChunkData::empty_sync(0, 0);
+    saved.light_populated.store(true, Ordering::Relaxed);
+    saved
+        .section
+        .biome_sections
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)[0] = BiomePalette::Homogeneous(old_id);
+    saved.set_block_absolute_y(0, 64, 0, marker);
+    saved.mark_dirty(true);
+    level.write_chunks(vec![(pos, saved)]).await;
+    level.chunk_saver.flush_all().await?;
+
+    // An unavailable biome must release the force ticket without publishing
+    // an empty replacement over the saved terrain.
+    custom::register(old_id, "pumpkin_test:late_pump_reused_id");
+    let fetch = level.try_get_or_fetch_chunk(pos, Arc::clone);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), fetch)
+            .await?
+            .is_none()
+    );
+    assert!(!level.is_chunk_loaded(&pos));
+
+    custom::register(new_id, name);
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(5),
+        level.try_get_or_fetch_chunk(pos, Arc::clone),
+    )
+    .await?
+    .ok_or("saved chunk missing after biome registration")?;
+    assert_eq!(loaded.section.get_block_absolute_y(0, 64, 0), Some(marker));
+    assert_eq!(
+        loaded.section.get_rough_biome_absolute_y(0, -64, 0),
+        Some(new_id)
+    );
+    level.shutdown().await;
+    Ok(())
+}

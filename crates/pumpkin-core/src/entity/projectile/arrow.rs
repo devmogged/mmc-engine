@@ -1267,9 +1267,18 @@ mod advancement_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set_player(&player);
+        let betsy = Advancement::from_name("adventure/ol_betsy").ok_or("missing Ol' Betsy")?;
+        for (item, expected) in [(&Item::BOW, false), (&Item::CROSSBOW, true)] {
+            player.trigger_advancement(AdvancementTrigger::ShotCrossbow {
+                item_id: item.registry_key.to_string(),
+            });
+            assert_eq!(player.has_advancement(betsy), expected);
+        }
         let two =
             Advancement::from_name("adventure/two_birds_one_arrow").ok_or("missing Two Birds")?;
         let five = Advancement::from_name("adventure/arbalistic").ok_or("missing Arbalistic")?;
+        let pillager = Advancement::from_name("adventure/whos_the_pillager_now")
+            .ok_or("missing Who's the Pillager Now?")?;
         let shot = |weapon| {
             ArrowEntity::new_shot_with_weapon(
                 Entity::new(world.clone(), player.position(), &EntityType::ARROW),
@@ -1291,6 +1300,10 @@ mod advancement_tests {
         kill(&bow, &EntityType::PHANTOM);
         kill(&bow, &EntityType::PHANTOM);
         assert!(!player.has_advancement(two));
+        kill(&bow, &EntityType::PILLAGER);
+        assert!(!player.has_advancement(pillager));
+        kill(&shot(&Item::CROSSBOW), &EntityType::PILLAGER);
+        assert!(player.has_advancement(pillager));
         kill(&shot(&Item::CROSSBOW), &EntityType::PHANTOM);
         let arrow = shot(&Item::CROSSBOW);
         kill(&arrow, &EntityType::PHANTOM);

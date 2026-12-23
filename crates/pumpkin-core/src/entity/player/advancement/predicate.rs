@@ -3109,3 +3109,34 @@ fn enter_block_rejects_unimplemented_state_and_malformed_selectors() {
 pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
     TagOrIdMatcher::from_value(cond).is_none_or(|m| m.matches(RegistryKey::Block, block_id))
 }
+
+#[test]
+fn killed_by_arrow_uses_current_shooter_position_and_direct_passengers() -> Result<(), &'static str>
+{
+    use pumpkin_data::entity::EntityType;
+    let CriterionConditions::KilledByArrow(pred) = CriterionConditions::parse(
+        "minecraft:killed_by_arrow",
+        r#"{"victims":[{"type":"minecraft:entity_properties","entity":"this","predicate":{
+                "minecraft:distance":{"horizontal":{"min":3},"absolute":{"max":5}},
+                "minecraft:passenger":{"minecraft:entity_type":"minecraft:zombie"}
+            }}]}"#,
+    ) else {
+        return Err("expected killed_by_arrow");
+    };
+    let mut victim = KilledArrowVictim::from_type(&EntityType::CHICKEN);
+    victim.passenger_types.push("zombie");
+    let origin = Vector3::new(3.0, 4.0, 0.0);
+    assert!(!pred.matches(origin, std::slice::from_ref(&victim), None));
+    let any_passenger =
+        EntityPredicate::from_value(&serde_json::json!({"minecraft:passenger": {}}));
+    assert!(!any_passenger.matches_killed_victim(&victim, origin));
+    victim.direct_passenger_types.push("skeleton");
+    assert!(any_passenger.matches_killed_victim(&victim, origin));
+    assert!(!pred.matches(origin, std::slice::from_ref(&victim), None));
+    victim.direct_passenger_types.push("zombie");
+    let victims = [victim];
+    assert!(pred.matches(origin, &victims, None));
+    assert!(!pred.matches(Vector3::new(2.0, 4.0, 0.0), &victims, None));
+    assert!(!pred.matches(Vector3::new(3.0, 5.0, 0.0), &victims, None));
+    Ok(())
+}
