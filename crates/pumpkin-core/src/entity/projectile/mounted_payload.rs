@@ -63,12 +63,12 @@ mod tests {
 
     fn record(id: &str, stack: &'static Item) -> NbtCompound {
         let mut record = NbtCompound::new();
-        record.put_string("id", id);
+        record.put_string("id", id.to_owned());
         record.put_bool(DURABLE_MOUNTED_MARKER, true);
         record.put_bool(crate::world::DURABLE_ENTITY_MARKER, true);
         record.put(
             "Motion",
-            NbtTag::List(vec![0.1_f64.into(), 0.0_f64.into(), 1.0_f64.into()]),
+            NbtTag::List(vec![0.1f64.into(), 0.0f64.into(), 1.0f64.into()]),
         );
         record.put_compound("Item", ItemStack::new(1, stack).to_nbt().unwrap());
         record
