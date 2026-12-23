@@ -146,11 +146,14 @@ impl PlayerScreenHandler {
             .map_or_else(Vec::new, |slot| slot.grid_snapshot())
     }
 
-    /// The exact transient inventory behind this native result slot. A paid
-    /// action must still hold this screen and compare the observed grid.
+    /// The exact transient inventory behind a currently payable native result.
+    ///
+    /// The action must still hold this screen and compare the full observed grid.
     pub fn crafting_payment_input(&self) -> Option<Arc<dyn RecipeInputInventory>> {
-        self.result_slot.as_ref()?;
-        Some(self.crafting_inventory.clone())
+        self.result_slot
+            .as_ref()?
+            .exposes_paid_result()
+            .then(|| self.crafting_inventory.clone() as Arc<dyn RecipeInputInventory>)
     }
 
     #[must_use]
