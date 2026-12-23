@@ -367,7 +367,7 @@ pub fn build_campfire_actor(position: BlockPos, items: &[ItemStack; 4]) -> NbtCo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::Item;
+    use pumpkin_data::item::Item;
 
     #[test]
     fn waterlogging_replays_either_campfire_without_reinterpreting_its_cooking_image() {
