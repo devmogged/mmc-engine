@@ -1,3 +1,7 @@
+mod mob_progress;
+pub use mob_progress::{MobAdvancementMembership, register_mob_advancement_membership};
+pub(crate) use mob_progress::{extend_mob_advancement, take_mob_advancement_memberships};
+
 use crate::item_stack::ItemStack;
 use crate::translation::java::{
     CHAT_TYPE_ADVANCEMENT_CHALLENGE, CHAT_TYPE_ADVANCEMENT_GOAL, CHAT_TYPE_ADVANCEMENT_TASK,
