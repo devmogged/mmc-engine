@@ -94,7 +94,9 @@ impl Fluid {
         if id.is_vanilla() {
             Self::vanilla_from_state_id(id)
         } else {
-            crate::content::fluid_at_state(id).map(|(fluid, _)| fluid)
+            crate::content::fluid_at_state(id)
+                .map(|(fluid, _)| fluid)
+                .or_else(|| crate::content::retained_source(id).map(|contained| contained.fluid))
         }
     }
 
@@ -143,10 +145,15 @@ impl Fluid {
     #[must_use]
     #[inline]
     pub fn fluid_state_of(id: BlockStateId) -> (&'static Self, FluidState) {
-        if !id.is_vanilla()
-            && let Some((fluid, state)) = crate::content::fluid_at_state(id)
-        {
-            return (fluid, state.clone());
+        if !id.is_vanilla() {
+            if let Some((fluid, state)) = crate::content::fluid_at_state(id) {
+                return (fluid, state.clone());
+            }
+            // A retained source uses the still fluid's single state, not the
+            // sixteen flowing rows used to calculate neighbouring spread.
+            if let Some(source) = crate::content::retained_source(id) {
+                return (source.fluid, source.fluid.default_state().clone());
+            }
         }
         let fluid = Self::of_block_state(id);
         let state = match FlowingFluidProperties::from_state_id(id, fluid) {
@@ -285,7 +292,10 @@ impl FlowingFluidProperties {
     #[inline]
     pub fn from_state_id(id: BlockStateId, fluid: &Fluid) -> Option<Self> {
         if !id.is_vanilla() {
-            let (other, state) = crate::content::fluid_at_state(id)?;
+            let (other, state) = crate::content::fluid_at_state(id).or_else(|| {
+                let retained = crate::content::retained_source(id)?;
+                Some((retained.fluid, retained.fluid.default_state()))
+            })?;
             return fluid.matches_type(other).then_some(Self {
                 level: Level::from_amount(i32::from(state.level))?,
                 falling: if state.falling {

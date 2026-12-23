@@ -159,6 +159,7 @@ pub struct StatePredicates {
     pub conductor: Option<bool>,
     pub solid_render: Option<bool>,
     pub can_occlude: Option<bool>,
+    pub retained_fluid: bool,
 }
 
 impl StatePredicates {
@@ -168,6 +169,9 @@ impl StatePredicates {
                 return Err(invalid("invalid custom block opacity"));
             }
             state.opacity = opacity;
+        }
+        if self.retained_fluid {
+            state.mark_retained_fluid();
         }
         state.set_physics_predicates(
             self.solid,
