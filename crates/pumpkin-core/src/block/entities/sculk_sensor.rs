@@ -6,7 +6,7 @@ use std::sync::{
 use pumpkin_data::{
     game_event::{GameEvent, PositionSourceType},
     particle::Particle,
-    tag,
+    tag::{self, Taggable},
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CParticle, ser::WritingError};
@@ -252,12 +252,17 @@ impl<const CALIBRATED: bool> GameEventListener for SensorBlockEntity<CALIBRATED>
         source_position: Vector3<f64>,
     ) -> bool {
         let frequency = event.vibration_frequency();
+        let event_block = BlockPos::floored_v(source_position);
         if frequency == 0
             || !tag::GameEvent::MINECRAFT_VIBRATIONS
                 .0
                 .contains(event.name())
-            || (self.position == BlockPos::floored_v(source_position)
+            || (self.position == event_block
                 && matches!(event, GameEvent::BlockPlace | GameEvent::BlockDestroy))
+            || (event == GameEvent::BlockPlace
+                && world
+                    .get_block(&event_block)
+                    .has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS))
             || !vibration_source_allows(event, context)
             || !SculkSensorBlock::can_schedule_vibration(world, &self.position, frequency)
             || vibration_occluded(world, source_position, self.listener_position())

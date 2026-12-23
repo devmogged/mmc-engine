@@ -14723,17 +14723,27 @@ impl World {
         kind: pumpkin_data::game_event::GameEvent,
         position: Vector3<f64>,
     ) {
-        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
-            self.emit_game_event(kind.name(), position);
-            return;
-        }
-        self.post_game_event(
+        self.emit_game_event_kind_with_context(
             kind,
             position,
             &game_event::GameEventContext {
                 source_entity: None,
             },
         );
+    }
+
+    /// Dispatch a known native event without allocating its id unless plugins are listening.
+    pub(crate) fn emit_game_event_kind_with_context(
+        &self,
+        kind: pumpkin_data::game_event::GameEvent,
+        position: Vector3<f64>,
+        context: &game_event::GameEventContext<'_>,
+    ) {
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            self.emit_game_event_with_context(kind.name(), position, context);
+        } else {
+            self.post_game_event(kind, position, context);
+        }
     }
 
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
