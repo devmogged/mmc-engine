@@ -3757,6 +3757,17 @@ impl LivingEntity {
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
                 self.drop_loot(&*dyn_self, &params, &mut drop_stack);
+                if (damage_type == DamageType::EXPLOSION
+                    || damage_type == DamageType::PLAYER_EXPLOSION)
+                    && let Some(creeper) = source.and_then(|direct| {
+                        direct
+                            .cast_any()
+                            .downcast_ref::<crate::entity::mob::creeper::CreeperEntity>()
+                    })
+                    && let Some(head) = creeper.claim_explosion_head(dyn_self.as_ref())
+                {
+                    drop_stack(head);
+                }
             }
 
             // Award experience
