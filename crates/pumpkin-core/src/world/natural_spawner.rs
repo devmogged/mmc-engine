@@ -30,6 +30,43 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use uuid::Uuid;
 
 const MAGIC_NUMBER: i32 = 17 * 17;
+/// Native category ids stay fixed; embedder ids are assigned above this boundary.
+pub const FIRST_EMBEDDER_SPAWN_CATEGORY: usize = MobCategory::SPAWNING_CATEGORIES.len();
+/// Upper limit of the shared native spawn-category bit mask.
+pub const MAX_SPAWN_CATEGORIES: usize = u64::BITS as usize;
+
+static EMBEDDER_CATEGORIES: OnceLock<Box<[&'static MobCategory]>> = OnceLock::new();
+
+/// Publish the startup-only named categories in ascending contiguous id order.
+/// An empty list preserves vanilla's allocation-free per-category counters.
+pub fn install_embedder_spawn_categories(categories: Box<[&'static MobCategory]>) -> bool {
+    categories.len() <= MAX_SPAWN_CATEGORIES - FIRST_EMBEDDER_SPAWN_CATEGORY
+        && categories.iter().enumerate().all(|(i, category)| {
+            category.id == FIRST_EMBEDDER_SPAWN_CATEGORY + i
+                && category.max > 0
+                && (1..=1024).contains(&category.despawn_distance)
+        })
+        && EMBEDDER_CATEGORIES.set(categories).is_ok()
+}
+
+pub(crate) fn embedder_categories() -> &'static [&'static MobCategory] {
+    EMBEDDER_CATEGORIES.get().map_or(&[], Box::as_ref)
+}
+
+fn spawning_categories() -> impl Iterator<Item = &'static MobCategory> {
+    MobCategory::SPAWNING_CATEGORIES
+        .into_iter()
+        .chain(embedder_categories().iter().copied())
+}
+
+#[inline]
+fn category_mask(category: &MobCategory) -> u64 {
+    // Checked even for a third-party engine caller supplying an unknown id.
+    u32::try_from(category.id)
+        .ok()
+        .and_then(|id| 1u64.checked_shl(id))
+        .unwrap_or(0)
+}
 
 /// A natural spawn entry an embedder adds to biome spawn pools, for a mob Pumpkin doesn't define.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +89,15 @@ pub struct EmbedderSpawn {
     pub carrier_rules: bool,
     /// Use a newly registered mob's default `ON_GROUND` terrain rules.
     pub default_ground_placement: bool,
+    /// Logical species limits, if the carrier's group behavior does not apply.
+    pub pack_limits: Option<EmbedderSpawnPackLimits>,
+}
+
+/// Class-derived native pack stopping rules, independent of the weighted biome range.
+#[derive(Clone, Copy, Debug)]
+pub struct EmbedderSpawnPackLimits {
+    pub max_cluster_size: i32,
+    pub use_carrier_group_stop: bool,
 }
 
 pub type EmbedderSpawnFactory =
@@ -255,7 +301,8 @@ fn resolved_vanilla_pool(
 
 #[inline]
 const fn category_never_spawns_far(category: &'static MobCategory) -> bool {
-    category.id == MobCategory::AMBIENT.id
+    category.id >= FIRST_EMBEDDER_SPAWN_CATEGORY
+        || category.id == MobCategory::AMBIENT.id
         || category.id == MobCategory::AXOLOTLS.id
         || category.id == MobCategory::UNDERGROUND_WATER_CREATURE.id
         || category.id == MobCategory::WATER_CREATURE.id
@@ -338,6 +385,19 @@ impl SpawnEntry {
         match self {
             Self::Vanilla(spawner, _) => (spawner.min_count, spawner.max_count),
             Self::Embedder(spawn) => (spawn.min_count, spawn.max_count),
+        }
+    }
+
+    const fn pack_limits(self) -> EmbedderSpawnPackLimits {
+        if let Self::Embedder(spawn) = self
+            && let Some(limits) = spawn.pack_limits
+        {
+            limits
+        } else {
+            EmbedderSpawnPackLimits {
+                max_cluster_size: self.entity_type().limit_per_chunk,
+                use_carrier_group_stop: true,
+            }
         }
     }
 
@@ -599,50 +659,90 @@ pub const fn pool(biome: &'static Biome, category: &'static MobCategory) -> &'st
         }
         id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
         id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
-        _ => biome.spawners.misc,
+        id if id == MobCategory::MISC.id => biome.spawners.misc,
+        _ => &[],
     }
 }
 
 pub(crate) const SPAWN_DISTANCE_CHUNK: u8 = 8;
 
-pub struct MobCounts([AtomicI32; 8]);
+pub struct MobCounts {
+    vanilla: [AtomicI32; FIRST_EMBEDDER_SPAWN_CATEGORY],
+    named: Box<[AtomicI32]>,
+}
 
 impl Default for MobCounts {
     fn default() -> Self {
-        Self(std::array::from_fn(|_| AtomicI32::new(0)))
+        Self::with_named_count(embedder_categories().len())
     }
 }
 
 impl fmt::Debug for MobCounts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list()
-            .entries(self.0.iter().map(|a| a.load(Relaxed)))
+            .entries(
+                self.vanilla
+                    .iter()
+                    .chain(self.named.iter())
+                    .map(|a| a.load(Relaxed)),
+            )
             .finish()
     }
 }
 
 impl Clone for MobCounts {
     fn clone(&self) -> Self {
-        Self(std::array::from_fn(|i| {
-            AtomicI32::new(self.0[i].load(Relaxed))
-        }))
+        Self {
+            vanilla: std::array::from_fn(|i| AtomicI32::new(self.vanilla[i].load(Relaxed))),
+            named: self
+                .named
+                .iter()
+                .map(|v| AtomicI32::new(v.load(Relaxed)))
+                .collect(),
+        }
     }
 }
 
 impl MobCounts {
+    fn with_named_count(named: usize) -> Self {
+        Self {
+            vanilla: std::array::from_fn(|_| AtomicI32::new(0)),
+            named: (0..named).map(|_| AtomicI32::new(0)).collect(),
+        }
+    }
+
+    #[inline]
+    fn counter(&self, category: &'static MobCategory) -> Option<&AtomicI32> {
+        if category.id < FIRST_EMBEDDER_SPAWN_CATEGORY {
+            self.vanilla.get(category.id)
+        } else {
+            self.named.get(category.id - FIRST_EMBEDDER_SPAWN_CATEGORY)
+        }
+    }
+
     #[inline]
     pub fn add(&self, category: &'static MobCategory) {
-        self.0[category.id].fetch_add(1, Relaxed);
+        if let Some(counter) = self.counter(category) {
+            counter.fetch_add(1, Relaxed);
+        }
     }
 
     #[inline]
     pub fn remove(&self, category: &'static MobCategory) {
-        self.0[category.id].fetch_sub(1, Relaxed);
+        if let Some(counter) = self.counter(category) {
+            counter.fetch_sub(1, Relaxed);
+        }
     }
 
     #[inline]
     pub fn can_spawn(&self, category: &'static MobCategory) -> bool {
-        self.0[category.id].load(Relaxed) < category.max
+        self.below_limit(category, category.max)
+    }
+
+    #[inline]
+    fn below_limit(&self, category: &'static MobCategory, max: i32) -> bool {
+        self.counter(category)
+            .is_some_and(|counter| counter.load(Relaxed) < max)
     }
 }
 
@@ -798,12 +898,22 @@ impl LocalMobCapCalculator {
         &self,
         world: &World,
         chunk_pos: Vector2<i32>,
-        wanted_mask: u8,
-    ) -> u8 {
+        wanted_mask: u64,
+    ) -> u64 {
         if wanted_mask == 0 {
             return 0;
         }
-        let mut allowed = 0u8;
+        let mut allowed = 0u64;
+        let named = if wanted_mask >> FIRST_EMBEDDER_SPAWN_CATEGORY == 0 {
+            &[]
+        } else {
+            embedder_categories()
+        };
+        let categories = || {
+            MobCategory::SPAWNING_CATEGORIES
+                .into_iter()
+                .chain(named.iter().copied())
+        };
         if let Some(players) = &self.players {
             for (p, counts) in players {
                 if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
@@ -811,8 +921,8 @@ impl LocalMobCapCalculator {
                     && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
                 {
                     let missing = wanted_mask & !allowed;
-                    for category in MobCategory::SPAWNING_CATEGORIES {
-                        let bit = 1u8 << category.id;
+                    for category in categories() {
+                        let bit = category_mask(category);
                         if (missing & bit) != 0 && counts.can_spawn(category) {
                             allowed |= bit;
                         }
@@ -830,8 +940,8 @@ impl LocalMobCapCalculator {
                 if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
                     let counts = self.player_mob_counts.get(&player.entity_id());
                     let missing = wanted_mask & !allowed;
-                    for category in MobCategory::SPAWNING_CATEGORIES {
-                        let bit = 1u8 << category.id;
+                    for category in categories() {
+                        let bit = category_mask(category);
                         if (missing & bit) != 0
                             && counts.as_ref().is_none_or(|c| c.can_spawn(category))
                         {
@@ -1072,7 +1182,7 @@ fn counts_toward_spawn_limit(entity: &dyn EntityBase) -> bool {
         })
 }
 
-fn spawn_category(entity: &dyn EntityBase) -> &'static MobCategory {
+pub(crate) fn spawn_category(entity: &dyn EntityBase) -> &'static MobCategory {
     let carrier = entity.get_entity().entity_type.category;
     entity.get_mob().map_or(carrier, |mob| {
         *mob.get_mob_entity().spawn_category.get_or_init(|| {
@@ -1183,8 +1293,10 @@ impl SpawnState {
 
     #[inline]
     pub fn can_spawn_for_category_global(&self, category: &'static MobCategory) -> bool {
-        self.mob_category_counts.0[category.id].load(Relaxed)
-            < category.max * self.spawnable_chunk_count / MAGIC_NUMBER
+        self.mob_category_counts.below_limit(
+            category,
+            category.max.saturating_mul(self.spawnable_chunk_count) / MAGIC_NUMBER,
+        )
     }
 
     pub fn can_spawn_for_category_local(
@@ -1231,8 +1343,8 @@ pub fn get_filtered_spawning_categories(
     spawn_enemies: bool,
     spawn_passives: bool,
 ) -> Vec<&'static MobCategory> {
-    let mut ret = Vec::with_capacity(MobCategory::SPAWNING_CATEGORIES.len());
-    for category in MobCategory::SPAWNING_CATEGORIES {
+    let mut ret = Vec::with_capacity(FIRST_EMBEDDER_SPAWN_CATEGORY + embedder_categories().len());
+    for category in spawning_categories() {
         let is_type_allowed = if category.is_friendly {
             spawn_friendlies
         } else {
@@ -1302,9 +1414,9 @@ pub(crate) fn spawn_for_chunk_fast(
     active_chunks: Option<&FxHashSet<Vector2<i32>>>,
     rand_gen: &mut impl rand::Rng,
 ) {
-    let mut wanted_mask = 0u8;
+    let mut wanted_mask = 0u64;
     for &category in spawn_list {
-        wanted_mask |= 1u8 << category.id;
+        wanted_mask |= category_mask(category);
     }
     let allowed_mask = spawn_state
         .local_mob_cap_calculator
@@ -1323,7 +1435,7 @@ pub(crate) fn spawn_for_chunk_fast(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for &category in spawn_list {
-            if (allowed_mask & (1u8 << category.id)) == 0 {
+            if (allowed_mask & (category_mask(category))) == 0 {
                 continue;
             }
             let x = (chunk_pos.x << 4) + rand_gen.random_range(0..16);
@@ -1440,9 +1552,9 @@ pub(crate) fn spawn_for_chunks_parallel(
     use rand::seq::SliceRandom;
     use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice};
 
-    let mut wanted_mask = 0u8;
+    let mut wanted_mask = 0u64;
     for &category in spawn_list {
-        wanted_mask |= 1u8 << category.id;
+        wanted_mask |= category_mask(category);
     }
 
     let collect_slice = |base_idx: usize,
@@ -1470,7 +1582,7 @@ pub(crate) fn spawn_for_chunks_parallel(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 for &category in spawn_list {
-                    if (allowed_mask & (1u8 << category.id)) == 0 {
+                    if (allowed_mask & (category_mask(category))) == 0 {
                         continue;
                     }
                     let x = (chunk_pos.x << 4) + local_rng.random_range(0..16);
@@ -1568,7 +1680,7 @@ pub(crate) fn spawn_for_chunks_parallel(
 
     for (chunk_idx, category, random_pos) in candidates {
         let (chunk_pos, chunk) = &active_loaded[chunk_idx];
-        let cat_bit = 1u8 << category.id;
+        let cat_bit = category_mask(category);
         if spawn_state
             .local_mob_cap_calculator
             .allowed_categories_for_chunk(world, *chunk_pos, cat_bit)
@@ -2014,9 +2126,11 @@ fn spawn_category_for_position_fast(
                         );
                         cluster_size += 1;
                         group_size += 1;
-                        let max_group_size_reached = entity
-                            .get_mob()
-                            .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
+                        let limits = entry.pack_limits();
+                        let max_group_size_reached = limits.use_carrier_group_stop
+                            && entity
+                                .get_mob()
+                                .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
                         world.spawn_entity_non_save(entity.clone());
                         let group_id =
                             *group.get_or_insert_with(|| NEXT_SPAWN_GROUP.fetch_add(1, Relaxed));
@@ -2027,7 +2141,7 @@ fn spawn_category_for_position_fast(
                             group_id,
                             &mut group_claimed,
                         );
-                        if cluster_size >= entity_type.limit_per_chunk {
+                        if cluster_size >= limits.max_cluster_size {
                             return;
                         }
 
@@ -2991,6 +3105,39 @@ fn is_burning_block(block: &Block, state: &BlockState) -> bool {
 
 #[cfg(test)]
 mod natural_spawner_hotpath_tests {
+    #[test]
+    fn named_ecology_uses_neither_carrier_nor_other_named_caps() {
+        use super::{FIRST_EMBEDDER_SPAWN_CATEGORY, MobCategory, MobCounts, category_mask};
+
+        const MARINE: MobCategory = MobCategory {
+            id: FIRST_EMBEDDER_SPAWN_CATEGORY,
+            max: 20,
+            is_friendly: true,
+            is_persistent: false,
+            despawn_distance: 128,
+        };
+        const OTHER: MobCategory = MobCategory {
+            id: FIRST_EMBEDDER_SPAWN_CATEGORY + 1,
+            ..MARINE
+        };
+        let counts = MobCounts::with_named_count(2);
+        for _ in 0..20 {
+            counts.add(&MARINE);
+            counts.add(&MobCategory::WATER_AMBIENT);
+        }
+        assert!(!counts.can_spawn(&MARINE));
+        assert!(!counts.can_spawn(&MobCategory::WATER_AMBIENT));
+        assert!(counts.can_spawn(&OTHER));
+        assert!(counts.can_spawn(&MobCategory::UNDERGROUND_WATER_CREATURE));
+        assert_eq!(category_mask(&MARINE) & category_mask(&OTHER), 0);
+
+        counts.remove(&MARINE);
+        assert!(counts.can_spawn(&MARINE));
+        assert!(!counts.can_spawn(&MobCategory::WATER_AMBIENT));
+        assert!(!counts.below_limit(&MARINE, 10)); // reduced eligible chunk count
+        assert!(!MobCounts::with_named_count(0).can_spawn(&MARINE));
+    }
+
     use super::*;
 
     #[test]
@@ -3015,8 +3162,24 @@ mod natural_spawner_hotpath_tests {
             max_count: 1,
             carrier_rules: false,
             default_ground_placement: true,
+            pack_limits: None,
         });
         assert!(registered.admits_natural_pool(&MobCategory::MONSTER));
+        assert_eq!(
+            registered.pack_limits().max_cluster_size,
+            TYPE.limit_per_chunk
+        );
+        assert!(registered.pack_limits().use_carrier_group_stop);
+        let SpawnEntry::Embedder(mut registered) = registered else {
+            return;
+        };
+        registered.pack_limits = Some(EmbedderSpawnPackLimits {
+            max_cluster_size: 2,
+            use_carrier_group_stop: false,
+        });
+        let registered = SpawnEntry::Embedder(registered);
+        assert_eq!(registered.pack_limits().max_cluster_size, 2);
+        assert!(!registered.pack_limits().use_carrier_group_stop);
         assert!(!registered.admits_natural_pool(&MobCategory::CREATURE));
         assert!(!registered.admits_natural_pool(&MobCategory::MISC));
         assert!(!SpawnEntry::Vanilla(VANILLA, TYPE).admits_natural_pool(&MobCategory::MONSTER));
