@@ -247,7 +247,8 @@ impl BlockBehaviour for CreakingHeartBlock {
             );
         } else {
             args.world
-                .schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
+                .level
+                .schedule_block_recheck(&Block::CREAKING_HEART, *args.position);
         }
         args.state_id
     }

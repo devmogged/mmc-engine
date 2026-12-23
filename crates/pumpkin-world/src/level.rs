@@ -1310,11 +1310,11 @@ impl Level {
                         for &pos in slice {
                             if let Some(chunk) = self.loaded_chunks.get(&pos) {
                                 let chunk = chunk.value();
-                                let mut block = chunk.block_ticks.step_tick();
-                                let mut fluid = chunk.fluid_ticks.step_tick();
+                                let (mut block, save_blocks) = chunk.block_ticks.step_for_save();
+                                let (mut fluid, save_fluids) = chunk.fluid_ticks.step_for_save();
                                 let pending =
                                     chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-                                if pending || !block.is_empty() || !fluid.is_empty() {
+                                if save_blocks || save_fluids {
                                     chunk.mark_dirty(true);
                                 }
                                 local_block.append(&mut block);
@@ -1340,11 +1340,11 @@ impl Level {
                 for pos in scheduled_chunk_pos {
                     if let Some(chunk) = self.loaded_chunks.get(&pos) {
                         let chunk = chunk.value();
-                        let mut block = chunk.block_ticks.step_tick();
-                        let mut fluid = chunk.fluid_ticks.step_tick();
+                        let (mut block, save_blocks) = chunk.block_ticks.step_for_save();
+                        let (mut fluid, save_fluids) = chunk.fluid_ticks.step_for_save();
                         let pending =
                             chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
-                        if pending || !block.is_empty() || !fluid.is_empty() {
+                        if save_blocks || save_fluids {
                             // The remaining delays and the removal of dispatched ticks are save data.
                             chunk.mark_dirty(true);
                         }
@@ -2469,6 +2469,23 @@ impl Level {
         delay: i32,
         priority: TickPriority,
     ) -> bool {
+        self.schedule_block_tick_inner(block, block_pos, delay, priority, true)
+    }
+
+    /// Linked blocks check their own support on load. Their neighbor recheck
+    /// alone does not require rewriting a clean chunk.
+    pub fn schedule_block_recheck(&self, block: &'static Block, block_pos: BlockPos) {
+        self.schedule_block_tick_inner(block, block_pos, 1, TickPriority::Normal, false);
+    }
+
+    fn schedule_block_tick_inner(
+        &self,
+        block: &'static Block,
+        block_pos: BlockPos,
+        delay: i32,
+        priority: TickPriority,
+        persist: bool,
+    ) -> bool {
         let tick_order = order::next_entity_order().unwrap_or_else(|| self.next_tick_order());
         let scheduled_tick = ScheduledTick {
             delay,
@@ -2479,6 +2496,11 @@ impl Level {
 
         let chunk_pos = block_pos.chunk_position();
         if let Some(was_empty) = self.read_chunk_sync(&chunk_pos, |chunk| {
+            if !persist {
+                return chunk
+                    .block_ticks
+                    .schedule_recheck(&scheduled_tick, tick_order);
+            }
             let was_empty = chunk
                 .block_ticks
                 .schedule_tick_returning_was_empty(&scheduled_tick, tick_order);
