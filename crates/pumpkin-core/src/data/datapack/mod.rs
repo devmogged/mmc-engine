@@ -2458,13 +2458,12 @@ mod archive_snapshot_tests {
         let mut memo = DatapackLoadMemo::default();
         let key = "fixture:shared-config";
         let miss = "fixture:missing-config";
-        let first = memo
-            .capture_bytes(key, || Some(Arc::from(b"first".as_slice())))
-            .unwrap();
+        let first = memo.capture_bytes(key, || Some(Arc::from(b"first".as_slice())));
+        assert_eq!(first.as_deref(), Some(b"first".as_slice()));
         assert!(memo.capture_bytes(miss, || None).is_none());
         let not_read = || panic!("already captured for this load");
-        let same = memo.capture_bytes(key, not_read).unwrap();
-        assert!(Arc::ptr_eq(&first, &same));
+        let same = memo.capture_bytes(key, not_read);
+        assert!(first.zip(same).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
         assert!(memo.capture_bytes(miss, not_read).is_none());
         assert_eq!(
             DatapackLoadMemo::default()
