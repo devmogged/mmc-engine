@@ -7900,14 +7900,15 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
         passenger_entity.set_internal_flag(INTERNAL_FLAG_HAS_VEHICLE, true, Ordering::Release);
 
+        use crate::entity::player::advancement::trigger::criterion_entity_type;
         if let Some(player) = passenger.get_player() {
             player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
                 .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                .map(|p| criterion_entity_type(p.as_ref()));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -7916,14 +7917,8 @@ impl Entity {
                 if let Some(player) = p.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                self.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
+                            vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
+                            passenger_type: Some(criterion_entity_type(passenger.as_ref())),
                         },
                     );
                 }
