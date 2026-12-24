@@ -337,9 +337,11 @@ impl SlotClickEffect {
     }
 }
 
-/// Native crafting's exact conserved resource delta: the real matched
-/// ingredients are consumed and the actual result/remainders are produced.
-/// Only the native ResultSlot emits these; a port never supplies a recipe receipt.
+/// Exact conserved resource delta of a native craft.
+///
+/// The real matched ingredients are consumed and the actual result/remainders
+/// are produced. Only the native `ResultSlot` emits these; a port never
+/// supplies a recipe receipt.
 #[derive(Clone)]
 pub struct CraftReceipt {
     pub consumed: Vec<ItemStack>,
@@ -361,6 +363,7 @@ impl Default for CraftReceipts {
 }
 
 impl CraftReceipts {
+    #[must_use]
     pub fn checked(&self) -> Option<&[CraftReceipt]> {
         self.valid.then_some(self.entries.as_slice())
     }
@@ -413,7 +416,7 @@ impl SlotClickEffects<'_> {
         match self {
             Self::Immediate => player.drop_item(stack, retain),
             Self::Staged { effects, .. } | Self::StagedCrafting { effects, .. } => {
-                effects.push(SlotClickEffect::Drop(stack, retain))
+                effects.push(SlotClickEffect::Drop(stack, retain));
             }
         }
     }
@@ -473,7 +476,7 @@ impl SlotClickEffects<'_> {
             Self::Staged { effects, .. } | Self::StagedCrafting { effects, .. } => {
                 let stack = stack.clone();
                 effects.push(SlotClickEffect::ItemAction(Arc::new(move |player| {
-                    grant(player, &stack)
+                    grant(player, &stack);
                 })));
             }
         }
@@ -553,10 +556,11 @@ fn stack_interactions_check_both_outputs_and_the_destination_slot() {
     assert!(!change.fits(&normal));
 }
 
-/// Exact server-side native gesture preimage taken before blocking inventory
-/// listeners. A paid worn view may not substitute a changed physical item,
-/// cursor, result, grid, or cargo after those listeners return. This is not a
-/// client-provided stack image or an additional public port API.
+/// Exact server-side native gesture preimage before blocking inventory listeners.
+///
+/// A paid worn view may not substitute a changed physical item, cursor, result,
+/// grid, or cargo after those listeners return. This is not a client-provided
+/// stack image or an additional public port API.
 pub struct WornClickBefore {
     pub player: crate::native_menu::PlayerSnapshot,
     pub grid: Vec<ItemStack>,
@@ -568,10 +572,11 @@ pub struct WornClickBefore {
     pub epoch: u64,
 }
 
-/// An actual native RecipeBook placement quote for a negotiated player's
-/// private inventory extension. Ordinary placement still uses the existing
-/// native planner. An extension must settle the exact ordered input and
-/// player before/after images instead of allowing a shadow-grid write.
+/// Native `RecipeBook` placement quote for a negotiated private inventory.
+///
+/// Ordinary placement still uses the existing native planner. An extension
+/// must settle the exact ordered input and player before/after images instead
+/// of allowing a shadow-grid write.
 pub struct WornRecipeBookPlan<'a> {
     pub player_before: &'a [ItemStack],
     pub grid_before: &'a [ItemStack],

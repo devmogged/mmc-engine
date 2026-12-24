@@ -158,11 +158,12 @@ impl PlayerScreenHandler {
         {
             return false;
         }
-        for index in 0..27 {
+        for index in 0..26 {
             self.add_slot(Arc::new(
                 NormalSlot::new(cargo.clone(), index).with_inventory_filter(),
             ));
         }
+        self.add_slot(Arc::new(NormalSlot::new(cargo, 26).with_inventory_filter()));
         self.worn_cargo_trial = true;
         true
     }
@@ -211,7 +212,7 @@ impl PlayerScreenHandler {
         true
     }
 
-    fn insert_worn_group(&mut self, stack: &mut ItemStack, range: std::ops::Range<usize>) -> bool {
+    fn insert_worn_group(&self, stack: &mut ItemStack, range: std::ops::Range<usize>) -> bool {
         let before = stack.item_count;
         // The released worn inventory tries all matching compatible stacks
         // in the group first, then fills eligible empty slots in order.
@@ -259,7 +260,7 @@ impl PlayerScreenHandler {
     }
 
     fn move_worn_cargo(
-        &mut self,
+        &self,
         stack: &mut ItemStack,
         source: usize,
         equipment: &EquipmentSlot,

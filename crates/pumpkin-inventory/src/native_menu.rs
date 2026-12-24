@@ -349,7 +349,9 @@ impl Inventory for WornCargoInventory {
     }
 }
 
-/// Exact private trial output. The live owner item has NOT been rewritten.
+/// Exact private trial output.
+///
+/// The live owner item has NOT been rewritten.
 /// The caller must validate the physical shell, grid, native craft receipts,
 /// cursor, player and real drop plan in one journal before any publication.
 pub struct WornCargoProposal {
@@ -361,7 +363,7 @@ pub struct WornCargoProposal {
     pub crafts: CraftReceipts,
 }
 
-/// Actual native PlayerScreenHandler trial with the real 46 base slots and 27
+/// Actual native `PlayerScreenHandler` trial with the real 46 base slots and 27
 /// extra owner cargo slots. Never install this shadow as the live payer.
 pub struct WornCargoTrial {
     inner: PlayerScreenHandler,
@@ -520,7 +522,7 @@ impl WornCargoTrial {
         }
     }
 
-    /// Materialize the native RecipeBook's whole checked placement quote
+    /// Materialize the native `RecipeBook`'s whole checked placement quote
     /// only in this private trial. No result was taken, and there is no
     /// independent cargo/owner edit or effect. The caller must journal it.
     pub fn recipe_book_proposal(
