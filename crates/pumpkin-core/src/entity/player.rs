@@ -1100,7 +1100,7 @@ fn next_native_screen_sync_id(sync: &AtomicU8) -> u8 {
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             Some(value % 100 + 1)
         })
-        .expect("native sync allocation always accepts");
+        .unwrap_or_else(std::convert::identity);
     previous % 100 + 1
 }
 
@@ -8925,12 +8925,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let worn = active
+        active
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .worn_cargo_session_token()
-            .is_some();
-        worn
+            .is_some()
     }
 
     /// Finish only the actual acknowledged private owner while still in its
@@ -8966,7 +8965,7 @@ impl Player {
     }
 
     /// A delayed screen action must close only the actual acknowledged
-    /// WornCargo token and sync, not an unrelated screen with a reused ID.
+    /// `WornCargo` token and sync, not an unrelated screen with a reused ID.
     pub fn close_acknowledged_worn_cargo(
         &self,
         token: [u8; 16],
@@ -9084,7 +9083,7 @@ impl Player {
         }
     }
 
-    /// The caller holds menu_cursor_transition. Move only the same closed
+    /// The caller holds `menu_cursor_transition`. Move only the same closed
     /// native instance's actual retained cursor, and never copy cargo.
     fn restore_closed_view(&self, current: &SharedScreenHandler, worn: bool) -> bool {
         let player_screen_handler: SharedScreenHandler = self.player_screen_handler.clone();
@@ -9274,10 +9273,62 @@ impl Player {
         Some((sync, grid, epoch))
     }
 
+    // Pure pre-admission: read the same physical player, world and native
+    // durable-save authority before the existing external open listener.
+    fn worn_cargo_open_context(
+        &self,
+        sync: u8,
+        reservation_epoch: u64,
+        expected_grid_len: usize,
+    ) -> Option<(Arc<World>, Arc<Server>, Arc<Self>)> {
+        if self.as_java().is_none()
+            || self.is_connectionless_actor()
+            || self.is_creative()
+            || self.is_spectator()
+            || !self.living_entity.is_alive()
+            || self.has_unclaimed_paid_crafting()
+            || sync == 0
+            || expected_grid_len != 4
+            || !matches_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, reservation_epoch)
+        {
+            return None;
+        }
+        let world = self.world();
+        let server = world.server.upgrade()?;
+        if !server.player_data_storage.durable_menu_available(self)
+            || server.player_data_storage.save_root()
+                != Some(world.level.level_folder.root_folder.as_path())
+        {
+            return None;
+        }
+        let player = world
+            .get_player_by_uuid(self.gameprofile.id)
+            .filter(|actual| std::ptr::eq(actual.as_ref(), self))?;
+        Some((world, server, player))
+    }
+
+    fn same_worn_cargo_grid(a: &[ItemStack], b: &[ItemStack]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.are_equal(right))
+    }
+
+    fn migrate_worn_cargo_cursor(base: &dyn ScreenHandler, target: &dyn ScreenHandler) {
+        let mut from = base
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut to = target
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *to = std::mem::replace(&mut *from, ItemStack::EMPTY.clone());
+    }
+
     /// Install only the actual acknowledged Java-owned 73-slot player view.
     /// The host's verified pending offer owns its unique token, expected
     /// physical owner and exact tag-generation lease. No ordinary open
-    /// packet or generic ChestMenu is used for this distinct native layout.
+    /// packet or generic `ChestMenu` is used for this distinct native layout.
     ///
     /// Queue the accepted custom descriptor before 73-slot native content.
     /// Refusal leaves the base grid and cursor exactly untouched.
@@ -9290,31 +9341,8 @@ impl Player {
         screen: SharedScreenHandler,
         announce: impl FnOnce() -> bool,
     ) -> bool {
-        if self.as_java().is_none()
-            || self.is_connectionless_actor()
-            || self.is_creative()
-            || self.is_spectator()
-            || !self.living_entity.is_alive()
-            || self.has_unclaimed_paid_crafting()
-            || sync == 0
-            || expected_grid.len() != 4
-            || !matches_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, reservation_epoch)
-        {
-            return false;
-        }
-        let world = self.world();
-        let Some(server) = world.server.upgrade() else {
-            return false;
-        };
-        if !server.player_data_storage.durable_menu_available(self)
-            || server.player_data_storage.save_root()
-                != Some(world.level.level_folder.root_folder.as_path())
-        {
-            return false;
-        }
-        let Some(player) = world
-            .get_player_by_uuid(self.gameprofile.id)
-            .filter(|actual| std::ptr::eq(actual.as_ref(), self))
+        let Some((world, server, player)) =
+            self.worn_cargo_open_context(sync, reservation_epoch, expected_grid.len())
         else {
             return false;
         };
@@ -9362,18 +9390,16 @@ impl Player {
             .player_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut target = screen
+        let target_screen = screen.clone();
+        let mut target = target_screen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let actual = base.crafting_grid();
         let Some(projected) = target.journaled_player_grid() else {
             return false;
         };
-        let same = |a: &[ItemStack], b: &[ItemStack]| {
-            a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.are_equal(right))
-        };
-        if !same(&actual, expected_grid)
-            || !same(&projected, expected_grid)
+        if !Self::same_worn_cargo_grid(&actual, expected_grid)
+            || !Self::same_worn_cargo_grid(&projected, expected_grid)
             || target.sync_id() != sync
             || target.window_type().is_some()
             || target.get_behaviour().slots.len() != 73
@@ -9401,27 +9427,15 @@ impl Player {
         // unscoped cursor packet after the actual 73-slot owner acquires it.
         base.get_behaviour_mut().cursor_sync_suspended = true;
         assert!(base.detach_grid_for_worn_cargo(expected_grid));
-        {
-            let mut from = base
-                .get_behaviour()
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut to = target
-                .get_behaviour()
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *to = std::mem::replace(&mut *from, ItemStack::EMPTY.clone());
-        }
+        Self::migrate_worn_cargo_cursor(&*base, &*target);
         drop(base);
         *self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen;
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
-        self.track_paid_crafting_screen(&screen);
+        self.track_paid_crafting_screen(&target_screen);
         // ACCEPT is already ahead of the actual first native 73-slot content
         // on this very same live Java connection.
         target.add_listener(self.screen_handler_listener.clone());
@@ -11753,11 +11767,8 @@ impl LastSeenMessagesValidator {
         let mut last_seen_entries = Vec::new();
 
         for i in 0..self.last_seen_count {
-            let is_acknowledged = if i / 8 < acknowledged.len() {
-                (acknowledged[i / 8] & (1 << (i % 8))) != 0
-            } else {
-                false
-            };
+            let is_acknowledged =
+                i / 8 < acknowledged.len() && (acknowledged[i / 8] & (1 << (i % 8))) != 0;
 
             let message = self.tracked_messages.get(i).cloned().flatten();
             if is_acknowledged {
