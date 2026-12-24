@@ -937,14 +937,10 @@ impl ItemEntity {
         // comes from the block effects, so it must not be applied a second time.
         // If the item did not move since `entity.tick()` and was not already in fluid,
         // its bounding box occupies the exact same dry blocks.
-        let in_fluid = if moved
+        let in_fluid = (moved
             || entity.touching_water.load(Ordering::Relaxed)
-            || entity.touching_lava.load(Ordering::Relaxed)
-        {
-            !entity.update_fluid_interaction(caller).is_empty()
-        } else {
-            false
-        };
+            || entity.touching_lava.load(Ordering::Relaxed))
+            && !entity.update_fluid_interaction(caller).is_empty();
 
         if in_fluid || entity.velocity.load().sub(&original_velo).length_squared() > 0.01 {
             entity.velocity_dirty.store(true, Ordering::SeqCst);

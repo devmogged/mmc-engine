@@ -337,6 +337,50 @@ impl SlotClickEffect {
     }
 }
 
+/// Exact conserved resource delta of a native craft.
+///
+/// The real matched ingredients are consumed and the actual result/remainders
+/// are produced. Only the native `ResultSlot` emits these; a port never
+/// supplies a recipe receipt.
+#[derive(Clone)]
+pub struct CraftReceipt {
+    pub consumed: Vec<ItemStack>,
+    pub produced: Vec<ItemStack>,
+}
+
+pub struct CraftReceipts {
+    valid: bool,
+    entries: Vec<CraftReceipt>,
+}
+
+impl Default for CraftReceipts {
+    fn default() -> Self {
+        Self {
+            valid: true,
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl CraftReceipts {
+    #[must_use]
+    pub fn checked(&self) -> Option<&[CraftReceipt]> {
+        self.valid.then_some(self.entries.as_slice())
+    }
+
+    fn record(&mut self, receipt: CraftReceipt, exact_result: bool) {
+        if self.entries.len() >= 128
+            || !exact_result
+            || receipt.consumed.is_empty()
+            || receipt.produced.is_empty()
+        {
+            self.valid = false;
+        } else {
+            self.entries.push(receipt);
+        }
+    }
+}
+
 /// Gives the vanilla click handler either the live inventory or a trial inventory.
 pub enum SlotClickEffects<'a> {
     Immediate,
@@ -344,20 +388,36 @@ pub enum SlotClickEffects<'a> {
         inventory: &'a Arc<PlayerInventory>,
         effects: &'a mut Vec<SlotClickEffect>,
     },
+    /// A private actual player crafting trial. The recipient must validate
+    /// the native receipts with the complete grid/player/cursor/cargo images.
+    StagedCrafting {
+        inventory: &'a Arc<PlayerInventory>,
+        effects: &'a mut Vec<SlotClickEffect>,
+        crafts: &'a mut CraftReceipts,
+    },
 }
 
 impl SlotClickEffects<'_> {
-    fn inventory(&self, player: &dyn InventoryPlayer) -> Arc<PlayerInventory> {
+    pub(crate) fn inventory(&self, player: &dyn InventoryPlayer) -> Arc<PlayerInventory> {
         match self {
             Self::Immediate => player.get_inventory(),
-            Self::Staged { inventory, .. } => Arc::clone(inventory),
+            Self::Staged { inventory, .. } | Self::StagedCrafting { inventory, .. } => {
+                Arc::clone(inventory)
+            }
         }
     }
 
-    fn drop_item(&mut self, player: &dyn InventoryPlayer, stack: ItemStack, retain: bool) {
+    pub(crate) fn drop_item(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        stack: ItemStack,
+        retain: bool,
+    ) {
         match self {
             Self::Immediate => player.drop_item(stack, retain),
-            Self::Staged { effects, .. } => effects.push(SlotClickEffect::Drop(stack, retain)),
+            Self::Staged { effects, .. } | Self::StagedCrafting { effects, .. } => {
+                effects.push(SlotClickEffect::Drop(stack, retain));
+            }
         }
     }
 
@@ -374,11 +434,50 @@ impl SlotClickEffects<'_> {
         }
     }
 
-    fn equipment(&mut self, player: &dyn InventoryPlayer, slot: &EquipmentSlot, stack: &ItemStack) {
+    pub(crate) fn equipment(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        slot: &EquipmentSlot,
+        stack: &ItemStack,
+    ) {
         match self {
             Self::Immediate => player.enqueue_equipment_change(slot, stack),
-            Self::Staged { effects, .. } => {
+            Self::Staged { effects, .. } | Self::StagedCrafting { effects, .. } => {
                 effects.push(SlotClickEffect::Equipment(slot.clone(), stack.clone()));
+            }
+        }
+    }
+}
+
+impl SlotClickEffects<'_> {
+    pub(crate) const fn is_staged(&self) -> bool {
+        matches!(self, Self::Staged { .. } | Self::StagedCrafting { .. })
+    }
+
+    pub(crate) fn record_craft(&mut self, receipt: CraftReceipt, exact_result: bool) {
+        if let Self::StagedCrafting { crafts, .. } = self {
+            crafts.record(receipt, exact_result);
+        }
+    }
+
+    /// Craft statistics and actual result notification follow the successful
+    /// native proposal, not a shadow-grid mutation that may later refuse.
+    pub(crate) fn recipe_taken(&mut self, player: &dyn InventoryPlayer, stack: &ItemStack) {
+        let grant = |player: &dyn InventoryPlayer, stack: &ItemStack| {
+            player.increment_stat(
+                StatisticCategory::Crafted,
+                i32::from(stack.item.id),
+                i32::from(stack.item_count),
+            );
+            player.on_recipe_crafted(stack);
+        };
+        match self {
+            Self::Immediate => grant(player, stack),
+            Self::Staged { effects, .. } | Self::StagedCrafting { effects, .. } => {
+                let stack = stack.clone();
+                effects.push(SlotClickEffect::ItemAction(Arc::new(move |player| {
+                    grant(player, &stack);
+                })));
             }
         }
     }
@@ -457,6 +556,35 @@ fn stack_interactions_check_both_outputs_and_the_destination_slot() {
     assert!(!change.fits(&normal));
 }
 
+/// Exact server-side native gesture preimage before blocking inventory listeners.
+///
+/// A paid worn view may not substitute a changed physical item, cursor, result,
+/// grid, or cargo after those listeners return. This is not a client-provided
+/// stack image or an additional public port API.
+pub struct WornClickBefore {
+    pub player: crate::native_menu::PlayerSnapshot,
+    pub grid: Vec<ItemStack>,
+    pub cargo: Vec<ItemStack>,
+    pub cursor: ItemStack,
+    pub preview: ItemStack,
+    pub revision: i32,
+    pub recipe_revision: u64,
+    pub epoch: u64,
+}
+
+/// Native `RecipeBook` placement quote for a negotiated private inventory.
+///
+/// Ordinary placement still uses the existing native planner. An extension
+/// must settle the exact ordered input and player before/after images instead
+/// of allowing a shadow-grid write.
+pub struct WornRecipeBookPlan<'a> {
+    pub player_before: &'a [ItemStack],
+    pub grid_before: &'a [ItemStack],
+    pub placement: Option<crate::crafting::recipe_placement::Placement>,
+    pub recipe_id: Option<&'a str>,
+    pub revision: Option<u64>,
+}
+
 /// The main trait for container screen handlers.
 ///
 /// Screen handlers manage the server-side state of container UIs like chests,
@@ -496,6 +624,46 @@ pub trait ScreenHandler: Send + Sync {
     /// Gets the sync ID for this screen handler.
     fn sync_id(&self) -> u8 {
         self.get_behaviour().sync_id
+    }
+
+    /// Only the actual acknowledged private player extension carries
+    /// this unique connection/view token. Ordinary screens are not tagged.
+    fn worn_cargo_session_token(&self) -> Option<[u8; 16]> {
+        None
+    }
+
+    /// Capture the actual negotiated private player's complete gesture
+    /// before real blocking inventory listeners. Ordinary screens retain
+    /// their existing Java click semantics.
+    fn worn_click_before(
+        &self,
+        _player: &dyn InventoryPlayer,
+        _revision: i32,
+    ) -> Option<WornClickBefore> {
+        None
+    }
+
+    /// Settle exactly the one pre-event native gesture. Refused gestures
+    /// must not install client-predicted slot hashes as authoritative state.
+    fn on_worn_slot_click(
+        &mut self,
+        _slot: i32,
+        _button: i32,
+        _action: SlotActionType,
+        _player: &dyn InventoryPlayer,
+        _before: &WornClickBefore,
+    ) -> bool {
+        false
+    }
+
+    /// Settle only an actual native recipe-book quote while this screen is
+    /// current and locked. Ordinary screens do not implement this path.
+    fn settle_worn_recipe_book(
+        &mut self,
+        _player: &dyn InventoryPlayer,
+        _plan: WornRecipeBookPlan<'_>,
+    ) -> bool {
+        false
     }
 
     /// Checks if the player can use this container.
@@ -813,7 +981,7 @@ pub trait ScreenHandler: Send + Sync {
     /// Checks if the cursor stack needs to be synced.
     fn check_cursor_stack_updates(&mut self) {
         let behaviour = self.get_behaviour_mut();
-        if !behaviour.disable_sync {
+        if !behaviour.disable_sync && !behaviour.cursor_sync_suspended {
             let cursor_stack = behaviour
                 .cursor_stack
                 .lock()
@@ -892,6 +1060,37 @@ pub trait ScreenHandler: Send + Sync {
     /// Must be implemented by concrete screen handlers to define
     /// where items go when shift-clicked from specific slots.
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack;
+
+    /// A transactional player menu can defer native crafting/equipment/drop
+    /// effects. Existing ordinary handlers retain their established behavior.
+    fn quick_move_with_effects(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        slot_index: i32,
+        _effects: &mut SlotClickEffects<'_>,
+    ) -> ItemStack {
+        self.quick_move(player, slot_index)
+    }
+
+    /// An appended owner-backed player trial must never accept an ordinary
+    /// unjournaled immediate click.
+    fn allows_immediate_slot_click(&self) -> bool {
+        true
+    }
+
+    /// An explicitly tracked, journaled owner-backed player menu may expose
+    /// its actual ordered live crafting grid for ordinary player-file recovery.
+    /// The shadow trial alone never advertises this persistent owner.
+    fn journaled_player_grid(&self) -> Option<Vec<ItemStack>> {
+        None
+    }
+
+    /// A closing, explicitly tracked owner screen may move unpaid-for-return
+    /// grid ingredients to the existing native recovery buffer when durable
+    /// settlement was refused. Never include a cargo shadow or result preview.
+    fn take_unsettled_journaled_grid(&mut self) -> Option<Vec<ItemStack>> {
+        None
+    }
 
     /// Handles a button click event (e.g., enchantment selection, beacon effects).
     fn on_button_click(&mut self, _player: &dyn InventoryPlayer, _button_id: i32) -> bool {
@@ -1075,6 +1274,9 @@ pub trait ScreenHandler: Send + Sync {
         player: &dyn InventoryPlayer,
         effects: &mut SlotClickEffects<'_>,
     ) {
+        if !effects.is_staged() && !self.allows_immediate_slot_click() {
+            return;
+        }
         if action_type == SlotActionType::PickupAll && button == 0 {
             let behavior = self.get_behaviour_mut();
             let mut cursor_stack = behavior
@@ -1097,10 +1299,11 @@ pub trait ScreenHandler: Send + Sync {
                     continue;
                 }
 
-                let taken_stack = slot.safe_take(
+                let taken_stack = slot.safe_take_with_effects(
                     item_stack.item_count.min(to_pick_up),
                     cursor_stack.get_max_stack_size() - cursor_stack.item_count,
                     player,
+                    effects,
                 );
                 to_pick_up -= taken_stack.item_count;
                 cursor_stack.increment(taken_stack.item_count);
@@ -1225,14 +1428,19 @@ pub trait ScreenHandler: Send + Sync {
                             .get_cloned_stack()
                             .are_items_and_components_equal(&prev_stack)
                         {
-                            let drop_stack = slot.safe_take(prev_stack.item_count, u8::MAX, player);
+                            let drop_stack = slot.safe_take_with_effects(
+                                prev_stack.item_count,
+                                u8::MAX,
+                                player,
+                                effects,
+                            );
                             if drop_stack.is_empty() {
                                 break;
                             }
                             effects.drop_taken_item(player, slot.as_ref(), drop_stack);
                         }
                     } else {
-                        let drop_stack = slot.safe_take(1, u8::MAX, player);
+                        let drop_stack = slot.safe_take_with_effects(1, u8::MAX, player, effects);
                         if !drop_stack.is_empty() {
                             effects.drop_taken_item(player, slot.as_ref(), drop_stack);
                         }
@@ -1310,7 +1518,7 @@ pub trait ScreenHandler: Send + Sync {
                     return;
                 }
 
-                let mut moved_stack = self.quick_move(player, slot_index);
+                let mut moved_stack = self.quick_move_with_effects(player, slot_index, effects);
 
                 while !moved_stack.is_empty()
                     && ItemStack::are_items_and_components_equal(
@@ -1318,7 +1526,7 @@ pub trait ScreenHandler: Send + Sync {
                         &moved_stack,
                     )
                 {
-                    moved_stack = self.quick_move(player, slot_index);
+                    moved_stack = self.quick_move_with_effects(player, slot_index, effects);
                 }
             } else {
                 // Pickup
@@ -1362,7 +1570,8 @@ pub trait ScreenHandler: Send + Sync {
                     if let Some(action) = change.after_commit {
                         match effects {
                             SlotClickEffects::Immediate => action(player),
-                            SlotClickEffects::Staged { effects, .. } => {
+                            SlotClickEffects::Staged { effects, .. }
+                            | SlotClickEffects::StagedCrafting { effects, .. } => {
                                 effects.push(SlotClickEffect::ItemAction(action));
                             }
                         }
@@ -1386,7 +1595,7 @@ pub trait ScreenHandler: Send + Sync {
                                 .map_or(0, |b| b.max_amount_to_add(&slot_stack));
                             if max_to_add > 0 {
                                 let mut taken =
-                                    slot.safe_take(slot_stack.item_count, max_to_add, player);
+                                    slot.safe_take_with_effects(slot_stack.item_count, max_to_add, player, effects);
                                 if !taken.is_empty()
                                     && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                                 {
@@ -1536,7 +1745,7 @@ pub trait ScreenHandler: Send + Sync {
                         if let Some(taken) = taken {
                             // Reverse order of operations, shouldn't affect anything
                             *cursor_stack = taken.clone();
-                            slot.on_take_item(player, &taken);
+                            slot.on_take_item_with_effects(player, &taken, effects);
 
                             if self.window_type().is_none() && (5..9).contains(&slot_index) {
                                 let equipment_slot = cursor_stack
@@ -1607,7 +1816,7 @@ pub trait ScreenHandler: Send + Sync {
 
                         if let Some(taken) = taken {
                             cursor_stack.increment(taken.item_count);
-                            slot.on_take_item(player, &taken);
+                            slot.on_take_item_with_effects(player, &taken, effects);
                         }
                     }
                 }
@@ -1631,7 +1840,7 @@ pub trait ScreenHandler: Send + Sync {
                     if can_grab && source_slot.can_take_items(player) {
                         player_inventory.set_stack(button as usize, source_stack.clone());
                         source_slot.set_stack(ItemStack::EMPTY.clone());
-                        source_slot.on_take_item(player, &source_stack);
+                        source_slot.on_take_item_with_effects(player, &source_stack, effects);
                     }
                 } else if can_put
                     && source_stack.is_empty()
@@ -1654,7 +1863,7 @@ pub trait ScreenHandler: Send + Sync {
                     if button_stack.item_count > max_count {
                         source_slot.set_stack(button_stack.split(max_count));
                         player_inventory.set_stack(button as usize, button_stack);
-                        source_slot.on_take_item(player, &source_stack);
+                        source_slot.on_take_item_with_effects(player, &source_stack, effects);
 
                         let mut displaced_stack = source_stack;
                         player_inventory.insert_stack_anywhere(&mut displaced_stack);
@@ -1664,7 +1873,7 @@ pub trait ScreenHandler: Send + Sync {
                     } else {
                         player_inventory.set_stack(button as usize, source_stack.clone());
                         source_slot.set_stack(button_stack);
-                        source_slot.on_take_item(player, &source_stack);
+                        source_slot.on_take_item_with_effects(player, &source_stack, effects);
                     }
                 }
             }
@@ -1726,6 +1935,10 @@ pub struct ScreenHandlerBehaviour {
     pub revision: AtomicU32,
     /// Whether sync is temporarily disabled (for batch operations).
     pub disable_sync: bool,
+    /// A retired native base inventory may still sync its real player slots,
+    /// but the Java cursor-only packet has NO window ID. Only the currently
+    /// negotiated owner view may publish that global cursor until native close.
+    pub cursor_sync_suspended: bool,
     /// Container properties (furnace progress, enchantment levels, etc.).
     pub properties: Vec<ScreenProperty>,
     /// Tracked property values for detecting changes.
@@ -1770,6 +1983,7 @@ impl ScreenHandlerBehaviour {
             previous_cursor_stack: TrackedStack::EMPTY,
             revision: AtomicU32::new(0),
             disable_sync: false,
+            cursor_sync_suspended: false,
             properties: Vec::new(),
             tracked_property_values: Vec::new(),
             window_type,
@@ -1780,7 +1994,7 @@ impl ScreenHandlerBehaviour {
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    pub(crate) const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 

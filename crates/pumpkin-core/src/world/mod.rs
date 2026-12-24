@@ -8163,6 +8163,13 @@ impl World {
         let Ok(_respawn) = player.respawn_in_progress.try_lock() else {
             return;
         };
+        // CRespawn rebuilds the client's player inventory even when its
+        // world and live Player Arc do not change. Retire exactly the custom
+        // paid Worn view (or its outstanding offer) before taking the world
+        // gate, since inventory-close listeners may request a transition.
+        if !player.can_change_world(self, self) || !player.prepare_worn_cargo_respawn() {
+            return;
+        }
         let source_transition = {
             let Ok(transfer) = player.dimension_transfer.try_lock() else {
                 return;
