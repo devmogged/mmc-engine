@@ -3322,6 +3322,7 @@ impl Entity {
                 let chunk_pos = self.chunk_pos.load();
                 if sx != chunk_pos.x || sz != chunk_pos.y {
                     self.chunk_pos.store(Vector2::new(sx, sz));
+                    world.entity_tracker.on_entity_chunk_changed(self.entity_id);
                 }
             }
         }
