@@ -17,11 +17,11 @@ use crate::{
     SimpleInventory,
     entity_equipment::EntityEquipment,
     generic_container_screen_handler::GenericContainerScreenHandler,
-    inventory::Inventory,
-    player::player_inventory::PlayerInventory,
+    inventory::{Clearable, Inventory},
+    player::{player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler},
     screen_handler::{
-        InventoryPlayer, MenuAction, ScreenHandler, ScreenHandlerBehaviour, SlotClickEffect,
-        SlotClickEffects,
+        CraftReceipts, InventoryPlayer, MenuAction, ScreenHandler, ScreenHandlerBehaviour,
+        SlotClickEffect, SlotClickEffects,
     },
     slot::{NormalSlot, Slot},
 };
@@ -158,6 +158,16 @@ impl PlayerSnapshot {
         expected: &Self,
         persist: impl FnOnce(&Self) -> bool,
     ) -> bool {
+        self.commit_projected(inventory, expected, |after| persist(after), None)
+    }
+
+    fn commit_projected(
+        mut self,
+        inventory: &PlayerInventory,
+        expected: &Self,
+        persist: impl FnOnce(&mut Self) -> bool,
+        event: Option<&dyn InventoryPlayer>,
+    ) -> bool {
         let mut equipment = inventory
             .entity_equipment
             .lock()
@@ -178,12 +188,20 @@ impl PlayerSnapshot {
                     .get(slot)
                     .is_none_or(|other| !same_stack(stack, other))
             })
-            || !persist(&self)
+            || !persist(&mut self)
         {
             return false;
         }
+        let changed = event
+            .filter(|_| !self.same_state(expected))
+            .map(|player| (player, self.clone()));
         *main = self.main;
         *equipment = self.equipment;
+        drop(main);
+        drop(equipment);
+        if let Some((player, after)) = changed {
+            player.record_committed_menu_inventory(expected, &after);
+        }
         true
     }
 
@@ -198,13 +216,65 @@ impl PlayerSnapshot {
         player: &dyn InventoryPlayer,
         persist: impl FnOnce(&Self) -> bool,
     ) -> bool {
-        let changed = (!self.same_state(expected)).then(|| self.clone());
-        if !self.commit(inventory, expected, persist) {
+        self.commit_projected(inventory, expected, |after| persist(after), Some(player))
+    }
+
+    /// Allow the persistence callback to install a fully validated owner-item
+    /// afterimage in this same staged player trial. No live slot is mutated
+    /// unless the whole persistence callback accepts, and the inventory event
+    /// observes the final (not the intermediate projected) player.
+    #[must_use]
+    pub fn commit_with_inventory_event_edit(
+        self,
+        inventory: &PlayerInventory,
+        expected: &Self,
+        player: &dyn InventoryPlayer,
+        persist: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        self.commit_projected(inventory, expected, persist, Some(player))
+    }
+
+    /// Compare one physical owner slot in this trial, preserving the item and
+    /// quantity. The caller must validate any allowed component transformation.
+    pub fn replace_owner_slot(
+        &mut self,
+        slot: usize,
+        expected: &ItemStack,
+        replacement: ItemStack,
+    ) -> bool {
+        if expected.is_empty()
+            || expected.item != replacement.item
+            || expected.item_count != replacement.item_count
+        {
             return false;
         }
-        if let Some(after) = changed {
-            player.record_committed_menu_inventory(expected, &after);
+        if let Some(entry) = self.main.get_mut(slot) {
+            if !same_stack(entry, expected) {
+                return false;
+            }
+            *entry = replacement;
+            return true;
         }
+        let Some(equipment) = slot
+            .checked_sub(PlayerInventory::MAIN_SIZE)
+            .and_then(|index| {
+                [
+                    EquipmentSlot::FEET,
+                    EquipmentSlot::LEGS,
+                    EquipmentSlot::CHEST,
+                    EquipmentSlot::HEAD,
+                    EquipmentSlot::OFF_HAND,
+                ]
+                .get(index)
+                .cloned()
+            })
+        else {
+            return false;
+        };
+        if !same_stack(&self.equipment.get(&equipment), expected) {
+            return false;
+        }
+        self.equipment.put(&equipment, replacement);
         true
     }
 
@@ -228,6 +298,323 @@ impl PlayerSnapshot {
             ));
         }
     }
+}
+
+/// A private 27-slot trial with the actual owner's insertion rule. The rule
+/// observes only the native stack; it does not access or mutate live storage.
+pub type WornCargoAdmission = dyn Fn(&ItemStack) -> bool + Send + Sync;
+
+struct WornCargoInventory {
+    inner: SimpleInventory,
+    admits: Arc<WornCargoAdmission>,
+}
+
+impl Clearable for WornCargoInventory {
+    fn clear(&self) {
+        self.inner.clear();
+    }
+}
+
+impl Inventory for WornCargoInventory {
+    fn size(&self) -> usize {
+        self.inner.size()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    fn get_stack(&self, slot: usize) -> ItemStack {
+        self.inner.get_stack(slot)
+    }
+
+    fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.inner.remove_stack(slot)
+    }
+
+    fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        self.inner.remove_stack_specific(slot, amount)
+    }
+
+    fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.inner.set_stack(slot, stack);
+    }
+
+    fn is_valid_slot_for(&self, slot: usize, stack: &ItemStack) -> bool {
+        slot < 27 && (self.admits)(stack)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Exact private trial output. The live owner item has NOT been rewritten.
+/// The caller must validate the physical shell, grid, native craft receipts,
+/// cursor, player and real drop plan in one journal before any publication.
+pub struct WornCargoProposal {
+    pub player: PlayerSnapshot,
+    pub grid: Vec<ItemStack>,
+    pub cargo: Vec<ItemStack>,
+    pub cursor: ItemStack,
+    pub effects: Vec<SlotClickEffect>,
+    pub crafts: CraftReceipts,
+}
+
+/// Actual native PlayerScreenHandler trial with the real 46 base slots and 27
+/// extra owner cargo slots. Never install this shadow as the live payer.
+pub struct WornCargoTrial {
+    inner: PlayerScreenHandler,
+    player: Arc<PlayerInventory>,
+    cargo: Arc<WornCargoInventory>,
+}
+
+impl WornCargoTrial {
+    pub fn new(
+        sync_id: u8,
+        live: &PlayerInventory,
+        provider: Option<Arc<dyn crate::crafting::recipe_provider::RecipeProvider>>,
+        admits: Arc<WornCargoAdmission>,
+    ) -> Option<Self> {
+        let player = Arc::new(
+            PlayerInventory::new(
+                Arc::new(Mutex::new(EntityEquipment::new())),
+                Arc::clone(&live.equipment_slots),
+            )
+            .with_equipment_profile(live.equipment_profile().cloned()),
+        );
+        let cargo = Arc::new(WornCargoInventory {
+            inner: SimpleInventory::new(27),
+            admits,
+        });
+        let mut inner = PlayerScreenHandler::new(&player, None, sync_id, provider);
+        if !inner.attach_worn_cargo_trial(cargo.clone()) {
+            return None;
+        }
+        Some(Self {
+            inner,
+            player,
+            cargo,
+        })
+    }
+
+    pub fn project(
+        &mut self,
+        player: &PlayerSnapshot,
+        grid: &[ItemStack],
+        cargo: &[ItemStack],
+        cursor: &ItemStack,
+    ) -> bool {
+        if grid.len() != 4 || cargo.len() != 27 {
+            return false;
+        }
+        player.project(&self.player);
+        if !self.inner.replace_worn_trial_grid(grid) {
+            return false;
+        }
+        self.cargo
+            .inner
+            .stacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from_slice(cargo);
+        *self
+            .inner
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = cursor.clone();
+        true
+    }
+
+    /// Refresh the ordinary native player slots without rewriting the active
+    /// ordered grid/cargo/cursor (and without restarting its result selection).
+    pub fn refresh_player(&self, player: &PlayerSnapshot) {
+        player.project(&self.player);
+    }
+
+    /// The last visible private projection must not silently pay a newer
+    /// externally edited ordinary player slot or selected hotbar index.
+    pub fn matches_live_player(&self, actual: &PlayerSnapshot) -> bool {
+        PlayerSnapshot::capture(&self.player).same_state(actual)
+    }
+
+    pub fn send_content_updates(&mut self) {
+        self.inner.send_content_updates();
+    }
+
+    pub fn sync_state(&mut self) {
+        self.inner.sync_state();
+    }
+
+    pub fn behaviour(&self) -> &ScreenHandlerBehaviour {
+        self.inner.get_behaviour()
+    }
+
+    pub fn behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
+        self.inner.get_behaviour_mut()
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.inner.get_behaviour_mut().drag_slots.clear();
+    }
+
+    /// The real native slot logic stages the entire actual click against a
+    /// previously observed complete projection. On refusal the caller restores
+    /// its beforeimage and cancels drag. A successful no-change drag may retain
+    /// the real native drag state. No effects or inventory publication happen here.
+    pub fn propose(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        slot: i32,
+        button: i32,
+        action: SlotActionType,
+    ) -> Option<WornCargoProposal> {
+        if player.is_spectator()
+            || player.is_creative()
+            || (slot != -999 && !(0..73).contains(&slot))
+        {
+            return None;
+        }
+        let mut effects = Vec::new();
+        let mut crafts = CraftReceipts::default();
+        self.inner.on_slot_click_with_effects(
+            slot,
+            button,
+            action,
+            player,
+            &mut SlotClickEffects::StagedCrafting {
+                inventory: &self.player,
+                effects: &mut effects,
+                crafts: &mut crafts,
+            },
+        );
+        crafts.checked()?;
+        Some(self.capture_proposal(effects, crafts))
+    }
+
+    fn capture_proposal(
+        &self,
+        effects: Vec<SlotClickEffect>,
+        crafts: CraftReceipts,
+    ) -> WornCargoProposal {
+        WornCargoProposal {
+            player: PlayerSnapshot::capture(&self.player),
+            grid: self.inner.crafting_grid(),
+            cargo: self
+                .cargo
+                .inner
+                .stacks
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            cursor: self
+                .inner
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+            effects,
+            crafts,
+        }
+    }
+
+    /// Materialize the native RecipeBook's whole checked placement quote
+    /// only in this private trial. No result was taken, and there is no
+    /// independent cargo/owner edit or effect. The caller must journal it.
+    pub fn recipe_book_proposal(
+        &self,
+        before: &PlayerSnapshot,
+        placement: crate::crafting::recipe_placement::Placement,
+    ) -> Option<WornCargoProposal> {
+        if placement.input.len() != 4 {
+            return None;
+        }
+        let mut player = before.clone();
+        player.main = placement.player.try_into().ok()?;
+        let mut proposal = self.capture_proposal(Vec::new(), CraftReceipts::default());
+        proposal.player = player;
+        proposal.grid = placement.input;
+        Some(proposal)
+    }
+
+    pub fn select_recipe_by_id(&self, id: &str) -> bool {
+        self.inner.select_crafting_recipe_by_id(id)
+    }
+
+    /// A genuine close is a proposal too: its unfinished real crafting grid
+    /// must be returned with the same player journal, not a second untracked
+    /// inventory drop. A worn-owner exit preserves the actual carried cursor.
+    pub fn close_proposal(&mut self, preserve_cursor: bool) -> WornCargoProposal {
+        let mut proposal = self.capture_proposal(Vec::new(), CraftReceipts::default());
+        self.finish_grid_on_close(&mut proposal, preserve_cursor);
+        proposal
+    }
+
+    /// Use after an accepted-looking owner-removal click, before validation
+    /// and publication. All grid refunds and overflow remain proposed only.
+    pub fn finish_grid_on_close(
+        &mut self,
+        proposal: &mut WornCargoProposal,
+        preserve_cursor: bool,
+    ) {
+        proposal.player.project(&self.player);
+        for slot in &mut proposal.grid {
+            let mut remainder = std::mem::replace(slot, ItemStack::EMPTY.clone());
+            if !remainder.is_empty() {
+                self.player.insert_stack_anywhere(&mut remainder);
+                if !remainder.is_empty() {
+                    proposal
+                        .effects
+                        .push(SlotClickEffect::Drop(remainder, false));
+                }
+            }
+        }
+        if !preserve_cursor && !proposal.cursor.is_empty() {
+            // As in NativeMenu::close_transactional, retain a full-inventory
+            // cursor for the base player's real cursor instead of duplicating it.
+            self.player.insert_stack_anywhere(&mut proposal.cursor);
+        }
+        proposal.player = PlayerSnapshot::capture(&self.player);
+    }
+}
+
+#[test]
+fn worn_private_projection_tracks_exact_live_player_and_selection() {
+    use pumpkin_data::item::Item;
+    let gear = [
+        (36, EquipmentSlot::FEET),
+        (37, EquipmentSlot::LEGS),
+        (38, EquipmentSlot::CHEST),
+        (39, EquipmentSlot::HEAD),
+        (40, EquipmentSlot::OFF_HAND),
+    ]
+    .into_iter()
+    .collect();
+    let live = PlayerInventory::new(Arc::new(Mutex::new(EntityEquipment::new())), Arc::new(gear));
+    live.set_stack(0, ItemStack::new(2, &Item::STONE));
+    let mut trial = WornCargoTrial::new(7, &live, None, Arc::new(|_| true)).unwrap();
+    let before = PlayerSnapshot::capture(&live);
+    assert!(trial.project(
+        &before,
+        &vec![ItemStack::EMPTY.clone(); 4],
+        &vec![ItemStack::EMPTY.clone(); 27],
+        ItemStack::EMPTY
+    ));
+    assert!(trial.matches_live_player(&before));
+    live.set_stack(0, ItemStack::new(1, &Item::STONE));
+    let changed = PlayerSnapshot::capture(&live);
+    assert!(!trial.matches_live_player(&changed));
+    trial.refresh_player(&changed);
+    assert!(trial.matches_live_player(&changed));
+    // A real native selection guard excludes another physical selection CAS
+    // until the journal's real before/after slots are decided.
+    let gate = live.try_selection_gate().unwrap();
+    assert!(live.try_selection_gate().is_none());
+    drop(gate);
+    live.set_selected_slot(1);
+    assert!(!trial.matches_live_player(&PlayerSnapshot::capture(&live)));
 }
 
 fn same_stack(left: &ItemStack, right: &ItemStack) -> bool {

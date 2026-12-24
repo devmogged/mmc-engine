@@ -23,7 +23,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use crate::screen_handler::InventoryPlayer;
+use crate::screen_handler::{InventoryPlayer, SlotClickEffects};
 
 use crate::inventory::Inventory;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -67,6 +67,16 @@ pub trait Slot: Send + Sync {
     /// Also see: [`safe_take`]
     fn on_take_item(&self, _player: &dyn InventoryPlayer, _stack: &ItemStack) {
         self.mark_dirty();
+    }
+
+    /// Native staged crafting slots override this to defer actual effects.
+    fn on_take_item_with_effects(
+        &self,
+        player: &dyn InventoryPlayer,
+        stack: &ItemStack,
+        _effects: &mut SlotClickEffects<'_>,
+    ) {
+        self.on_take_item(player, stack);
     }
 
     /// Plugin callback for slot clicks.
@@ -199,6 +209,25 @@ pub trait Slot: Send + Sync {
             self.on_take_item(player, stack);
         }
 
+        stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
+    /// Keep ordinary slot overrides intact for immediate clicks. A staged
+    /// result uses its own shadow grid and deferred take notification.
+    fn safe_take_with_effects(
+        &self,
+        min: u8,
+        max: u8,
+        player: &dyn InventoryPlayer,
+        effects: &mut SlotClickEffects<'_>,
+    ) -> ItemStack {
+        if !effects.is_staged() {
+            return self.safe_take(min, max, player);
+        }
+        let stack = self.try_take_stack_range(min, max, player);
+        if let Some(stack) = &stack {
+            self.on_take_item_with_effects(player, stack, effects);
+        }
         stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 

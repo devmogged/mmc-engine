@@ -29,7 +29,8 @@ use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
 use crate::crafting::crafting_inventory::CraftingInventory;
 use crate::player::player_inventory::PlayerInventory;
 use crate::screen_handler::{
-    InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+    CraftReceipt, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+    SlotClickEffects,
 };
 use crate::slot::{NormalSlot, Slot};
 
@@ -47,7 +48,6 @@ use pumpkin_data::recipes::{
     CRAFTING_RECIPE_IDS, CraftingRecipeTypes, RecipeResultStruct, SpecialCraftingRecipe,
 };
 use pumpkin_data::screen::WindowType;
-use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
@@ -1903,7 +1903,7 @@ impl ResultSlot {
         }
     }
 
-    fn refill_output(&self) -> ItemStack {
+    pub(crate) fn refill_output(&self) -> ItemStack {
         let revision_before = self.recipe_revision();
         let (result, paid) = self.match_recipe().map_or_else(
             || (ItemStack::EMPTY.clone(), false),
@@ -1959,13 +1959,41 @@ impl Slot for ResultSlot {
         self.refill_output();
     }
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
-        player.increment_stat(
-            StatisticCategory::Crafted,
-            stack.item.id as i32,
-            stack.item_count as i32,
-        );
-        player.on_recipe_crafted(stack);
+        self.on_take_item_with_effects(player, stack, &mut SlotClickEffects::Immediate);
+    }
+
+    fn on_take_item_with_effects(
+        &self,
+        player: &dyn InventoryPlayer,
+        stack: &ItemStack,
+        effects: &mut SlotClickEffects<'_>,
+    ) {
+        effects.recipe_taken(player, stack);
         let matched_recipe = self.match_recipe();
+        // A partial shift output may be delivered plus its actual remainder
+        // drop. The native full result, not the accepted prefix, is produced.
+        let mut receipt = effects.is_staged().then(|| {
+            // A conserved paid receipt comes from the exact fresh matched
+            // recipe and its remaining-item function, never an earlier cached
+            // slot preview from another grid or catalog.
+            let output = matched_recipe
+                .as_ref()
+                .map_or_else(|| ItemStack::EMPTY.clone(), RecipeResult::to_item_stack);
+            let exact = matched_recipe
+                .as_ref()
+                .is_some_and(|recipe| !recipe.paid_preview)
+                && !output.is_empty()
+                && output.are_items_and_components_equal(stack)
+                && stack.item_count > 0
+                && stack.item_count <= output.item_count;
+            (
+                CraftReceipt {
+                    consumed: Vec::new(),
+                    produced: vec![output],
+                },
+                exact,
+            )
+        });
         for i in 0..self.inventory.size() {
             let ingredient = self.inventory.get_stack(i);
             if ingredient.is_empty() {
@@ -1975,6 +2003,12 @@ impl Slot for ResultSlot {
                 .as_ref()
                 .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
                 .or_else(|| ingredient.crafting_remainder());
+            if let Some((receipt, _)) = receipt.as_mut() {
+                receipt.consumed.push(ingredient.copy_with_count(1));
+                if let Some(remainder) = &remainder {
+                    receipt.produced.push(remainder.clone());
+                }
+            }
             self.inventory.remove_stack_specific(i, 1);
             let Some(remainder) = remainder else {
                 continue;
@@ -1989,10 +2023,16 @@ impl Slot for ResultSlot {
                 self.inventory.set_stack(i, merged);
             } else {
                 let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
-                    player.drop_item(leftover, false);
+                if !effects
+                    .inventory(player)
+                    .insert_stack_anywhere(&mut leftover)
+                {
+                    effects.drop_item(player, leftover, false);
                 }
             }
+        }
+        if let Some((receipt, exact)) = receipt {
+            effects.record_craft(receipt, exact);
         }
         self.mark_dirty();
     }
