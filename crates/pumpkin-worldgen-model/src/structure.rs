@@ -1277,7 +1277,7 @@ mod runtime {
             }
             // The weighted structure order uses a positive signed i32 random
             // bound, so reject invalid weights before publishing a registry.
-            let mut total_weight = 0_i32;
+            let mut total_weight: i32 = 0;
             for entry in &self.structures {
                 if entry.weight == 0 {
                     return Err(format!(
