@@ -475,6 +475,79 @@ impl GenerationBlockMap {
         })
     }
 
+    /// Bulk-replaces every non-air, non-liquid block in `section_idx` with `target_id`.
+    /// Returns `true` if handled in-place, or `false` if the caller should fall back per-block.
+    fn replace_solid_in_section(
+        &mut self,
+        section_idx: usize,
+        default_block_id: BlockStateId,
+        default_is_solid: bool,
+        target_id: BlockStateId,
+    ) -> bool {
+        let Some(section) = self.sections.get_mut(section_idx) else {
+            return false;
+        };
+        match section {
+            GenerationSection::Air => true,
+            GenerationSection::Uniform(fill) => {
+                if *fill == BlockStateId::AIR || *fill == target_id {
+                    return true;
+                }
+                if !(default_is_solid && *fill == default_block_id) {
+                    let s = fill.to_state();
+                    if s.is_air() || s.is_liquid() {
+                        return true;
+                    }
+                }
+                *fill = target_id;
+                true
+            }
+            GenerationSection::Compact(cells) => {
+                let Some(c_target) = CompactBlockStateId::try_from_state(target_id) else {
+                    return false;
+                };
+                let c_default = if default_is_solid {
+                    CompactBlockStateId::try_from_state(default_block_id)
+                } else {
+                    None
+                };
+                for cell in cells.iter_mut() {
+                    let cur = *cell;
+                    if cur == CompactBlockStateId::AIR || cur == c_target {
+                        continue;
+                    }
+                    if Some(cur) == c_default {
+                        *cell = c_target;
+                        continue;
+                    }
+                    let s = cur.widen().to_state();
+                    if !s.is_air() && !s.is_liquid() {
+                        *cell = c_target;
+                    }
+                }
+                true
+            }
+            GenerationSection::Wide(cells) => {
+                for cell in cells.iter_mut() {
+                    let cur = *cell;
+                    if cur == BlockStateId::AIR || cur == target_id {
+                        continue;
+                    }
+                    if default_is_solid && cur == default_block_id {
+                        *cell = target_id;
+                        continue;
+                    }
+                    let s = cur.to_state();
+                    if !s.is_air() && !s.is_liquid() {
+                        *cell = target_id;
+                    }
+                }
+                true
+            }
+            GenerationSection::Packed4(_) | GenerationSection::Indexed8 { .. } => false,
+        }
+    }
+
     #[inline]
     fn set_if_changed(&mut self, index: usize, state: BlockStateId) -> bool {
         let section = &mut self.sections[index / BlockPalette::VOLUME];
@@ -2549,6 +2622,18 @@ impl ProtoChunk {
         let has_frozen_ocean = surface_biomes.contains_biome(Biome::FROZEN_OCEAN.id)
             || surface_biomes.contains_biome(Biome::DEEP_FROZEN_OCEAN.id);
         let check_column_biome = has_eroded_badlands || has_frozen_ocean;
+        let uses_prelim = compiled_rule.uses_preliminary_surface();
+        let fast_below_prelim = uses_prelim
+            && native_surface_rules.is_none()
+            && !compiled_rule.below_prelim_uses_column_state();
+        let defer_below_prelim = fast_below_prelim && !has_frozen_ocean;
+        let (below_min_y, below_max_y) = compiled_rule.below_prelim_bounds();
+        let (below_no_vein_min_y, below_no_vein_max_y) =
+            compiled_rule.below_prelim_no_vein_bounds();
+        let mut deferred_below = [(i32::MIN, i16::MIN); 256];
+        let mut min_deferred_start = i32::MAX;
+        let mut min_deferred_hm = i16::MAX;
+        let mut any_deferred = false;
 
         for local_x in 0..16 {
             for local_z in 0..16 {
@@ -2584,16 +2669,6 @@ impl ProtoChunk {
 
                 context.init_horizontal(x, z);
 
-                let uses_prelim = compiled_rule.uses_preliminary_surface();
-                // Once `y < prelim_y`, the strictly-decreasing loop never returns above
-                // `prelim_y`, so `uses_ceiling` above `prelim_y` does not block the fast path
-                // when `below_prelim_root` uses no column state (Floor or Ceiling).
-                let fast_below_prelim = uses_prelim
-                    && native_surface_rules.is_none()
-                    && !compiled_rule.below_prelim_uses_column_state();
-                let (below_min_y, below_max_y) = compiled_rule.below_prelim_bounds();
-                let (below_no_vein_min_y, below_no_vein_max_y) =
-                    compiled_rule.below_prelim_no_vein_bounds();
                 let mut prelim_y: Option<i32> = None;
                 let mut below_prelim_start: Option<i32> = None;
                 let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
@@ -2723,7 +2798,17 @@ impl ProtoChunk {
                         }
                     }
                 }
-                if let Some(start_y) = below_prelim_start {
+                if defer_below_prelim {
+                    if let Some(start_y) = below_prelim_start {
+                        let col = (local_x * 16 + local_z) as usize;
+                        deferred_below[col] = (start_y, min_hm);
+                        min_deferred_start = min_deferred_start.min(start_y);
+                        min_deferred_hm = min_deferred_hm.min(min_hm);
+                        any_deferred = true;
+                    } else {
+                        min_deferred_start = i32::MIN;
+                    }
+                } else if let Some(start_y) = below_prelim_start {
                     let (col_vein_mask, vein_min_y, vein_max_y) =
                         context.vein_context.as_deref().map_or((0u128, 0, 0), |vc| {
                             (
@@ -2824,6 +2909,183 @@ impl ProtoChunk {
                         settings.sea_level,
                         &random_config.base_random_deriver,
                     );
+                }
+            }
+        }
+
+        if any_deferred {
+            let (any_vein_mask, vein_min_y, vein_max_y) =
+                context.vein_context.as_deref().map_or((0u128, 0, 0), |vc| {
+                    let mut mask = 0u128;
+                    for lx in 0..16 {
+                        for lz in 0..16 {
+                            mask |= vc.col_mask(lx, lz);
+                        }
+                    }
+                    (
+                        mask,
+                        vc.volume.min_block_y,
+                        vc.volume.min_block_y + vc.volume.size_y as i32,
+                    )
+                });
+            let mut handled_sections = 0u64;
+            let num_sections = (self.height() as usize / 16).min(64);
+            if min_deferred_start != i32::MIN && min_deferred_hm != i16::MIN {
+                for sy in 0..num_sections {
+                    let sec_y_lo = min_y_i32 + (sy as i32) * 16;
+                    let sec_y_hi = sec_y_lo + 15;
+                    if sec_y_hi > min_deferred_start || (sec_y_hi as i16) >= min_deferred_hm {
+                        continue;
+                    }
+                    if any_vein_mask != 0 && sec_y_hi >= vein_min_y && sec_y_lo < vein_max_y {
+                        let lo_y = sec_y_lo.max(vein_min_y);
+                        let hi_y = sec_y_hi.min(vein_max_y - 1);
+                        let shift = (lo_y - vein_min_y) as u32;
+                        let width = (hi_y - lo_y + 1) as u32;
+                        let sec_mask = ((1u128 << width) - 1) << shift;
+                        if (any_vein_mask & sec_mask) != 0 {
+                            continue;
+                        }
+                    }
+                    let first = compiled_rule.below_prelim_no_vein_action(sec_y_lo);
+                    let BelowPrelimYAction::Const(target_state) = first else {
+                        continue;
+                    };
+                    if target_state.is_air()
+                        || target_state.is_liquid()
+                        || target_state.is_waterlogged()
+                    {
+                        continue;
+                    }
+                    let mut uniform_action = true;
+                    for by in (sec_y_lo + 1)..=sec_y_hi {
+                        match compiled_rule.below_prelim_no_vein_action(by) {
+                            BelowPrelimYAction::Const(st) if st.id == target_state.id => {}
+                            _ => {
+                                uniform_action = false;
+                                break;
+                            }
+                        }
+                    }
+                    if uniform_action
+                        && self.flat_block_map.replace_solid_in_section(
+                            sy,
+                            default_block_id,
+                            default_is_solid,
+                            target_state.id,
+                        )
+                    {
+                        handled_sections |= 1u64 << sy;
+                    }
+                }
+            }
+
+            for local_x in 0..16 {
+                for local_z in 0..16 {
+                    let col = (local_x * 16 + local_z) as usize;
+                    let (start_y, mut min_hm) = deferred_below[col];
+                    if start_y == i32::MIN {
+                        continue;
+                    }
+                    let x = start_x + local_x;
+                    let z = start_z + local_z;
+                    let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
+                    let col_vein_mask = context
+                        .vein_context
+                        .as_deref()
+                        .map_or(0u128, |vc| vc.col_mask(local_x, local_z));
+                    let (hi, lo) = if col_vein_mask == 0 {
+                        (
+                            start_y.min(below_no_vein_max_y),
+                            min_y_i32.max(below_no_vein_min_y),
+                        )
+                    } else {
+                        (start_y.min(below_max_y), min_y_i32.max(below_min_y))
+                    };
+                    if lo > hi {
+                        continue;
+                    }
+                    context.init_horizontal(x, z);
+                    let mut by = hi;
+                    while by >= lo {
+                        let sy = ((by - min_y_i32) >> 4) as u32;
+                        if sy < 64 && (handled_sections & (1u64 << sy)) != 0 {
+                            by = min_y_i32 + (sy as i32) * 16 - 1;
+                            continue;
+                        }
+                        let vein_active = col_vein_mask != 0
+                            && by >= vein_min_y
+                            && by < vein_max_y
+                            && ((col_vein_mask >> (by - vein_min_y) as u32) & 1) != 0;
+                        let action = if vein_active {
+                            compiled_rule.below_prelim_action(by)
+                        } else {
+                            compiled_rule.below_prelim_no_vein_action(by)
+                        };
+                        if matches!(action, BelowPrelimYAction::None) {
+                            by -= 1;
+                            continue;
+                        }
+                        let state_id = self.get_block_state_raw(local_x, by - min_y_i32, local_z);
+                        if state_id == BlockStateId::AIR {
+                            by -= 1;
+                            continue;
+                        }
+                        if !(default_is_solid && state_id == default_block_id) {
+                            let state = state_id.to_state();
+                            if state.is_air() || state.is_liquid() {
+                                by -= 1;
+                                continue;
+                            }
+                        }
+                        let new_state = match action {
+                            BelowPrelimYAction::None => {
+                                by -= 1;
+                                continue;
+                            }
+                            BelowPrelimYAction::Const(state) => Some(state),
+                            BelowPrelimYAction::Dynamic => {
+                                context.init_vertical(1, 1, by, i32::MIN);
+                                if vein_active {
+                                    compiled_rule.eval_below_prelim(
+                                        self,
+                                        &mut context,
+                                        surface_height_estimate_sampler,
+                                    )
+                                } else {
+                                    compiled_rule.eval_below_prelim_no_vein(
+                                        self,
+                                        &mut context,
+                                        surface_height_estimate_sampler,
+                                    )
+                                }
+                            }
+                        };
+                        if let Some(state) = new_state {
+                            if (by as i16) < min_hm {
+                                let idx = Self::local_pos_to_block_index(
+                                    local_x,
+                                    by - min_y_i32,
+                                    local_z,
+                                );
+                                if idx < self.flat_block_map.len() {
+                                    self.flat_block_map.set_if_changed(idx, state.id);
+                                } else {
+                                    self.set_block_state(x, by, z, state);
+                                }
+                            } else {
+                                self.set_block_state(x, by, z, state);
+                                if let Some(hm) = &self.heightmaps {
+                                    min_hm = hm.ocean_floor[hm_index]
+                                        .min(hm.motion_blocking_no_leaves[hm_index]);
+                                }
+                            }
+                            if state.is_liquid() || state.is_waterlogged() {
+                                self.mark_pos_for_post_processing(BlockPos::new(x, by, z));
+                            }
+                        }
+                        by -= 1;
+                    }
                 }
             }
         }
