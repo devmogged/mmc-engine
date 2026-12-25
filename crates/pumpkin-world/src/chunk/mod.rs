@@ -22,6 +22,8 @@ use thiserror::Error;
 pub mod format;
 pub mod io;
 pub(crate) mod layered_palette;
+mod ordered_bed_save;
+use ordered_bed_save::{SaveBeds, Write as BedWrite};
 pub mod palette;
 
 // TODO
@@ -358,6 +360,7 @@ pub struct ChunkSections {
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     randomly_ticking_mask: RandomTickMask,
+    save_beds: SaveBeds,
     pub(crate) contact_hazard_known: AtomicU64,
     pub(crate) contact_hazard_bits: AtomicU64,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
@@ -763,6 +766,7 @@ impl ChunkSections {
         Self {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
+            save_beds: SaveBeds::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
             contact_hazard_known: AtomicU64::new(0),
@@ -790,6 +794,7 @@ impl ChunkSections {
         Self {
             count,
             block_sections: RwLock::new(block_sections),
+            save_beds: SaveBeds::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
             contact_hazard_known: AtomicU64::new(0),
@@ -1155,6 +1160,23 @@ impl ChunkSections {
         block_state_id: BlockStateId,
         condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        self.set_checked_with_save(
+            [relative_x, relative_y, relative_z],
+            block_state_id,
+            BedWrite::Native,
+            condition,
+        )
+        .map(|(old, _)| old)
+    }
+
+    fn set_checked_with_save(
+        &self,
+        [relative_x, y_in_chunk, relative_z]: [usize; 3],
+        block_state_id: BlockStateId,
+        mode: BedWrite,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<(BlockStateId, bool)> {
+        let relative_y = y_in_chunk;
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
@@ -1172,13 +1194,20 @@ impl ChunkSections {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(section) = sections.get_mut(section_index) {
-            if !condition(section.get(relative_x, relative_y, relative_z)) {
+            let old = section.get(relative_x, relative_y, relative_z);
+            if !mode.permits(old, block_state_id) || !condition(old) {
                 return None;
             }
             let replaced_block_state_id =
                 section.set(relative_x, relative_y, relative_z, block_state_id);
+            let projection_changed = self.save_beds.write(
+                SaveBeds::key(relative_x, y_in_chunk, relative_z),
+                mode,
+                replaced_block_state_id,
+                block_state_id,
+            );
             if replaced_block_state_id == block_state_id {
-                return Some(replaced_block_state_id);
+                return Some((replaced_block_state_id, projection_changed));
             }
             self.invalidate_contact_hazard_section(section_index);
 
@@ -1220,7 +1249,7 @@ impl ChunkSections {
                 );
             }
 
-            return Some(replaced_block_state_id);
+            return Some((replaced_block_state_id, projection_changed));
         }
         None
     }
@@ -1411,6 +1440,46 @@ impl ChunkData {
         block_state_id: BlockStateId,
         condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockStateId> {
+        self.set_checked_with_save(
+            [relative_x, relative_z],
+            y,
+            block_state_id,
+            BedWrite::Native,
+            condition,
+        )
+    }
+
+    /// Apply a verified bed object's occupied transition. Only a matching free-to-occupied
+    /// transition can create a disk projection, never an ordinary terrain or NBT write.
+    pub fn set_bed_half_state_if(
+        &self,
+        xz: [usize; 2],
+        y: i32,
+        new: BlockStateId,
+        acquiring: bool,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
+        self.set_checked_with_save(
+            xz,
+            y,
+            new,
+            if acquiring {
+                BedWrite::Acquire
+            } else {
+                BedWrite::EndOrOrdinary
+            },
+            condition,
+        )
+    }
+
+    fn set_checked_with_save(
+        &self,
+        [relative_x, relative_z]: [usize; 2],
+        y: i32,
+        block_state_id: BlockStateId,
+        mode: BedWrite,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
         let min_y = self.section.min_y;
         let y_rel = y - min_y;
         if y_rel < 0 {
@@ -1418,13 +1487,19 @@ impl ChunkData {
         }
         let relative_y = y_rel as usize;
 
-        let old = self.section.set_block_if_no_heightmap_update(
-            relative_x,
-            relative_y,
-            relative_z,
+        let (old, projection_changed) = self.section.set_checked_with_save(
+            [relative_x, relative_y, relative_z],
             block_state_id,
+            mode,
             condition,
         )?;
+        if projection_changed {
+            self.dirty.store(true, Ordering::Relaxed);
+            if old == block_state_id {
+                self.revision.fetch_add(1, Ordering::Release);
+                self.modified_since_gen.store(true, Ordering::Relaxed);
+            }
+        }
         if old != block_state_id {
             self.revision
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -1474,6 +1549,12 @@ impl ChunkData {
             if let Some(section) = sections.get_mut(section_index) {
                 let replaced_id = section.set(rel_x, sub_y, rel_z, new_state_id);
                 if replaced_id != new_state_id {
+                    self.section.save_beds.write(
+                        SaveBeds::key(rel_x, rel_y, rel_z),
+                        BedWrite::Native,
+                        replaced_id,
+                        new_state_id,
+                    );
                     self.section
                         .invalidate_contact_hazard_section(section_index);
                     modified = true;

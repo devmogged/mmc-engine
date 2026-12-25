@@ -10912,11 +10912,11 @@ impl World {
                     .as_any()
                     .downcast_ref::<crate::block::entities::bed::BedBlockEntity>()
             });
-            let previous = chunk.set_block_absolute_y_if(
-                relative.x as usize,
+            let previous = chunk.set_bed_half_state_if(
+                [relative.x as usize, relative.z as usize],
                 relative.y,
-                relative.z as usize,
                 next,
+                starting_ordered_use,
                 |current| {
                     // This check must be inside the physical CAS after taking the live-object
                     // map, not just after read_chunk_sync: otherwise the snapshot can finish
@@ -13988,6 +13988,7 @@ impl World {
                     .get(&block_pos)
                     .is_some_and(|old| Arc::ptr_eq(old, block_entity))
                 {
+                    chunk.retire_ordered_bed_save_identity(&block_pos);
                     self.native_block_entity_identities.remove(&block_pos);
                     if !preserve_metadata {
                         self.custom_block_entity_data.remove(&block_pos);
@@ -14184,6 +14185,7 @@ impl World {
                 let removed_pending = !pending.is_empty() && pending.remove(block_pos).is_some();
                 let removed = remove_live() || removed_pending;
                 if removed {
+                    chunk.retire_ordered_bed_save_identity(block_pos);
                     self.clear_block_entity_metadata(block_pos);
                     if !chunk.is_dirty() {
                         chunk.mark_dirty(true);
