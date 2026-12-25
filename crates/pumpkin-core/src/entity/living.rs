@@ -228,7 +228,9 @@ fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
         metadata.clear_dirty();
         assert!(!metadata.is_dirty());
         assert_eq!(
-            metadata.get_non_default_values_for_version(&version).as_deref(),
+            metadata
+                .get_non_default_values_for_version(&version)
+                .as_deref(),
             Some(packet.as_slice())
         );
     }
