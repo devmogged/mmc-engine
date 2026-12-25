@@ -1128,7 +1128,9 @@ fn should_sync_restored_ordinary_base(java: bool, closed_base: bool, openings: u
 fn ordinary_base_projection_waits_for_the_final_java_restore() {
     let openings = AtomicU32::new(0);
     assert!(should_sync_restored_ordinary_base(
-        true, false, openings.load(Ordering::Acquire)
+        true,
+        false,
+        openings.load(Ordering::Acquire)
     ));
     assert!(!should_sync_restored_ordinary_base(false, false, 0));
     assert!(!should_sync_restored_ordinary_base(true, true, 0));
@@ -1138,15 +1140,21 @@ fn ordinary_base_projection_waits_for_the_final_java_restore() {
     openings.fetch_add(1, Ordering::AcqRel);
     let second = OrdinaryScreenOpening(&openings);
     assert!(!should_sync_restored_ordinary_base(
-        true, false, openings.load(Ordering::Acquire)
+        true,
+        false,
+        openings.load(Ordering::Acquire)
     ));
     drop(second);
     assert!(!should_sync_restored_ordinary_base(
-        true, false, openings.load(Ordering::Acquire)
+        true,
+        false,
+        openings.load(Ordering::Acquire)
     ));
     drop(first);
     assert!(should_sync_restored_ordinary_base(
-        true, false, openings.load(Ordering::Acquire)
+        true,
+        false,
+        openings.load(Ordering::Acquire)
     ));
 }
 
