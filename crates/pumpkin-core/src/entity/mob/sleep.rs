@@ -49,6 +49,61 @@ fn same_bed_object(world: &World, pos: BlockPos, object: &Weak<dyn BlockEntity>)
         .is_some_and(|present| object.ptr_eq(&Arc::downgrade(&present)))
 }
 
+impl OrderedHalves {
+    fn acquire(
+        world: &Arc<World>,
+        bed_pos: BlockPos,
+        head_state: BlockStateId,
+        foot: BlockPos,
+        foot_state: BlockStateId,
+        permit: OrderedPermit,
+    ) -> Option<Arc<Self>> {
+        // Two independently unloaded halves need a durable deferred release.
+        // Until that path is proved, refuse daytime rest on a boundary bed.
+        // Ordinary beds keep their existing behavior.
+        if bed_pos.chunk_position() != foot.chunk_position() {
+            return None;
+        }
+        let head_obj = world
+            .get_block_entity(&bed_pos)
+            .filter(|value| value.as_any().is::<BedBlockEntity>())?;
+        let foot_obj = world
+            .get_block_entity(&foot)
+            .filter(|value| value.as_any().is::<BedBlockEntity>())?;
+        let block = Block::from_state_id(head_state);
+        let mut head = WhiteBedLikeProperties::from_state_id(head_state);
+        let mut other = WhiteBedLikeProperties::from_state_id(foot_state);
+        head.occupied = true;
+        other.occupied = true;
+        let claim = Arc::new(Self {
+            permit,
+            head_object: Arc::downgrade(&head_obj),
+            foot_object: Arc::downgrade(&foot_obj),
+            head_state: head.to_state_id(block),
+            foot_pos: foot,
+            foot_state: other.to_state_id(block),
+        });
+        let flags = BlockFlags::NOTIFY_LISTENERS;
+        // Only start if both original free halves are still present. Undo the exact
+        // head if the foot changed without touching the new occupant or loading chunks.
+        world.set_block_state_if(&bed_pos, claim.head_state, flags, |current| {
+            current == head_state && same_bed_object(world, bed_pos, &claim.head_object)
+        })?;
+        if world
+            .set_block_state_if(&foot, claim.foot_state, flags, |current| {
+                current == foot_state && same_bed_object(world, foot, &claim.foot_object)
+            })
+            .is_none()
+        {
+            let _ = world.set_block_state_if(&bed_pos, head_state, flags, |current| {
+                current == claim.head_state && same_bed_object(world, bed_pos, &claim.head_object)
+            });
+            return None;
+        }
+        Some(claim)
+    }
+}
+
 impl MobEntity {
     #[must_use]
     pub fn is_bed_sleeping(&self) -> bool {
@@ -89,7 +144,7 @@ impl MobEntity {
         bed_pos: BlockPos,
         permit: fn(&dyn EntityBase) -> bool,
     ) -> bool {
-        std::ptr::eq(&self.living_entity.entity, sleeper.get_entity())
+        std::ptr::eq(&raw const self.living_entity.entity, sleeper.get_entity())
             && permit(sleeper)
             && self.start_nearby_bed(sleeper, bed_pos, Some(permit))
     }
@@ -166,59 +221,11 @@ impl MobEntity {
         };
         let resting_position = bed_pos.to_f64().add_raw(0.0, height + ADJUST_HEIGHT, 0.0);
         let ordered = if let Some(permit) = ordered {
-            // Two independently unloaded halves need a durable deferred release.
-            // Until that path is proved, refuse daytime rest on a boundary bed.
-            // Ordinary beds keep their existing behavior.
-            if bed_pos.chunk_position() != foot.chunk_position() {
-                return false;
-            }
-            let Some(head_obj) = world
-                .get_block_entity(&bed_pos)
-                .filter(|value| value.as_any().is::<BedBlockEntity>())
+            let Some(claim) =
+                OrderedHalves::acquire(&world, bed_pos, state.id, foot, foot_state, permit)
             else {
                 return false;
             };
-            let Some(foot_obj) = world
-                .get_block_entity(&foot)
-                .filter(|value| value.as_any().is::<BedBlockEntity>())
-            else {
-                return false;
-            };
-            let mut head = props;
-            let mut other = foot_props;
-            head.occupied = true;
-            other.occupied = true;
-            let claim = Arc::new(OrderedHalves {
-                permit,
-                head_object: Arc::downgrade(&head_obj),
-                foot_object: Arc::downgrade(&foot_obj),
-                head_state: head.to_state_id(block),
-                foot_pos: foot,
-                foot_state: other.to_state_id(block),
-            });
-            let flags = BlockFlags::NOTIFY_LISTENERS;
-            // Only start if both original free halves are still present. Undo the exact
-            // head if the foot changed without touching the new occupant or loading chunks.
-            if world
-                .set_block_state_if(&bed_pos, claim.head_state, flags, |current| {
-                    current == state.id && same_bed_object(&world, bed_pos, &claim.head_object)
-                })
-                .is_none()
-            {
-                return false;
-            }
-            if world
-                .set_block_state_if(&foot, claim.foot_state, flags, |current| {
-                    current == foot_state && same_bed_object(&world, foot, &claim.foot_object)
-                })
-                .is_none()
-            {
-                let _ = world.set_block_state_if(&bed_pos, state.id, flags, |current| {
-                    current == claim.head_state
-                        && same_bed_object(&world, bed_pos, &claim.head_object)
-                });
-                return false;
-            }
             entity.set_pos(resting_position);
             Some(claim)
         } else {
