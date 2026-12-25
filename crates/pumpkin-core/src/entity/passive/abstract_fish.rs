@@ -36,7 +36,7 @@ impl Default for FishData {
 }
 
 impl FishData {
-    /// Change only the dry, grounded AbstractFish impulse and its matching sound.
+    /// Change only the dry, grounded `AbstractFish` impulse and its matching sound.
     /// A host should restore its species policy on creation and load.
     pub fn set_dry_flop_enabled(&self, enabled: bool) {
         self.dry_flop_enabled.store(enabled, Relaxed);
