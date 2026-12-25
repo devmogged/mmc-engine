@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 const MAX_WEIGHT: u32 = 2_147_483_647;
 
-fn install(structures: Value) -> Result<(), String> {
+fn install(structures: &Value) -> Result<(), String> {
     let pack = tempfile::tempdir().unwrap();
     let path = pack
         .path()
@@ -74,7 +74,7 @@ fn datapack_structure_set_weights_require_a_positive_signed_total() {
             None,
         ),
     ] {
-        let error = install(structures).unwrap_err();
+        let error = install(&structures).unwrap_err();
         assert!(error.contains("structure set fixture:weighted:"), "{error}");
         if let Some(message) = message {
             assert!(error.contains(message), "{error}");
@@ -84,7 +84,7 @@ fn datapack_structure_set_weights_require_a_positive_signed_total() {
 
     // Larger structure-set weights are valid, unlike Jigsaw pool weights.
     // Reaching exactly i32::MAX is also safe for the bounded selection RNG.
-    install(json!([
+    install(&json!([
         {"structure": "minecraft:village_plains", "weight": 151},
         {"structure": "minecraft:village_desert", "weight": MAX_WEIGHT - 151}
     ]))
