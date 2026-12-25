@@ -100,11 +100,11 @@ impl SnapshotEpochs {
         EvictingChunk { epochs: self, pos }
     }
 
-    fn eviction_in_progress(&self, pos: &Vector2<i32>) -> bool {
+    fn eviction_in_progress(&self, pos: Vector2<i32>) -> bool {
         self.1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(pos)
+            .contains_key(&pos)
     }
 
     pub(crate) fn transition<R>(&self, pos: Vector2<i32>, change: impl FnOnce() -> R) -> R {
@@ -1995,9 +1995,9 @@ impl Level {
     }
 
     /// Admission fence for transient state changes that must not begin after the live
-    /// block-entity snapshot. Call inside the matching read_chunk_sync map guard.
+    /// block-entity snapshot. Call inside the matching `read_chunk_sync` map guard.
     pub fn chunk_eviction_in_progress(&self, pos: &Vector2<i32>) -> bool {
-        self.snapshot_epochs.eviction_in_progress(pos)
+        self.snapshot_epochs.eviction_in_progress(*pos)
     }
 
     pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(
@@ -2233,7 +2233,7 @@ mod transient_admission_tests {
         let claim = || {
             let live = public.get(&pos)?;
             live.set_block_absolute_y_if(1, 72, 1, changed, |s| {
-                s == old && !epochs.eviction_in_progress(&pos)
+                s == old && !epochs.eviction_in_progress(pos)
             })
         };
         let lease = epochs.begin_eviction(pos);
@@ -2263,12 +2263,12 @@ mod transient_admission_tests {
         let departing = Vector2::new(4, -7);
         let neighboring = Vector2::new(5, -7);
         let first = epochs.begin_eviction(departing);
-        assert!(epochs.eviction_in_progress(&departing));
-        assert!(!epochs.eviction_in_progress(&neighboring));
+        assert!(epochs.eviction_in_progress(departing));
+        assert!(!epochs.eviction_in_progress(neighboring));
         let second = epochs.begin_eviction(departing);
         drop(first);
-        assert!(epochs.eviction_in_progress(&departing));
+        assert!(epochs.eviction_in_progress(departing));
         drop(second);
-        assert!(!epochs.eviction_in_progress(&departing));
+        assert!(!epochs.eviction_in_progress(departing));
     }
 }
