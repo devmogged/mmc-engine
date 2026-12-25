@@ -878,22 +878,35 @@ pub const DURABLE_OWNED_MARKER_KEY: &str = "PumpkinOwnedMarkerPublicationKey";
 /// entire native record; never treat supplied generic entity NBT as an output.
 #[must_use]
 pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
-    let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else { return false; };
-    let Some((namespace, path)) = key.split_once(':') else { return false; };
+    let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else {
+        return false;
+    };
+    let Some((namespace, path)) = key.split_once(':') else {
+        return false;
+    };
     if record.get_string("id") != Some("minecraft:marker")
         || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
         || record.get("Passengers").is_some()
-        || key.len() > 64 || namespace.is_empty() || path.is_empty()
-        || !namespace.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()
-            || matches!(c, b'_' | b'-' | b'.'))
-        || !path.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()
-            || matches!(c, b'_' | b'-' | b'.' | b'/'))
+        || key.len() > 64
+        || namespace.is_empty()
+        || path.is_empty()
+        || !namespace.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+        })
+        || !path.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.' | b'/')
+        })
     {
         return false;
     }
     record.get_compound("data").is_some_and(|data| {
-        data.child_tags.len() == 1 && data.get_compound(key).is_some_and(|payload|
-            pumpkin_nbt::Nbt::from(payload.clone()).write_canonical().len() <= 64 * 1024)
+        data.child_tags.len() == 1
+            && data.get_compound(key).is_some_and(|payload| {
+                pumpkin_nbt::Nbt::from(payload.clone())
+                    .write_canonical()
+                    .len()
+                    <= 64 * 1024
+            })
     })
 }
 
