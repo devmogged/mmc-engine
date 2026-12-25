@@ -10929,7 +10929,7 @@ impl World {
             if previous != next {
                 self.bump_block_change_gen(pos);
                 if !chunk.is_dirty() {
-                    chunk.mark_dirty(true)
+                    chunk.mark_dirty(true);
                 }
             }
             Some(previous)
