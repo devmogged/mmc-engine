@@ -115,16 +115,22 @@ pub fn add_pieces(
 
 pub struct IglooGenerator;
 
-impl StructureGenerator for IglooGenerator {
-    fn get_structure_position(
+impl IglooGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let block_pos = Vector3::new(
             start_block_x(context.chunk_x),
             GENERATION_HEIGHT,
             start_block_z(context.chunk_z),
         );
+        let start_pos = BlockPos::new(block_pos.x, block_pos.y, block_pos.z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
         let rotation_idx = context.random.next_bounded_i32(4) as u8;
         let rotation = Rotation::from_index(rotation_idx);
 
@@ -132,9 +138,18 @@ impl StructureGenerator for IglooGenerator {
         add_pieces(&mut collector, block_pos, rotation, &mut context.random);
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(block_pos.x, block_pos.y, block_pos.z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for IglooGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

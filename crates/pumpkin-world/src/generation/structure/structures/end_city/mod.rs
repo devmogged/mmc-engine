@@ -47,10 +47,12 @@ pub fn install_elytra_marker(marker: ElytraMarker) -> bool {
 
 pub struct EndCityGenerator;
 
-impl StructureGenerator for EndCityGenerator {
-    fn get_structure_position(
+impl EndCityGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let rotation = Rotation::from_index(context.random.next_bounded_i32(4) as u8);
         let x = context.chunk_x * 16 + 7;
@@ -63,16 +65,25 @@ impl StructureGenerator for EndCityGenerator {
         };
         let y = {
             let sampler = context.height_sampler.as_deref_mut()?;
-            [
-                sampler.estimate_height(x, z) - 1,
-                sampler.estimate_height(x, z + offset_z) - 1,
-                sampler.estimate_height(x + offset_x, z) - 1,
-                sampler.estimate_height(x + offset_x, z + offset_z) - 1,
-            ]
-            .into_iter()
-            .min()?
+            let mut min_y = sampler.estimate_height(x, z) - 1;
+            if min_y < 60 {
+                return None;
+            }
+            for (cx, cz) in [
+                (x, z + offset_z),
+                (x + offset_x, z),
+                (x + offset_x, z + offset_z),
+            ] {
+                min_y = min_y.min(sampler.estimate_height(cx, cz) - 1);
+                if min_y < 60 {
+                    return None;
+                }
+            }
+            min_y
         };
-        if y < 60 {
+
+        let start_pos = BlockPos::new(x, y, z);
+        if !is_valid_biome(start_pos) {
             return None;
         }
 
@@ -83,9 +94,18 @@ impl StructureGenerator for EndCityGenerator {
             collector.add_piece(Box::new(EndCityTemplatePiece::new(descriptor)));
         }
         Some(StructurePosition {
-            start_pos: BlockPos::new(x, y, z),
+            start_pos,
             collector: Arc::new(Mutex::new(collector)),
         })
+    }
+}
+
+impl StructureGenerator for EndCityGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

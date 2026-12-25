@@ -84,10 +84,12 @@ pub(crate) fn has_valid_biomes(
     })
 }
 
-impl StructureGenerator for OceanMonumentGenerator {
-    fn get_structure_position(
+impl OceanMonumentGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let center_x = get_center_x(context.chunk_x);
         let center_z = get_center_z(context.chunk_z);
@@ -97,6 +99,10 @@ impl StructureGenerator for OceanMonumentGenerator {
             .map_or(context.sea_level, |sampler| {
                 sampler.estimate_ocean_floor_height(center_x, center_z)
             });
+        let start_pos = BlockPos::new(center_x, start_y, center_z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
         let direction = BlockDirection::get_random_horizontal_direction(&mut context.random);
         let building = MonumentBuilding::new(
             &mut context.random,
@@ -109,9 +115,18 @@ impl StructureGenerator for OceanMonumentGenerator {
         collector.add_piece(Box::new(building));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(center_x, start_y, center_z),
+            start_pos,
             collector: Arc::new(Mutex::new(collector)),
         })
+    }
+}
+
+impl StructureGenerator for OceanMonumentGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 
