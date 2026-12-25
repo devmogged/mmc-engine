@@ -1238,6 +1238,12 @@ mod runtime {
                 separation,
                 spread_type,
             } => {
+                if spacing <= 0 {
+                    return Err("random-spread spacing must be positive".into());
+                }
+                if separation < 0 {
+                    return Err("random-spread separation must be non-negative".into());
+                }
                 if separation >= spacing {
                     return Err("spacing has to be larger than separation".into());
                 }
