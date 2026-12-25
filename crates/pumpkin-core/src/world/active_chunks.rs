@@ -86,7 +86,12 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_chunk(&mut self, pos: Vector2<i32>, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_chunk(
+        &mut self,
+        pos: Vector2<i32>,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        newly_inactive: &mut Vec<Vector2<i32>>,
+    ) {
         let Some(count) = self.watcher_counts.get_mut(&pos) else {
             return;
         };
@@ -95,6 +100,7 @@ impl ActiveChunkTracker {
             self.watcher_counts.remove(&pos);
             self.loaded_active_chunks.remove(&pos);
             active_chunks.remove(&pos);
+            newly_inactive.push(pos);
         }
     }
 
@@ -116,12 +122,21 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_area(&mut self, area: ActivePlayerArea, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_area(
+        &mut self,
+        area: ActivePlayerArea,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        newly_inactive: &mut Vec<Vector2<i32>>,
+    ) {
         let offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
             area.simulation_distance.max(0) as u8,
         );
         for &(dx, dz) in offsets {
-            self.remove_chunk(area.center.add_raw(dx as i32, dz as i32), active_chunks);
+            self.remove_chunk(
+                area.center.add_raw(dx as i32, dz as i32),
+                active_chunks,
+                newly_inactive,
+            );
         }
     }
 
@@ -131,6 +146,7 @@ impl ActiveChunkTracker {
         area: ActivePlayerArea,
         active_chunks: &mut FxHashSet<Vector2<i32>>,
         newly_active: &mut Vec<Vector2<i32>>,
+        newly_inactive: &mut Vec<Vector2<i32>>,
     ) {
         let previous = self.players.insert(id, area);
         match previous {
@@ -144,7 +160,7 @@ impl ActiveChunkTracker {
                     if (pos.x - area.center.x).abs() > area.simulation_distance
                         || (pos.y - area.center.y).abs() > area.simulation_distance
                     {
-                        self.remove_chunk(pos, active_chunks);
+                        self.remove_chunk(pos, active_chunks, newly_inactive);
                     }
                 }
                 let curr_offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
@@ -163,9 +179,14 @@ impl ActiveChunkTracker {
         }
     }
 
-    pub fn remove_player(&mut self, id: Uuid, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    pub fn remove_player(
+        &mut self,
+        id: Uuid,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        newly_inactive: &mut Vec<Vector2<i32>>,
+    ) {
         if let Some(area) = self.players.remove(&id) {
-            self.remove_area(area, active_chunks);
+            self.remove_area(area, active_chunks, newly_inactive);
         }
     }
 
@@ -179,6 +200,7 @@ impl ActiveChunkTracker {
         forced_chunks: &FxHashSet<Vector2<i32>>,
         active_chunks: &mut FxHashSet<Vector2<i32>>,
         newly_active: &mut Vec<Vector2<i32>>,
+        newly_inactive: &mut Vec<Vector2<i32>>,
     ) {
         let removed: Vec<_> = self
             .forced_chunks
@@ -192,7 +214,7 @@ impl ActiveChunkTracker {
         for pos in removed {
             self.forced_chunks.remove(&pos);
             self.unloaded_forced_entity_chunks.remove(&pos);
-            self.remove_chunk(pos, active_chunks);
+            self.remove_chunk(pos, active_chunks, newly_inactive);
         }
         for pos in added {
             self.forced_chunks.insert(pos);

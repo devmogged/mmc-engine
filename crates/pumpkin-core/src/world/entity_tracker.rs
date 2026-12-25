@@ -105,6 +105,13 @@ struct PlayerViewSnapshot<'a> {
 }
 
 const SMALL_SEEN_BY_LIMIT: usize = 16;
+const VIEWER_FAST_EMPTY: u64 = 0;
+const VIEWER_FAST_MULTI: u64 = u64::MAX;
+
+#[inline]
+const fn encode_single_viewer(entity_id: i32) -> u64 {
+    (entity_id as u32 as u64) | (1u64 << 32)
+}
 
 #[derive(Default)]
 enum SeenBy {
@@ -247,6 +254,15 @@ impl SeenBy {
             Self::Large(map) => SeenByValues::Large(map.values()),
         }
     }
+
+    #[inline]
+    fn fast_viewer_tag(&self) -> u64 {
+        match self {
+            Self::Empty => VIEWER_FAST_EMPTY,
+            Self::One(_, player) => encode_single_viewer(player.entity_id()),
+            Self::Small(_) | Self::Large(_) => VIEWER_FAST_MULTI,
+        }
+    }
 }
 
 struct BedrockSyncState {
@@ -270,6 +286,8 @@ pub struct TrackedEntity {
     pub track_deltas: bool,
     seen_by: RwLock<SeenBy>,
     viewer_count: AtomicU32,
+    /// Lock-free viewer fast-path tag (`VIEWER_FAST_EMPTY`, `encode_single_viewer(id)`, or `VIEWER_FAST_MULTI`).
+    viewer_fast_tag: AtomicU64,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub(crate) last_section_pos: AtomicI64,
@@ -348,6 +366,7 @@ impl TrackedEntity {
             track_deltas,
             seen_by: RwLock::default(),
             viewer_count: AtomicU32::new(0),
+            viewer_fast_tag: AtomicU64::new(VIEWER_FAST_EMPTY),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicI64::new(last_section_pos),
             flags: AtomicU8::new(if on_ground {
@@ -381,6 +400,28 @@ impl TrackedEntity {
                     pack_degrees(entity.head_yaw.load()),
                 ])),
             })
+        })
+    }
+
+    #[inline]
+    fn is_seen_by_fast(&self, player_entity_id: i32) -> Option<bool> {
+        let tag = self.viewer_fast_tag.load(Ordering::Acquire);
+        if tag == VIEWER_FAST_EMPTY {
+            Some(false)
+        } else if tag == VIEWER_FAST_MULTI {
+            None
+        } else {
+            Some(tag == encode_single_viewer(player_entity_id))
+        }
+    }
+
+    #[inline]
+    fn is_seen_by_player(&self, player: &Player) -> bool {
+        self.is_seen_by_fast(player.entity_id()).unwrap_or_else(|| {
+            self.seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&player.gameprofile.id)
         })
     }
 
@@ -1138,13 +1179,7 @@ impl TrackedEntity {
         let range_sq = visible_range_blocks * visible_range_blocks;
 
         if dist_sq <= range_sq && self.broadcast_to_player(player) {
-            if !chunk_changed
-                && self
-                    .seen_by
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains_key(&player.gameprofile.id)
-            {
+            if !chunk_changed && self.is_seen_by_player(player) {
                 return;
             }
             // Vanilla `isChunkTracked`: never spawn before the chunk packet.
@@ -1154,21 +1189,21 @@ impl TrackedEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_chunk_ready(&entity_chunk)
             {
-                if chunk_changed
-                    && self
-                        .seen_by
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains_key(&player.gameprofile.id)
-                {
+                if chunk_changed && self.is_seen_by_player(player) {
                     return;
                 }
-                let inserted = self
-                    .seen_by
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(player.gameprofile.id, player.clone())
-                    .is_none();
+                let inserted = {
+                    let mut guard = self
+                        .seen_by
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let inserted = guard
+                        .insert(player.gameprofile.id, player.clone())
+                        .is_none();
+                    self.viewer_fast_tag
+                        .store(guard.fast_viewer_tag(), Ordering::Release);
+                    inserted
+                };
                 if inserted {
                     self.viewer_count.fetch_add(1, Relaxed);
                     if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_))
@@ -1643,6 +1678,8 @@ impl TrackedEntity {
     pub fn broadcast_removed(&self, _world: &World) {
         if self.viewer_count.swap(0, Relaxed) == 0 {
             self.bedrock_watchers.store(0, Relaxed);
+            self.viewer_fast_tag
+                .store(VIEWER_FAST_EMPTY, Ordering::Release);
             return;
         }
         let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
@@ -1651,7 +1688,10 @@ impl TrackedEntity {
                 .seen_by
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+            let old = std::mem::take(&mut *guard);
+            self.viewer_fast_tag
+                .store(VIEWER_FAST_EMPTY, Ordering::Release);
+            old
         };
         if seen_by.is_empty() {
             return;
@@ -1673,21 +1713,21 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if self.viewer_count.load(Relaxed) == 0
-            || !self
-                .seen_by
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&player.gameprofile.id)
-        {
+        if !self.is_seen_by_player(player) {
             return;
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
+        let removed = {
+            let mut guard = self
+                .seen_by
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let removed = guard.remove(&player.gameprofile.id).is_some();
+            if removed {
+                self.viewer_fast_tag
+                    .store(guard.fast_viewer_tag(), Ordering::Release);
+            }
+            removed
+        };
         if removed {
             self.viewer_count.fetch_sub(1, Relaxed);
             if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
@@ -1699,21 +1739,21 @@ impl TrackedEntity {
 
     /// Forgets the player as a viewer without a removal packet; the client already dropped it.
     pub fn forget_player(&self, player: &Player) {
-        if self.viewer_count.load(Relaxed) == 0
-            || !self
-                .seen_by
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&player.gameprofile.id)
-        {
+        if !self.is_seen_by_player(player) {
             return;
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
+        let removed = {
+            let mut guard = self
+                .seen_by
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let removed = guard.remove(&player.gameprofile.id).is_some();
+            if removed {
+                self.viewer_fast_tag
+                    .store(guard.fast_viewer_tag(), Ordering::Release);
+            }
+            removed
+        };
         if removed {
             self.viewer_count.fetch_sub(1, Relaxed);
             if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {

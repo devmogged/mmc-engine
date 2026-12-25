@@ -1344,6 +1344,14 @@ impl ChunkData {
         &self.cold().structure_spawn_bounds
     }
 
+    #[inline]
+    #[must_use]
+    pub fn structure_spawn_bounds_if_init(&self) -> Option<&[ChunkStructureBounds]> {
+        self.cold_if_init()
+            .and_then(|c| c.structure_spawn_bounds.get())
+            .map(Box::as_ref)
+    }
+
     /// Whether generation still needs to update blocks before the chunk is sent.
     #[must_use]
     pub fn has_pending_post_processing(&self) -> bool {

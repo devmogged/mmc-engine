@@ -299,6 +299,81 @@ fn contact_section_may_change_blocks_cached(world: &World, x: i32, y: i32, z: i3
 }
 
 impl AuditedReach {
+    #[expect(clippy::too_many_arguments)]
+    fn scan_contact_section(
+        &mut self,
+        world: &World,
+        sx: i32,
+        sy: i32,
+        sz: i32,
+        x0: i32,
+        x1: i32,
+        y0: i32,
+        y1: i32,
+        z0: i32,
+        z1: i32,
+    ) {
+        if self.global {
+            return;
+        }
+        let scanned = world.with_cached_chunk(&Vector2::new(sx, sz), |chunk| {
+            let index = sy - get_section_cord(chunk.section.min_y);
+            let Ok(index) = usize::try_from(index) else {
+                return false;
+            };
+            if index >= chunk.section.count {
+                return false;
+            }
+            let blocks = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(palette) = blocks.get(index) else {
+                return false;
+            };
+            let has_gateway = palette
+                .any_palette_entry(|state| Block::from_state_id(state).id == Block::END_GATEWAY.id);
+            if self.changes_blocks && !has_gateway {
+                return true;
+            }
+            for x in x0..=x1 {
+                let lx = (x & 15) as usize;
+                for y in y0..=y1 {
+                    let ly = (y & 15) as usize;
+                    for z in z0..=z1 {
+                        let block = Block::from_state_id(palette.get(lx, ly, (z & 15) as usize));
+                        if block.id == Block::END_GATEWAY.id {
+                            self.global = true;
+                            return true;
+                        } else if changes_on_contact(block) {
+                            self.changes_blocks = true;
+                            if !has_gateway {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        });
+        if scanned != Some(true) {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    for z in z0..=z1 {
+                        let block = world.get_block(&BlockPos::new(x, y, z));
+                        if block.id == Block::END_GATEWAY.id {
+                            self.global = true;
+                            return;
+                        } else if changes_on_contact(block) {
+                            self.changes_blocks = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Flags blocks it can touch that change or teleport on contact.
     pub fn scan_contact_blocks(&mut self, world: &World) {
         let area = self
@@ -323,54 +398,50 @@ impl AuditedReach {
             return;
         }
         let (min, max) = (area.min_block_pos().0, area.max_block_pos().0);
+        let min_y = min.y.max(world.get_bottom_y());
+        let max_y = max.y.min(world.get_top_y());
         let sx0 = get_section_cord(min.x);
         let sx1 = get_section_cord(max.x);
-        let sy0 = get_section_cord(min.y.max(world.get_bottom_y()));
-        let sy1 = get_section_cord(max.y.min(world.get_top_y()));
+        let sy0 = get_section_cord(min_y);
+        let sy1 = get_section_cord(max_y);
         let sz0 = get_section_cord(min.z);
         let sz1 = get_section_cord(max.z);
         if sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
             if !contact_section_may_change_blocks_cached(world, sx0, sy0, sz0) {
                 return;
             }
-            for x in min.x..=max.x {
-                for y in min.y.max(world.get_bottom_y())..=max.y.min(world.get_top_y()) {
-                    for z in min.z..=max.z {
-                        let block = world.get_block(&BlockPos::new(x, y, z));
-                        if block.id == Block::END_GATEWAY.id {
-                            self.global = true;
-                        } else if changes_on_contact(block) {
-                            self.changes_blocks = true;
-                        }
-                    }
-                }
-            }
+            self.scan_contact_section(
+                world, sx0, sy0, sz0, min.x, max.x, min_y, max_y, min.z, max.z,
+            );
             return;
         }
-        for x in sx0..=sx1 {
-            for z in sz0..=sz1 {
-                for y in sy0..=sy1 {
-                    if !contact_section_may_change_blocks_cached(world, x, y, z) {
+        for sx in sx0..=sx1 {
+            for sz in sz0..=sz1 {
+                for sy in sy0..=sy1 {
+                    if self.global {
+                        return;
+                    }
+                    if !contact_section_may_change_blocks_cached(world, sx, sy, sz) {
                         continue;
                     }
-                    let start = Vector3::new(x, y, z) * CHUNK_WIDTH as i32;
+                    let start = Vector3::new(sx, sy, sz) * CHUNK_WIDTH as i32;
                     let end = start.add_raw(
                         CHUNK_WIDTH as i32 - 1,
                         CHUNK_WIDTH as i32 - 1,
                         CHUNK_WIDTH as i32 - 1,
                     );
-                    for x in min.x.max(start.x)..=max.x.min(end.x) {
-                        for y in min.y.max(start.y)..=max.y.min(end.y) {
-                            for z in min.z.max(start.z)..=max.z.min(end.z) {
-                                let block = world.get_block(&BlockPos::new(x, y, z));
-                                if block.id == Block::END_GATEWAY.id {
-                                    self.global = true;
-                                } else if changes_on_contact(block) {
-                                    self.changes_blocks = true;
-                                }
-                            }
-                        }
-                    }
+                    self.scan_contact_section(
+                        world,
+                        sx,
+                        sy,
+                        sz,
+                        min.x.max(start.x),
+                        max.x.min(end.x),
+                        min_y.max(start.y),
+                        max_y.min(end.y),
+                        min.z.max(start.z),
+                        max.z.min(end.z),
+                    );
                 }
             }
         }
@@ -1356,7 +1427,7 @@ fn contact_may_change_blocks(world: &World, contact: &BoundingBox) -> bool {
     for x in min[0]..=max[0] {
         for z in min[2]..=max[2] {
             for y in min[1]..=max[1] {
-                if contact_section_may_change_blocks(world, x, y, z) {
+                if contact_section_may_change_blocks_cached(world, x, y, z) {
                     return true;
                 }
             }

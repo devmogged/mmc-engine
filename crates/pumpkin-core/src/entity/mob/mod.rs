@@ -2162,6 +2162,9 @@ pub(crate) fn game_event_listener_links(
     moved: &BoundingBox,
     links: &mut Vec<i32>,
 ) {
+    if !world.has_game_event_listeners.load(Ordering::Acquire) {
+        return;
+    }
     let emitted: &[GameEvent] = if emits_movement_events {
         &[
             GameEvent::Splash,
