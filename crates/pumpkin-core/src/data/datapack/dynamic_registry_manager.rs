@@ -604,7 +604,10 @@ mod tests {
         );
         for knows_core in [false, true] {
             let registries = manager.get_synced_registries_for_known_packs(knows_core);
-            let wire = registries.iter().find(|reg| reg.registry_id == CHAT).unwrap();
+            let wire = registries
+                .iter()
+                .find(|reg| reg.registry_id == CHAT)
+                .unwrap();
             let data = |id: &str| {
                 wire.registry_entries
                     .iter()
@@ -614,7 +617,10 @@ mod tests {
                     .as_deref()
             };
             assert_eq!(wire.registry_entries[chat_index].data, changed);
-            assert_eq!(data("other:raw"), (!knows_core).then_some(ordinary.as_ref()));
+            assert_eq!(
+                data("other:raw"),
+                (!knows_core).then_some(ordinary.as_ref())
+            );
             assert_eq!(data("added:raw"), Some(ordinary.as_ref()));
         }
     }
