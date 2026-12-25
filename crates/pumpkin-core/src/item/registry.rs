@@ -14,7 +14,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use super::{ContentItemUse, ItemBehaviour, ItemMetadata};
+use super::{ContentItemUse, ItemBehaviour, ItemMetadata, MeleeWearOutcome};
 
 pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bool {
     matches!(result, BlockActionResult::Pass)
@@ -359,6 +359,25 @@ impl ItemRegistry {
     ) {
         if let Some(handler) = CONTENT_BEHAVIOUR.get() {
             handler.on_successful_melee_hit(item, attacker, target, damage);
+        }
+    }
+
+    pub(crate) fn observes_successful_melee_wear(item: &Item) -> bool {
+        CONTENT_BEHAVIOUR
+            .get()
+            .is_some_and(|handler| handler.observes_successful_melee_wear(item))
+    }
+
+    pub(crate) fn successful_content_melee_wear(
+        item: &Item,
+        attacker: &Player,
+        target: &dyn EntityBase,
+        damage: f32,
+        outcome: &MeleeWearOutcome,
+        accepted_world: &Arc<crate::world::World>,
+    ) {
+        if let Some(handler) = CONTENT_BEHAVIOUR.get() {
+            handler.on_successful_melee_wear(item, attacker, target, damage, outcome, accepted_world);
         }
     }
 
