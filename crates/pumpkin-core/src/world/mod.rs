@@ -870,6 +870,48 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 
+/// A host-created passive native marker containing exactly one named owned payload.
+pub const DURABLE_OWNED_MARKER_KEY: &str = "PumpkinOwnedMarkerPublicationKey";
+
+/// Tests whether a fresh, bounded passive native marker is eligible for replay.
+///
+/// The Host authenticates the namespace and constructs the entire native record
+/// containing named saved geometry; never treat supplied generic entity NBT as
+/// an output.
+#[must_use]
+pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
+    let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else {
+        return false;
+    };
+    let Some((namespace, path)) = key.split_once(':') else {
+        return false;
+    };
+    if record.get_string("id") != Some("minecraft:marker")
+        || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+        || record.get("Passengers").is_some()
+        || key.len() > 64
+        || namespace.is_empty()
+        || path.is_empty()
+        || !namespace.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+        })
+        || !path.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.' | b'/')
+        })
+    {
+        return false;
+    }
+    record.get_compound("data").is_some_and(|data| {
+        data.child_tags.len() == 1
+            && data.get_compound(key).is_some_and(|payload| {
+                pumpkin_nbt::Nbt::from(payload.clone())
+                    .write_canonical()
+                    .len()
+                    <= 64 * 1024
+            })
+    })
+}
+
 /// Only lease-controlled native types with exact reloadable motion are admitted.
 #[must_use]
 pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
@@ -8695,6 +8737,7 @@ impl World {
                         == record.get_uuid("Owner"))
                 || crate::entity::projectile::firework_rocket::FireworkRocketEntity::is_durable_machine_record(record)
                 || crate::entity::projectile::mounted_payload::is_durable_mounted_record(record)
+                || is_durable_owned_marker_record(record)
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
@@ -15684,5 +15727,30 @@ fn record_world_tick_profile(sample: WorldTickSample) {
             acc.plans,
         );
         *acc = WorldTickProfileAccum::default();
+    }
+}
+
+#[cfg(test)]
+mod durable_owned_marker_tests {
+    use super::{DURABLE_ENTITY_MARKER, DURABLE_OWNED_MARKER_KEY, is_durable_owned_marker_record};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    #[test]
+    fn one_owned_passive_marker_payload_is_the_entire_admitted_shape() {
+        let key = "fixture:passive_geometry";
+        let mut record = NbtCompound::new();
+        record.put("id", NbtTag::String("minecraft:marker".into()));
+        record.put_bool(DURABLE_ENTITY_MARKER, true);
+        let mut payload = NbtCompound::new();
+        payload.put_int("Geometry", 17);
+        let mut data = NbtCompound::new();
+        data.put_compound(key, payload.clone());
+        record.put_compound("data", data.clone());
+        assert!(!is_durable_owned_marker_record(&record));
+        record.put(DURABLE_OWNED_MARKER_KEY, NbtTag::String(key.into()));
+        assert!(is_durable_owned_marker_record(&record));
+        data.put_compound("foreign:another", payload);
+        record.put_compound("data", data);
+        assert!(!is_durable_owned_marker_record(&record));
     }
 }
