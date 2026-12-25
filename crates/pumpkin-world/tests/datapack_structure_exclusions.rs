@@ -51,10 +51,25 @@ fn datapack_structure_set_exclusions_require_resolved_literal_targets() {
     let anchor_zone = anchor.placement.exclusion_zone.as_ref().unwrap();
     assert_eq!(sentinel_zone.other_sets, &expected);
     assert_eq!(anchor_zone.other_sets, &["villages"]);
-    assert!(ptr::eq(
-        StructureSet::get("pillager_outposts").unwrap(),
-        builtin_outposts
-    ));
+    // The generated vanilla const may have distinct promoted addresses before
+    // and after registry install. Compare its actual exclusion and selection.
+    let outposts = StructureSet::get("pillager_outposts").unwrap();
+    let builtin_zone = builtin_outposts.placement.exclusion_zone.as_ref().unwrap();
+    let outposts_zone = outposts.placement.exclusion_zone.as_ref().unwrap();
+    assert_eq!(outposts_zone.other_sets, builtin_zone.other_sets);
+    assert_eq!(outposts_zone.chunk_count, builtin_zone.chunk_count);
+    assert_eq!(outposts.placement.salt, builtin_outposts.placement.salt);
+    let expected_entries: Vec<_> = builtin_outposts
+        .structures
+        .iter()
+        .map(|entry| (entry.structure, entry.weight))
+        .collect();
+    let entries: Vec<_> = outposts
+        .structures
+        .iter()
+        .map(|entry| (entry.structure, entry.weight))
+        .collect();
+    assert_eq!(entries, expected_entries);
 
     // A known member in the same list must not mask an unsupported selector.
     // Tags are parsed by the common holder shape, but placement cannot resolve
@@ -82,7 +97,10 @@ fn datapack_structure_set_exclusions_require_resolved_literal_targets() {
         let error = WorldgenOverrides::from_packs([bad.path()])
             .install_structures()
             .unwrap_err();
-        assert!(error.contains("structure set fixture:uninstalled"), "{error}");
+        assert!(
+            error.contains("structure set fixture:uninstalled"),
+            "{error}"
+        );
         assert!(error.contains(message), "{error}");
         assert!(StructureSet::get("fixture:uninstalled").is_none());
         assert!(ptr::eq(
