@@ -21,6 +21,7 @@ impl JavaClient {
                 recipe_provider::RecipeProvider,
             },
             player::player_screen_handler::PlayerScreenHandler,
+            screen_handler::WornRecipeBookPlan,
         };
         use pumpkin_protocol::codec::recipe::OwnedCookingRecipeType;
         use pumpkin_protocol::java::client::play::{
@@ -251,12 +252,49 @@ impl JavaClient {
         let mut handler = current_screen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if server.recipe_manager.recipe_revision() != recipe_revision {
+        if server.recipe_manager.recipe_revision() != recipe_revision
+            || handler.sync_id() != packet.container_id as u8
+            || !handler.can_use(player.as_ref())
+            || !handler
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
             return;
         }
         let inputs = (0..grid_size)
             .map(|index| crafting_inv.get_stack(index))
             .collect::<Vec<_>>();
+        if handler.worn_cargo_session_token().is_some() {
+            // The actual extended player view has a PRIVATE projected
+            // crafting inventory. The ordinary branch below would debit
+            // real player slots while writing only that unowned shadow.
+            // Quote the same native recipe placement, release the read
+            // guard, then settle its entire before/after under the view's
+            // existing physical owner/grid/cursor journal.
+            if window_type.is_some() || grid_size != 4 || cooking_id.is_some() {
+                return;
+            }
+            let main = player
+                .inventory
+                .main_inventory
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let placement = plan_placement(&inputs, &main, &ingredient_slots, shaped, use_max);
+            let plan = WornRecipeBookPlan {
+                player_before: &main,
+                grid_before: &inputs,
+                placement,
+                recipe_id: crafting_id.filter(|_| recipe_result_cycling_enabled()),
+                revision: recipe_revision,
+            };
+            handler.settle_worn_recipe_book(player.as_ref(), plan);
+            handler.send_content_updates();
+            return;
+        }
         let cooking = if let Some(id) = cooking_id {
             use crate::block::entities::{BlockEntity, furnace_like_block_entity::cooking_machine};
             let Some((furnace, _)) = cooking_machine(crafting_inv.as_ref()) else {

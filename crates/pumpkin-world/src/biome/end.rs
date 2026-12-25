@@ -52,4 +52,14 @@ impl BiomeSupplier for TheEndBiomeSupplier {
 
         &Self::BARRENS_BIOME
     }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        Some(allowed_biomes.contains(&(self.biome(x, 0, z, noise).id as u16)))
+    }
 }

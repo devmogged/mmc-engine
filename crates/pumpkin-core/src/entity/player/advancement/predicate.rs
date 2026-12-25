@@ -1557,6 +1557,7 @@ impl BredAnimalsPredicate {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RecipePredicate {
     pub recipes: Vec<String>,
+    needs_context: bool,
 }
 
 impl RecipePredicate {
@@ -1566,6 +1567,17 @@ impl RecipePredicate {
             return true;
         }
         self.recipes.iter().any(|r| matches_id(r, recipe_id))
+    }
+
+    /// A result notification carrying only a recipe ID cannot prove the
+    /// original ingredient-slot image or a released player condition.
+    #[must_use]
+    pub fn matches_id_only_crafting(&self, recipe_id: &str) -> bool {
+        !self.needs_context
+            && self
+                .recipes
+                .iter()
+                .any(|configured| !configured.is_empty() && matches_id(configured, recipe_id))
     }
 
     #[must_use]
@@ -1587,7 +1599,14 @@ impl RecipePredicate {
                 _ => {}
             }
         }
-        Self { recipes }
+        let needs_context = map.contains_key("player")
+            || map.get("ingredients").is_some_and(
+                |ingredients| !matches!(ingredients, Value::Array(items) if items.is_empty()),
+            );
+        Self {
+            recipes,
+            needs_context,
+        }
     }
 }
 
@@ -1779,10 +1798,14 @@ impl From<pumpkin_data::advancement_data::AdvancementCondition> for CriterionCon
             }),
             AC::RecipeUnlocked(r) => Self::RecipeUnlocked(RecipePredicate {
                 recipes: vec![r.to_string()],
+                needs_context: false,
             }),
-            AC::RecipeCrafted(r) => Self::RecipeCrafted(RecipePredicate {
-                recipes: vec![r.to_string()],
-            }),
+            AC::RecipeCrafted(r) | AC::RecipeCraftedWithContext(r) => {
+                Self::RecipeCrafted(RecipePredicate {
+                    recipes: vec![r.to_string()],
+                    needs_context: matches!(cond, AC::RecipeCraftedWithContext(_)),
+                })
+            }
             AC::PlayerGeneratesContainerLoot(lt) => {
                 Self::PlayerGeneratesContainerLoot(lt.to_string())
             }
@@ -2303,14 +2326,7 @@ impl CriterionConditions {
             "minecraft:slept_in_bed" => Self::SleptInBed,
             "minecraft:consume_item" => Self::ConsumeItem(parse_item_pred(&val)),
             "minecraft:placed_block" => Self::PlacedBlock(PlacedBlockPredicate::from_value(&val)),
-            "minecraft:enter_block" => {
-                let block = val
-                    .get("blocks")
-                    .or_else(|| val.get("block"))
-                    .and_then(TagOrIdMatcher::from_value)
-                    .unwrap_or_default();
-                Self::EnterBlock(block)
-            }
+            "minecraft:enter_block" => enter_block_condition(&val),
             "minecraft:slide_down_block" => {
                 let block = val
                     .get("blocks")
@@ -2716,8 +2732,116 @@ pub fn matches_beacon_condition(cond: &Value, level: i32) -> bool {
     BeaconPredicate::from_value(cond).matches(level)
 }
 
+fn enter_block_condition(value: &Value) -> CriterionConditions {
+    let Some(fields) = value.as_object() else {
+        return if value.is_null() {
+            CriterionConditions::EnterBlock(TagOrIdMatcher::default())
+        } else {
+            CriterionConditions::Impossible
+        };
+    };
+    if fields.is_empty() {
+        return CriterionConditions::EnterBlock(TagOrIdMatcher::default());
+    }
+    // A state/player predicate must not turn into a broader block-only award.
+    let selector = (fields.len() == 1)
+        .then(|| fields.get("blocks").or_else(|| fields.get("block")))
+        .flatten()
+        .filter(|selector| {
+            selector.as_str().is_some_and(|id| !id.is_empty())
+                || selector.as_array().is_some_and(|ids| {
+                    !ids.is_empty()
+                        && ids
+                            .iter()
+                            .all(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+                })
+        });
+    selector.and_then(TagOrIdMatcher::from_value).map_or(
+        CriterionConditions::Impossible,
+        CriterionConditions::EnterBlock,
+    )
+}
+
+#[test]
+fn enter_block_rejects_unimplemented_state_and_malformed_selectors() {
+    use serde_json::json;
+    assert_eq!(
+        enter_block_condition(&json!({"block":"minecraft:powder_snow","state":{"layers":"3"}})),
+        CriterionConditions::Impossible
+    );
+    assert_eq!(
+        enter_block_condition(&json!({"blocks":[42]})),
+        CriterionConditions::Impossible
+    );
+    assert!(matches!(
+        enter_block_condition(&json!({"block":"alexscaves:purple_soda"})),
+        CriterionConditions::EnterBlock(pred)
+            if pred.matches(RegistryKey::Block,"alexscaves:purple_soda")
+                && !pred.matches(RegistryKey::Block,"minecraft:water")
+    ));
+}
+
 /// Evaluates conditions for `minecraft:enter_block` and `minecraft:slide_down_block`.
 #[must_use]
 pub fn matches_enter_block_condition(cond: &Value, block_id: &str) -> bool {
     TagOrIdMatcher::from_value(cond).is_none_or(|m| m.matches(RegistryKey::Block, block_id))
+}
+
+#[cfg(test)]
+mod recipe_credit_tests {
+    use pumpkin_data::Advancement;
+    use serde_json::json;
+
+    use super::{CriterionConditions, RecipePredicate};
+
+    #[test]
+    fn exact_id_alone_does_not_satisfy_nonempty_or_malformed_ingredient_conditions() {
+        for ingredients in [json!([{"items": "minecraft:bedrock"}]), json!(null)] {
+            let predicate = RecipePredicate::from_value(&json!({
+                "recipes": "fixture:paid",
+                "ingredients": ingredients
+            }));
+            assert!(predicate.matches("fixture:paid"));
+            assert!(!predicate.matches("fixture:other"));
+            assert!(!predicate.matches_id_only_crafting("fixture:paid"));
+        }
+        let needs_player = RecipePredicate::from_value(&json!({
+            "recipes": "fixture:paid",
+            "player": {"condition": "minecraft:entity_properties"}
+        }));
+        assert!(!needs_player.matches_id_only_crafting("fixture:paid"));
+        for malformed in [json!({}), json!({"recipes": null}), json!({"recipes": ""})] {
+            let predicate = RecipePredicate::from_value(&malformed);
+            assert!(!predicate.matches_id_only_crafting("fixture:paid"));
+        }
+        for conditions in [
+            json!({"recipe": "fixture:paid"}),
+            json!({"recipes": "fixture:paid", "ingredients": []}),
+        ] {
+            let predicate = RecipePredicate::from_value(&conditions);
+            assert!(predicate.matches_id_only_crafting("fixture:paid"));
+            assert!(!predicate.matches_id_only_crafting("fixture:other"));
+        }
+    }
+
+    #[test]
+    fn compiled_release_decorated_pot_requires_ingredients() {
+        let criterion = Advancement::from_name("adventure/craft_decorated_pot_using_only_sherds")
+            .and_then(|advancement| {
+                advancement.criteria_definitions.iter().find(|criterion| {
+                    criterion.trigger == "minecraft:recipe_crafted"
+                        && criterion.name == "pot_crafted_using_only_sherds"
+                })
+            });
+        let Some(criterion) = criterion else {
+            panic!("the genuine released Decorated Pot criterion is absent");
+        };
+        let CriterionConditions::RecipeCrafted(predicate) =
+            CriterionConditions::from(criterion.conditions)
+        else {
+            panic!("wrong compiled criterion type");
+        };
+        assert!(predicate.matches("minecraft:decorated_pot"));
+        assert!(!predicate.matches_id_only_crafting("minecraft:decorated_pot"));
+    }
 }

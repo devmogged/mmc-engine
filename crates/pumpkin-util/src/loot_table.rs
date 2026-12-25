@@ -172,6 +172,14 @@ pub enum LootFunctionKind {
         levels: LootNumberProvider,
         options: LootEnchantments,
     },
+    EnchantRandomly {
+        options: LootEnchantments,
+        only_compatible: bool,
+    },
+    SetDamage {
+        damage: LootNumberProvider,
+        add: bool,
+    },
     SetCount {
         count: LootNumberProvider,
         add: bool,

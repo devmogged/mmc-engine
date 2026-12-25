@@ -1331,7 +1331,15 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         }
         "minecraft:recipe_crafted" => {
             let r = val.get("recipes").and_then(|v| v.as_str()).unwrap_or("");
-            quote! { AdvancementCondition::RecipeCrafted(#r) }
+            let constrained = val.get("player").is_some()
+                || val.get("ingredients").is_some_and(|ingredients| {
+                    !matches!(ingredients, serde_json::Value::Array(items) if items.is_empty())
+                });
+            if constrained {
+                quote! { AdvancementCondition::RecipeCraftedWithContext(#r) }
+            } else {
+                quote! { AdvancementCondition::RecipeCrafted(#r) }
+            }
         }
         "minecraft:inventory_changed" => {
             if let Some(arr) = val.get("items").and_then(|i| i.as_array())
@@ -2310,8 +2318,11 @@ pub(crate) fn build() -> TokenStream {
             let pool: &'static str = Box::leak(pool_str.into_boxed_str());
 
             let mut slots: Vec<Option<Advancement>> = vec![None; #capacity];
+            let memberships = take_mob_advancement_memberships();
             for (idx, adv) in &STATIC_ADVANCEMENTS {
-                slots[usize::from(*idx)] = Some(adv.clone());
+                let mut adv = adv.clone();
+                extend_mob_advancement(&mut adv, &memberships);
+                slots[usize::from(*idx)] = Some(adv);
             }
 
             let mut req_strs: Vec<&'static str> = Vec::new();

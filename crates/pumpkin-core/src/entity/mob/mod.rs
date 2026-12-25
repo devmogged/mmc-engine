@@ -84,6 +84,8 @@ pub mod carrier_behavior {
     pub const NO_BLOCK_WRITES: u32 = 1 << 16;
     /// Modded mob stays within a local movement margin per tick (no teleportation or explosions).
     pub const LOCAL_REACH: u32 = 1 << 17;
+    /// Leave the original Witch carrier's hand to its registered logical actor.
+    pub const WITCH_SELF_DRINK: u32 = 1 << 18;
 }
 
 pub struct EmbeddedMobProfile {
@@ -1987,7 +1989,18 @@ impl MobEntity {
             return;
         }
 
-        let despawn_distance = f64::from(entity.entity_type.category.despawn_distance);
+        // Only an embedder's named category opts out of the prior carrier rule.
+        let despawn_category = if crate::world::natural_spawner::embedder_categories().is_empty() {
+            entity.entity_type.category
+        } else {
+            let category = crate::world::natural_spawner::spawn_category(mob);
+            if category.id >= crate::world::natural_spawner::FIRST_EMBEDDER_SPAWN_CATEGORY {
+                category
+            } else {
+                entity.entity_type.category
+            }
+        };
+        let despawn_distance = f64::from(despawn_category.despawn_distance);
         if nearest_dist_sq > despawn_distance * despawn_distance {
             mob.get_entity().remove();
             return;
@@ -2727,8 +2740,20 @@ pub trait Mob: EntityBase + Send + Sync {
             }
         }
 
+        // The callback runs outside the equipment lock. A second shearing
+        // attempt or an equipment change can win while it is in flight.
+        let removed = {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(&slot).are_equal(&stack) {
+                return Some(false);
+            }
+            equipment.put(&slot, ItemStack::EMPTY.clone())
+        };
+        living.send_equipment_changes(&[(slot, ItemStack::EMPTY.clone())]);
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
         world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
@@ -2737,8 +2762,8 @@ pub trait Mob: EntityBase + Send + Sync {
                 source_entity: Some(player.as_ref()),
             },
         );
-        let item_id = stack.item.registry_key.to_string();
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
+        let item_id = removed.item.registry_key.to_string();
+        entity.spawn_at_location_with_offset(removed, super::average_passenger_attachment(self));
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
                 entity_type: format!("minecraft:{}", entity.entity_type.resource_name),

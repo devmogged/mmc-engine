@@ -638,6 +638,69 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    /// Apply the explosion callback of one already-selected loaded block. The
+    /// explosion is callback context only: no ray march, entity effects, event
+    /// broadcast, fire spread or loose block loot is requested here.
+    pub fn affect_exact_cell_without_loot(
+        &self,
+        world: &Arc<World>,
+        position: &BlockPos,
+        expected: BlockStateId,
+    ) -> bool {
+        if expected.to_state().is_air()
+            || world.get_block_state_id_if_loaded(position) != Some(expected)
+            || super::is_protected_cell(expected)
+        {
+            return false;
+        }
+        if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+            let mut cells = vec![*position];
+            filter(world, self.source, &mut cells);
+            if !cells.contains(position) {
+                return false;
+            }
+        }
+        if super::has_non_player_break_hook(expected) {
+            match super::dispatch_non_player_break(&super::NonPlayerBreakRequest {
+                world,
+                position: *position,
+                state: expected,
+                drop_items: false,
+                explosion: true,
+                loot: LootContextParameters {
+                    this_entity: self.source,
+                    ..Default::default()
+                },
+            }) {
+                super::NonPlayerBreakOutcome::Broken => return true,
+                super::NonPlayerBreakOutcome::Denied => return false,
+                super::NonPlayerBreakOutcome::Pass => {}
+            }
+        }
+        let block = Block::from_state_id(expected);
+        if world
+            .set_block_state_if(
+                position,
+                BlockStateId::AIR,
+                BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
+                |live| live == expected,
+            )
+            .is_none()
+        {
+            return false;
+        }
+        world.close_container_screens_at(position);
+        if let Some(behavior) = world.block_registry.get_pumpkin_block(block.id) {
+            behavior.explode(ExplodeArgs {
+                world,
+                block,
+                position,
+                explosion: self,
+            });
+        }
+        true
+    }
+
     /// Vanilla `ServerExplosion`'s fire flag, independent of block interaction.
     #[must_use]
     pub const fn with_fire(mut self, fire: bool) -> Self {

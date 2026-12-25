@@ -2181,7 +2181,9 @@ static STATIC_ADVANCEMENTS: [(u16, Advancement); 127usize] = [
             criteria_definitions: &[AdvancementCriterion {
                 name: "pot_crafted_using_only_sherds",
                 trigger: "minecraft:recipe_crafted",
-                conditions: AdvancementCondition::RecipeCrafted("minecraft:decorated_pot"),
+                conditions: AdvancementCondition::RecipeCraftedWithContext(
+                    "minecraft:decorated_pot",
+                ),
             }],
         },
     ),
@@ -9991,8 +9993,11 @@ static ADVANCEMENTS: LazyLock<&'static [Advancement]> = LazyLock::new(|| {
     pos += str_len;
     let pool: &'static str = Box::leak(pool_str.into_boxed_str());
     let mut slots: Vec<Option<Advancement>> = vec![None; 1866usize];
+    let memberships = take_mob_advancement_memberships();
     for (idx, adv) in &STATIC_ADVANCEMENTS {
-        slots[usize::from(*idx)] = Some(adv.clone());
+        let mut adv = adv.clone();
+        extend_mob_advancement(&mut adv, &memberships);
+        slots[usize::from(*idx)] = Some(adv);
     }
     let mut req_strs: Vec<&'static str> = Vec::new();
     let mut req_group_spans: Vec<(usize, usize)> = Vec::new();

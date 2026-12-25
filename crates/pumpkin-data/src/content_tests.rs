@@ -169,6 +169,7 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
         conductor: Some(false),
         solid_render: Some(true),
         can_occlude: Some(true),
+        ..super::StatePredicates::default()
     };
     block.states[0].water_fill = Some(false);
     block.states.push(StateDefinition {

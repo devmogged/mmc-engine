@@ -37,9 +37,9 @@ impl BedrockClient {
                 }
 
                 if player.gamemode.load() == GameMode::Creative {
-                    let new_state = world.break_block(
+                    let new_state = world.mine_player_block(
                         &location,
-                        Some(player),
+                        player,
                         BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
                     );
                     if new_state.is_some() {
@@ -65,7 +65,7 @@ impl BedrockClient {
                         } else {
                             BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
                         };
-                        let new_state = world.break_block(&location, Some(player), flags);
+                        let new_state = world.mine_player_block(&location, player, flags);
                         if new_state.is_some() {
                             server.block_registry.broken(
                                 &world,
@@ -165,7 +165,7 @@ impl BedrockClient {
                         } else {
                             BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
                         };
-                        if world.break_block(&location, Some(player), flags).is_some() {
+                        if world.mine_player_block(&location, player, flags).is_some() {
                             server
                                 .block_registry
                                 .broken(&world, block, player, &location, server, state);

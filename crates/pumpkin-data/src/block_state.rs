@@ -234,6 +234,10 @@ impl BlockState {
         self.state_flags & IS_LIQUID != 0
     }
 
+    pub(crate) const fn mark_retained_fluid(&mut self) {
+        self.state_flags |= IS_LIQUID;
+    }
+
     /// Returns the legacy value for whether a block is solid.
     #[must_use]
     pub const fn is_solid(&self) -> bool {

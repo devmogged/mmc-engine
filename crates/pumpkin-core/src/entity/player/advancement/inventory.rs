@@ -4,6 +4,7 @@ use super::predicate::{CriterionConditions, InventoryItemSnapshot};
 use crate::entity::player::Player;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::Inventory;
+use pumpkin_inventory::native_menu::PlayerSnapshot;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{ScreenHandlerBehaviour, ScreenHandlerListener};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,6 +95,56 @@ impl InventoryListener {
         }
     }
 
+    fn queue(&self, change: Change) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(change);
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    pub(in crate::entity::player) fn record_committed(
+        &self,
+        before: &PlayerSnapshot,
+        after: &PlayerSnapshot,
+    ) {
+        let mut changed = Vec::new();
+        let mut contents = Contents::default();
+        let mut any_changed = false;
+        let mut record = |old: Option<&ItemStack>, next: Option<&ItemStack>| {
+            contents.record(next);
+            let old = old.filter(|stack| !stack.is_empty());
+            let next = next.filter(|stack| !stack.is_empty());
+            let same = match (old, next) {
+                (None, None) => true,
+                (Some(old), Some(next)) => {
+                    old.item_count == next.item_count && old.are_items_and_components_equal(next)
+                }
+                _ => false,
+            };
+            if !same {
+                any_changed = true;
+                changed.extend(next.and_then(item));
+            }
+        };
+
+        for (old, next) in before.main().iter().zip(after.main()) {
+            record(Some(old), Some(next));
+        }
+        for slot in self.inventory.equipment_slots.values() {
+            record(
+                before.equipment().equipment.get(slot),
+                after.equipment().equipment.get(slot),
+            );
+        }
+        if any_changed {
+            self.queue(Change {
+                changed,
+                contents: Some(contents),
+            });
+        }
+    }
+
     pub(in crate::entity::player) fn publish(&self, player: &Player) {
         if !self.dirty.load(Ordering::Acquire) {
             return;
@@ -130,17 +181,12 @@ impl ScreenHandlerListener for InventoryListener {
         if owned.peek().is_none() {
             return;
         }
-        let event = Change {
+        self.queue(Change {
             changed: owned
                 .filter_map(|i| item(&handler.tracked_stacks[i]))
                 .collect(),
             contents: Contents::observed(&self.inventory),
-        };
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
-        self.dirty.store(true, Ordering::Release);
+        });
     }
 }
 
@@ -149,6 +195,36 @@ mod tests {
     use super::*;
     use crate::entity::player::advancement::predicate::InventoryChangedPredicate;
     use serde_json::json;
+
+    #[test]
+    fn committed_menu_witness_ignores_selection_and_recognizes_exact_owned_cells() {
+        use pumpkin_data::item::Item as NativeItem;
+        let live = Arc::new(PlayerInventory::new(Arc::default(), Arc::default()));
+        let listener = InventoryListener::new(Arc::clone(&live));
+        let before = PlayerSnapshot::capture(&live);
+        live.set_selected_slot(1);
+        listener.record_committed(&before, &PlayerSnapshot::capture(&live));
+        assert!(!listener.dirty.load(Ordering::Acquire));
+
+        live.main_inventory.write().unwrap()[0] = ItemStack::new(16, &NativeItem::ENDER_PEARL);
+        let after = PlayerSnapshot::capture(&live);
+        listener.record_committed(&before, &after);
+        let pearl = CriterionConditions::InventoryChanged(InventoryChangedPredicate::from_value(
+            &json!({"items":[{"items":"minecraft:ender_pearl"}],"slots":{"full":1,"occupied":1}}),
+        ));
+        let local = CriterionConditions::InventoryChanged(InventoryChangedPredicate::from_value(
+            &json!({"items":[{"items":"minecraft:ender_pearl"}]}),
+        ));
+        let mut pending = listener.pending.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].matches(&pearl));
+        pending.clear();
+        drop(pending);
+
+        live.main_inventory.write().unwrap()[1] = ItemStack::new(1, &NativeItem::STICK);
+        listener.record_committed(&after, &PlayerSnapshot::capture(&live));
+        assert!(!listener.pending.lock().unwrap()[0].matches(&local));
+    }
 
     #[test]
     fn slot_bounds_use_actual_item_caps_and_the_same_observed_broadcast() {

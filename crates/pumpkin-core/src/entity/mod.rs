@@ -116,6 +116,7 @@ pub mod r#type;
 pub mod vehicle;
 pub mod velocity_transfer;
 pub mod weak_slot;
+pub mod worn_fluid;
 
 pub use lightning::LightningBoltEntity;
 
@@ -297,13 +298,10 @@ impl dyn EntityBase + '_ {
 
     #[must_use]
     pub fn do_teams_allow_damage(&self, other: &dyn EntityBase) -> bool {
-        let Some(team) = self.get_team_name() else {
+        let Some((team, allow_friendly_fire)) = self.get_team_friendly_fire() else {
             return true;
         };
-        other.get_team_name().as_ref() != Some(&team)
-            || self
-                .get_team()
-                .is_some_and(|team| team.is_allow_friendly_fire())
+        allow_friendly_fire || other.get_team_name().as_ref() != Some(&team)
     }
 }
 
@@ -355,6 +353,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn increase_air_supply(&self, current: i32) -> i32 {
+        if self
+            .get_living_entity()
+            .is_some_and(effect::suppresses_air_recovery)
+        {
+            return current;
+        }
         self.get_mob().map_or_else(
             || {
                 current
@@ -612,6 +616,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -619,9 +629,55 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        scoreboard.get_entity_team(key).cloned()
+    }
+
+    fn get_team_collision_info(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision_info();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_collision_info(key)
+    }
+
+    fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_friendly_fire();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_friendly_fire(key)
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -635,6 +691,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -643,7 +705,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return None;
         }
         scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
+            .get_entity_team(key)
             .map(|team| team.name.clone())
     }
 
@@ -759,6 +821,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    /// Restore seat presentation after attaching a passenger from ordinary saved entity data.
+    /// This does not fire mount events or any live admission hooks.
+    fn on_passenger_restored(&self, _passenger: &dyn EntityBase) {}
 
     /// Called after a passenger has been removed from this entity.
     fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
@@ -1209,10 +1275,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.interact_with_hand(player, item_stack, hand)
     }
 
+    fn fire_immune(&self) -> bool {
+        self.get_entity().is_fire_immune()
+            || self
+                .get_living_entity()
+                .is_some_and(living::armor_set_grants_fire_immunity)
+    }
+
     fn set_on_fire_for(&self, seconds: f32) {
-        let entity = self.get_entity();
-        // Exclude fire-immune entities (ex. certain items) from burn damage
-        if !entity.is_fire_immune() {
+        // Exclude inherently or currently equipped fire-immune entities.
+        if !self.fire_immune() {
             self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
         }
     }
@@ -3250,6 +3322,7 @@ impl Entity {
                 let chunk_pos = self.chunk_pos.load();
                 if sx != chunk_pos.x || sz != chunk_pos.y {
                     self.chunk_pos.store(Vector2::new(sx, sz));
+                    world.entity_tracker.on_entity_chunk_changed(self.entity_id);
                 }
             }
         }
@@ -3996,6 +4069,8 @@ impl Entity {
         eye_level_box.max.y = eye_level_box.min.y;
 
         let mut suffocating = false;
+        let player = caller.get_player();
+        let mut last_entered = None;
         let world = self.world.load();
         let mut handle_block = |pos: BlockPos, state_id: pumpkin_data::BlockStateId| {
             let block = Block::from_state_id(state_id);
@@ -4028,6 +4103,14 @@ impl Entity {
             if bounding_box.intersects(&collision_shape.at_pos(pos)) {
                 if block == &Block::POWDER_SNOW {
                     self.is_in_powder_snow.store(true, Relaxed);
+                }
+                // This is the same loaded inside-shape intersection that
+                // applies vanilla block effects; adjacent cells never match.
+                if let Some(player) = player
+                    && last_entered != Some(block.name)
+                {
+                    last_entered = Some(block.name);
+                    player.trigger_entered_block(block.name);
                 }
                 if let Some(server_arc) = world.server.upgrade() {
                     world.block_registry.on_entity_collision(
@@ -5250,6 +5333,14 @@ impl Entity {
 
     /// Sets the `Entity` yaw & pitch rotation
     pub fn set_rotation(&self, yaw: f32, pitch: f32) {
+        self.set_look_rotation(yaw, pitch);
+        if self.entity_type == &EntityType::PLAYER {
+            self.body_yaw.store(yaw);
+        }
+    }
+
+    /// Apply a player's live look without snapping their separate torso.
+    fn set_look_rotation(&self, yaw: f32, pitch: f32) {
         let _mutation = self.checkpoint_mutation();
         // TODO
         self.yaw.store(yaw);
@@ -7788,6 +7879,8 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
+        use crate::entity::player::advancement::trigger::criterion_entity_type;
+
         let allowed = vehicle.passenger_seats(passenger.as_ref());
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
@@ -7873,10 +7966,10 @@ impl Entity {
             player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
                 .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                .map(|p| criterion_entity_type(p.as_ref()));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -7885,14 +7978,8 @@ impl Entity {
                 if let Some(player) = p.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                self.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
+                            vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
+                            passenger_type: Some(criterion_entity_type(passenger.as_ref())),
                         },
                     );
                 }
@@ -8011,12 +8098,13 @@ impl Entity {
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
-            passengers.insert(0, passenger);
+            passengers.insert(0, Arc::clone(&passenger));
         } else {
-            passengers.push(passenger);
+            passengers.push(Arc::clone(&passenger));
         }
         self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
+        vehicle.on_passenger_restored(passenger.as_ref());
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
@@ -9021,7 +9109,7 @@ impl Entity {
         let fire_ticks = self.fire_ticks.load(Ordering::Relaxed);
 
         // Check for fire immunity (or if the specific entity is)
-        let is_immune = self.is_fire_immune();
+        let is_immune = caller.fire_immune();
         if fire_ticks > 0 {
             if is_immune {
                 self.fire_ticks.store(fire_ticks - 4, Ordering::Relaxed);

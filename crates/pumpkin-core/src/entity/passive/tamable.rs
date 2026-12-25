@@ -21,6 +21,12 @@ pub const SITTING_FLAG: u8 = 1;
 pub const TAME_FLAG: u8 = 4;
 pub const TELEPORT_WHEN_DISTANCE_IS_SQ: f64 = 144.0;
 
+pub(crate) const fn tamable_flags(tamed: bool, sitting: bool) -> i8 {
+    let tame = if tamed { TAME_FLAG } else { 0 };
+    let pose = if sitting { SITTING_FLAG } else { 0 };
+    (tame | pose).cast_signed()
+}
+
 pub struct TamableData {
     pub is_tame: AtomicBool,
     /// The owner's command, saved as `Sitting`.
@@ -52,17 +58,9 @@ pub trait TamableAnimal: Animal {
         let mob_entity = self.get_mob_entity();
         let entity = &mob_entity.living_entity.entity;
         self.get_tamable_data().is_tame.store(tame, Relaxed);
-        let mut flags = if self.is_in_sitting_pose() {
-            SITTING_FLAG
-        } else {
-            0
-        };
-        if tame {
-            flags |= TAME_FLAG;
-        }
         entity.set_synced_data(
             pumpkin_data::tracked_data::tamable_animal::DATA_FLAGS_ID,
-            flags as i8,
+            tamable_flags(tame, self.is_in_sitting_pose()),
         );
         if let Some(meta) = self.mob_metadata() {
             entity.send_bedrock_actor_data(&meta.to_bedrock_actor_data());
@@ -79,13 +77,9 @@ pub trait TamableAnimal: Animal {
         self.get_tamable_data()
             .in_sitting_pose
             .store(sitting, Relaxed);
-        let mut flags = if sitting { SITTING_FLAG } else { 0 };
-        if self.is_tame() {
-            flags |= TAME_FLAG;
-        }
         entity.set_synced_data(
             pumpkin_data::tracked_data::tamable_animal::DATA_FLAGS_ID,
-            flags as i8,
+            tamable_flags(self.is_tame(), sitting),
         );
         if let Some(meta) = self.mob_metadata() {
             entity.send_bedrock_actor_data(&meta.to_bedrock_actor_data());

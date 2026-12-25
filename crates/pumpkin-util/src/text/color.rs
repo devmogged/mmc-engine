@@ -492,6 +492,14 @@ impl std::fmt::Display for NamedColor {
     }
 }
 
+impl std::str::FromStr for NamedColor {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&str> for NamedColor {
     type Error = ();
 
@@ -515,5 +523,24 @@ impl TryFrom<&str> for NamedColor {
             "white" => Ok(Self::White),
             _ => Err(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod from_str_compat_tests {
+    use super::NamedColor;
+
+    #[test]
+    fn existing_color_parser_is_preserved() {
+        assert!(matches!(
+            "dark_red".parse::<NamedColor>(),
+            Ok(NamedColor::DarkRed)
+        ));
+        assert!(matches!(
+            NamedColor::try_from("dark_red"),
+            Ok(NamedColor::DarkRed)
+        ));
+        assert!("not_a_color".parse::<NamedColor>().is_err());
+        assert!(NamedColor::try_from("not_a_color").is_err());
     }
 }
