@@ -20,6 +20,17 @@ pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bo
     matches!(result, BlockActionResult::Pass)
 }
 
+/// Keep ordinary item use attribution unchanged. Registered fixed drinks credit only at finish.
+pub(crate) fn credit_ordinary_use(player: &Player, item: u16) {
+    if !ItemRegistry::fixed_potion_at_hand_finish(item) {
+        player.increment_stat(
+            pumpkin_data::statistic::StatisticCategory::Used,
+            i32::from(item),
+            1,
+        );
+    }
+}
+
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
 
 /// Optional host adjustment of a normal direct primary hit with a nonempty vanilla item.
@@ -387,6 +398,13 @@ impl ItemRegistry {
         if let Some(handler) = CONTENT_BEHAVIOUR.get() {
             handler.on_successful_melee_hit(item, attacker, target, damage);
         }
+    }
+
+    pub(crate) fn fixed_potion_at_hand_finish(item: u16) -> bool {
+        item >= Item::VANILLA_COUNT
+            && CONTENT_BEHAVIOUR
+                .get()
+                .is_some_and(|handler| handler.fixed_potion_at_hand_finish(item))
     }
 
     pub(crate) fn content_use(

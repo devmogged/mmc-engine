@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::registry::credit_ordinary_use;
 use crate::item::registry::{PreUseRayResult, pre_use_ray};
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -58,7 +59,7 @@ impl JavaClient {
         }
 
         let (item_id, _item) = (item_in_hand.item.id, item_in_hand.item);
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
+        credit_ordinary_use(player, item_id);
 
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
             player.eye_position(),
