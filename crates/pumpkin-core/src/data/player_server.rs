@@ -76,6 +76,8 @@ fn capture_paid_crafting_grid(
         menu.crafting_grid()
     } else if let Some(menu) = screen.as_any().downcast_ref::<PlayerScreenHandler>() {
         menu.crafting_grid()
+    } else if let Some(grid) = screen.journaled_player_grid() {
+        grid
     } else {
         return;
     };
@@ -178,12 +180,18 @@ impl ServerPlayerData {
         (order, nbt)
     }
 
+    /// A negotiated paid view must be known capable of native custody
+    /// before opening, rather than presenting slots that can never settle.
+    pub fn durable_menu_available(&self, player: &Player) -> bool {
+        self.storage.is_save_enabled() && player.client.should_persist_player_data()
+    }
+
     pub fn prepare_menu_save<'a>(
         &self,
         player: &'a Player,
         cursor: &ItemStack,
     ) -> Option<MenuSave<'a>> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.durable_menu_available(player) {
             return None;
         }
         let gate = player
@@ -199,6 +207,23 @@ impl ServerPlayerData {
             player.menu_checkpoint.load(),
             gate,
         ))
+    }
+
+    /// Called only from the actual tracked owner screen under its current
+    /// screen lock. Add its complete live 2×2 recovery preimage to the same
+    /// menu save before the private native trial changes anything.
+    pub fn prepare_worn_cargo_save<'a>(
+        &self,
+        player: &'a Player,
+        cursor: &ItemStack,
+        grid: &[ItemStack],
+    ) -> Option<MenuSave<'a>> {
+        if grid.len() != 4 || player.has_unclaimed_paid_crafting() {
+            return None;
+        }
+        let mut save = self.prepare_menu_save(player, cursor)?;
+        write_paid_crafting_recovery(&mut save.nbt, grid);
+        Some(save)
     }
 
     /// Keep the current cursor and save lineage stable during an external

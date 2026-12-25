@@ -42,6 +42,8 @@ mod ai;
 mod chunk_loading;
 mod vibration;
 
+use crate::world::game_event::vibration::VibrationData;
+
 const DUPLICATION_COOLDOWN_TICKS: i64 = 6000;
 const ITEM_PICKUP_REACH: Vector3<f64> = Vector3::new(1.0, 1.0, 1.0);
 const THROW_SOUND_PITCHES: &[f32] = &[
@@ -54,19 +56,19 @@ pub struct AllayEntity {
     duplication_cooldown: AtomicI64,
     inventory: Mutex<ItemStack>,
     jukebox_pos: AtomicCell<Option<BlockPos>>,
-    vibration: OnceLock<Box<Mutex<vibration::VibrationData>>>,
+    vibration: OnceLock<Box<Mutex<VibrationData>>>,
     noteblock_chunk: OnceLock<Box<Mutex<Option<chunk_loading::NoteBlockChunk>>>>,
 }
 
 impl AllayEntity {
-    fn lock_vibration(&self) -> MutexGuard<'_, vibration::VibrationData> {
+    fn lock_vibration(&self) -> MutexGuard<'_, VibrationData> {
         self.vibration
-            .get_or_init(|| Box::new(Mutex::new(vibration::VibrationData::default())))
+            .get_or_init(|| Box::new(Mutex::new(VibrationData::default())))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_vibration_if_initialized(&self) -> Option<MutexGuard<'_, vibration::VibrationData>> {
+    fn lock_vibration_if_initialized(&self) -> Option<MutexGuard<'_, VibrationData>> {
         self.vibration
             .get()
             .map(|v| v.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -578,7 +580,7 @@ impl Mob for AllayEntity {
         let items = stack.to_nbt().map(NbtTag::Compound).into_iter().collect();
         nbt.put_list("Inventory", items);
         let listener = self.vibration.get().map_or_else(
-            || vibration::VibrationData::default().write_nbt(),
+            || VibrationData::default().write_nbt(),
             |v| {
                 v.lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -608,13 +610,12 @@ impl Mob for AllayEntity {
             }
         }
         if let Some(listener) = nbt.get_compound("listener") {
-            let parsed = vibration::VibrationData::read_nbt(listener);
+            let parsed = VibrationData::read_nbt(listener);
             if !parsed.is_empty() || self.vibration.get().is_some() {
                 *self.lock_vibration() = parsed;
             }
         } else if let Some(v) = self.vibration.get() {
-            *v.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                vibration::VibrationData::default();
+            *v.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = VibrationData::default();
         }
     }
 

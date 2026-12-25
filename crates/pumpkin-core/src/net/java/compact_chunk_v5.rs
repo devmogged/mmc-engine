@@ -2087,18 +2087,15 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
             }
         }
 
-        let has_blk_pred = if need_blk {
-            compute_block_light_prediction(
+        let has_blk_pred = need_blk
+            && compute_block_light_prediction(
                 &s.all_decoded[chunk_idx],
                 &s.op_em_slab,
                 &s.op,
                 &mut s.light,
                 &mut s.buckets,
                 &mut s.cur_bucket,
-            )
-        } else {
-            false
-        };
+            );
         for (sec_idx, section) in light_engine.block_light.iter().enumerate() {
             match section {
                 LightContainer::Empty(_) => s.light_headers.write_u8(0)?,

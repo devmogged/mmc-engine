@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
 use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
@@ -747,6 +747,7 @@ pub struct ItemDisplayEntity {
     pub item_stack: Mutex<ItemStack>,
     pub item_display: AtomicU8,
     transient: bool,
+    tameable_seat: AtomicBool,
 }
 
 impl ItemDisplayEntity {
@@ -764,7 +765,52 @@ impl ItemDisplayEntity {
             transient,
             item_stack: Mutex::new(ItemStack::new(0, &pumpkin_data::item::Item::AIR)),
             item_display: AtomicU8::new(0),
+            tameable_seat: AtomicBool::new(false),
         })
+    }
+
+    /// Enable the native sitting pose for pets using this invisible seat carrier.
+    /// This is separate from the owner's standing/sitting order.
+    pub fn enable_tameable_seat(&self) {
+        self.tameable_seat.store(true, Ordering::Relaxed);
+    }
+
+    fn should_discard_fixed_seat(&self, world: &crate::world::World) -> bool {
+        let entity = self.get_entity();
+        let Some(saved) = entity.custom_data_if_present() else {
+            return false;
+        };
+        let occupied = entity.has_passengers();
+        // Read the supporting cell before taking the entity-data lock. Missing
+        // chunks never turn an occupied, paid seat into a removal candidate.
+        let support = occupied
+            .then(|| world.get_block_state_if_loaded(&entity.block_pos.load()))
+            .flatten();
+        let saved = saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tag) = saved
+            .get_compound("moddedmc:stationary_seat")
+            .and_then(|state| state.get_string("support_tag"))
+        else {
+            return false;
+        };
+        !occupied
+            || support.is_some_and(|state| {
+                !pumpkin_data::tag_overlay::contains(
+                    pumpkin_data::tag::RegistryKey::Block,
+                    pumpkin_data::Block::from_state_id(state.id).id.as_u16(),
+                    tag,
+                )
+            })
+    }
+
+    fn update_rider_pose(&self, rider: &dyn EntityBase, seated: bool) {
+        if self.tameable_seat.load(Ordering::Relaxed)
+            && let Some(pet) = rider.get_mob().and_then(|mob| mob.as_tamable())
+        {
+            pet.set_in_sitting_pose(seated);
+        }
     }
 
     pub fn get_item(&self) -> ItemStack {
@@ -804,8 +850,23 @@ impl EntityBase for ItemDisplayEntity {
         !self.transient
     }
 
+    fn on_passenger_added(&self, rider: &dyn EntityBase, _first: bool) {
+        self.update_rider_pose(rider, true);
+    }
+
+    fn on_passenger_restored(&self, rider: &dyn EntityBase) {
+        self.update_rider_pose(rider, true);
+    }
+
+    fn on_passenger_removed(&self, rider: &dyn EntityBase, _last: bool) {
+        self.update_rider_pose(rider, false);
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
+        if self.tameable_seat.load(Ordering::Relaxed) {
+            nbt.put_bool("moddedmc_tameable_seat", true);
+        }
         let display_mode_str = match self.item_display.load(Ordering::Relaxed) {
             1 => "thirdperson_lefthand",
             2 => "thirdperson_righthand",
@@ -825,6 +886,10 @@ impl EntityBase for ItemDisplayEntity {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
+        self.tameable_seat.store(
+            nbt.get_bool("moddedmc_tameable_seat").unwrap_or(false),
+            Ordering::Relaxed,
+        );
         if let Some(item) = nbt
             .get_compound("item")
             .and_then(ItemStack::read_item_stack)
@@ -850,7 +915,15 @@ impl EntityBase for ItemDisplayEntity {
         }
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {}
+    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+        if !self.tameable_seat.load(Ordering::Relaxed) {
+            return;
+        }
+        let world = self.get_entity().world.load_full();
+        if self.should_discard_fixed_seat(&world) {
+            world.discard_entity_if(caller, || self.should_discard_fixed_seat(&world));
+        }
+    }
 
     fn init_data_tracker(&self) {
         self.display.init_display_data_tracker();

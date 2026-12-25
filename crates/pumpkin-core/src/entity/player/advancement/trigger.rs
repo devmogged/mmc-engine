@@ -66,12 +66,16 @@ fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
 }
 
 pub(crate) fn criterion_entity_type(entity: &dyn crate::entity::EntityBase) -> String {
-    crate::entity::ai::goal::breed::embedded_kind(entity).unwrap_or_else(|| {
-        format!(
-            "minecraft:{}",
-            entity.get_entity().entity_type.resource_name
-        )
-    })
+    entity
+        .named_entity_type()
+        .map(str::to_owned)
+        .or_else(|| crate::entity::ai::goal::breed::embedded_kind(entity))
+        .unwrap_or_else(|| {
+            format!(
+                "minecraft:{}",
+                entity.get_entity().entity_type.resource_name
+            )
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -332,6 +336,21 @@ impl Player {
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
         }
+    }
+
+    /// Publish an exact recipe ID without inferring an ingredient image or
+    /// player-specific loot predicate from an already committed result.
+    pub fn trigger_recipe_crafted_id_only(&self, recipe_id: &str) {
+        self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
+            CriterionConditions::RecipeCrafted(predicate) => {
+                predicate.matches_id_only_crafting(recipe_id)
+            }
+            CriterionConditions::Custom { conditions, .. } => {
+                predicate::RecipePredicate::from_value(conditions)
+                    .matches_id_only_crafting(recipe_id)
+            }
+            _ => false,
+        });
     }
 
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.

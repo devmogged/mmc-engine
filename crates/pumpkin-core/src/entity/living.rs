@@ -185,6 +185,77 @@ fn actual_armor_slot_refuses_replaced_damage_component_and_breaks_only_its_curre
     assert_eq!(gear.get(&EquipmentSlot::FEET).item.id, Item::IRON_BOOTS.id);
 }
 
+/// Restore the same persisted health value to both native storage and Java metadata.
+fn restore_living_health(
+    health: &AtomicCell<f32>,
+    metadata: &super::synched_entity_data::SynchedEntityData,
+    nbt: &NbtCompound,
+    default: impl FnOnce() -> f32,
+) {
+    let value = nbt.get_numeric_float("Health").unwrap_or_else(default);
+    health.store(value);
+    metadata.set(tracked_data::living_entity::DATA_HEALTH_ID, value);
+}
+
+#[test]
+fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
+-> Result<(), WritingError> {
+    use pumpkin_protocol::java::client::play::Metadata;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    let version = JavaMinecraftVersion::V_26_3;
+    let tracked = tracked_data::living_entity::DATA_HEALTH_ID;
+    let expected = |value: f32| -> Result<Vec<u8>, WritingError> {
+        let mut packet = Vec::new();
+        Metadata::new(tracked, value).write(&mut packet, &version)?;
+        packet.push(255);
+        Ok(packet)
+    };
+
+    let health = AtomicCell::new(16.0f32);
+    let metadata = super::synched_entity_data::SynchedEntityData::new();
+    metadata.define(tracked, 16.0f32);
+    let mut nbt = NbtCompound::new();
+    for value in [30.0f32, 23.0, 0.0] {
+        nbt.put("Health", NbtTag::Float(value));
+        restore_living_health(&health, &metadata, &nbt, || 16.0);
+        assert_eq!(health.load().to_bits(), value.to_bits());
+        let packet = expected(value)?;
+        assert_eq!(
+            metadata.pack_dirty_for_version(&version).as_deref(),
+            Some(packet.as_slice())
+        );
+        metadata.clear_dirty();
+        assert!(!metadata.is_dirty());
+        assert_eq!(
+            metadata
+                .get_non_default_values_for_version(&version)
+                .as_deref(),
+            Some(packet.as_slice())
+        );
+    }
+
+    // A fresh tracker on cold load must publish the actual persisted value,
+    // not a carrier default; a missing Health still uses the existing fallback.
+    let cold = super::synched_entity_data::SynchedEntityData::new();
+    nbt.put("Health", NbtTag::Float(23.0));
+    restore_living_health(&health, &cold, &nbt, || 16.0);
+    let packet = expected(23.0)?;
+    assert_eq!(health.load().to_bits(), 23.0f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    restore_living_health(&health, &cold, &NbtCompound::new(), || 12.5);
+    let packet = expected(12.5)?;
+    assert_eq!(health.load().to_bits(), 12.5f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    Ok(())
+}
+
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
     pub defender: &'a dyn EntityBase,
@@ -275,6 +346,8 @@ pub struct DeathDropOptions {
     pub extended_lifetime: bool,
     pub pickup_delay: u8,
     pub experience_override: Option<u16>,
+    /// Keep native XP at the kill even when the items are delayed.
+    pub immediate_experience: bool,
 }
 
 /// Presentation applied to native item stacks published immediately during a mob's death.
@@ -320,6 +393,7 @@ impl DelayedDeathLoot {
                 unlimited_lifetime: tag.get_bool("UnlimitedLifetime").unwrap_or_default(),
                 extended_lifetime: tag.get_bool("ExtendedLifetime").unwrap_or_default(),
                 experience_override: None,
+                immediate_experience: false,
                 pickup_delay: tag
                     .get_short("PickupDelay")
                     .and_then(|delay| u8::try_from(delay).ok())
@@ -488,6 +562,35 @@ impl EffectParticle {
                 | effect.effect_type.color as u32) as i32,
         }
     }
+}
+
+/// Apply the native entity-pushing rules for lightweight team collision snapshots.
+#[must_use]
+pub fn is_allowed_by_team_collision_rules(
+    own_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+    their_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+) -> bool {
+    use crate::world::scoreboard::CollisionRule;
+
+    let own_rule = own_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+    let their_rule = their_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+
+    if own_rule == CollisionRule::Never || their_rule == CollisionRule::Never {
+        return false;
+    }
+
+    let same_team = own_team
+        .zip(their_team)
+        .is_some_and(|(own, their)| own.name == their.name);
+
+    if (own_rule == CollisionRule::PushOwnTeam || their_rule == CollisionRule::PushOwnTeam)
+        && same_team
+    {
+        return false;
+    }
+
+    (own_rule != CollisionRule::PushOtherTeams && their_rule != CollisionRule::PushOtherTeams)
+        || same_team
 }
 
 /// Apply the native entity-pushing rules for the two scoreboard teams.
@@ -2767,7 +2870,7 @@ impl LivingEntity {
         if !world.has_other_entity_or_player_in_box(&entity_bb, self.entity.entity_id) {
             return;
         }
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        let mut own_team: Option<Option<crate::world::scoreboard::TeamCollisionInfo>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -2781,8 +2884,11 @@ impl LivingEntity {
                 {
                     return false;
                 }
-                let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                let own = own_team.get_or_insert_with(|| dyn_self.get_team_collision_info());
+                is_allowed_by_team_collision_rules(
+                    own.as_ref(),
+                    entity.get_team_collision_info().as_ref(),
+                )
             })
             .collect();
 
@@ -2896,11 +3002,8 @@ impl LivingEntity {
 
         let mut velo = self.entity.velocity.load();
 
-        let can_powder_snow_climb = if self.entity.was_in_powder_snow.load(Relaxed) {
-            crate::block::blocks::powder_snow::can_entity_walk_on_powder_snow(caller)
-        } else {
-            false
-        };
+        let can_powder_snow_climb = self.entity.was_in_powder_snow.load(Relaxed)
+            && crate::block::blocks::powder_snow::can_entity_walk_on_powder_snow(caller);
 
         if (self.entity.horizontal_collision.load(SeqCst) || self.jumping.load(SeqCst))
             && (caller.on_climbable() || can_powder_snow_climb)
@@ -3593,6 +3696,53 @@ impl LivingEntity {
         true
     }
 
+    /// Release one existing rolled stack during this native corpse's death animation.
+    /// Never rolls loot again or consumes a stack if the destination cannot accept it.
+    pub fn release_one_deferred_item(
+        &self,
+        position: Vector3<f64>,
+        velocity: Vector3<f64>,
+    ) -> bool {
+        let time = self.death_time.load(Relaxed);
+        if self.health.load() > 0.0
+            || time == 0
+            || time >= self.death_animation_ticks.load(Relaxed)
+            || self.entity.removed.load(Relaxed)
+        {
+            return false;
+        }
+        let world = self.entity.world.load_full();
+        let len = self
+            .cold_lock()
+            .and_then(|state| i32::try_from(state.delayed_death_loot.as_ref()?.items.len()).ok());
+        let Some(index) = len.and_then(|len| self.entity.next_combat_int(len)) else {
+            return false;
+        };
+        let Some((item, options)) = self.cold_lock().and_then(|mut state| {
+            let loot = state.delayed_death_loot.as_mut()?;
+            let index = usize::try_from(index)
+                .ok()
+                .filter(|&i| i < loot.items.len())?;
+            Some((loot.items.remove(index), loot.options))
+        }) else {
+            return false;
+        };
+        let x = position.x.floor() as i32;
+        let z = position.z.floor() as i32;
+        if world.has_chunks_at(x, z, x, z)
+            && world.spawn_directed_death_item(position, velocity, item.clone(), options)
+        {
+            return true;
+        }
+        // A denied item/entity spawn does not spend the corpse's original stack.
+        if let Some(mut state) = self.cold_lock()
+            && let Some(loot) = &mut state.delayed_death_loot
+        {
+            loot.items.push(item);
+        }
+        false
+    }
+
     fn publish_delayed_death_loot(&self) {
         let Some(loot) = self
             .cold_lock()
@@ -3740,7 +3890,9 @@ impl LivingEntity {
                     state.immediate_death_drop_options.take(),
                 )
             });
-            let drop_is_delayed = delayed.is_some();
+            let delay_experience = delayed
+                .as_ref()
+                .is_some_and(|loot| !loot.options.immediate_experience);
             let experience_override = delayed
                 .as_ref()
                 .and_then(|loot| loot.options.experience_override);
@@ -3780,7 +3932,7 @@ impl LivingEntity {
                 let amount = experience_override
                     .map_or_else(|| dyn_self.get_experience_reward(killer), u32::from);
                 if amount > 0 {
-                    if drop_is_delayed {
+                    if delay_experience {
                         delayed_experience = amount;
                     } else {
                         ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), amount);
@@ -4315,36 +4467,45 @@ impl LivingEntity {
         false
     }
 
-    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
-    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn apply_item_blocking(
+    /// Test the same active item and source that native incoming damage would use.
+    ///
+    /// This has no wear, statistics, sound, cooldown or blocking-hook side effects.
+    pub fn would_block_damage(
         &self,
         caller: &dyn EntityBase,
-        world: &crate::world::World,
         damage_type: &DamageType,
         amount: f32,
         position: Option<Vector3<f64>>,
-        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
-    ) -> f32 {
+        source: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.resolve_blocking_item(caller, damage_type, amount, position, source)
+            .is_some()
+    }
+
+    fn resolve_blocking_item(
+        &self,
+        caller: &dyn EntityBase,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+    ) -> Option<(Hand, ItemStack, f32, Vector3<f64>)> {
         if amount <= 0.0 || !self.is_blocking() {
-            return 0.0;
+            return None;
         }
         if source.is_some_and(|src| {
             src.cast_any()
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
         }) {
-            return 0.0;
+            return None;
         }
 
         let active_hand = *self
             .active_hand
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(hand) = active_hand else {
-            return 0.0;
-        };
+        let hand = active_hand?;
         let held = self.get_stack_in_hand(caller, hand);
         if held.is_empty()
             || !self
@@ -4354,18 +4515,16 @@ impl LivingEntity {
                 .as_ref()
                 .is_some_and(|active| held.are_items_and_components_equal(active))
         {
-            return 0.0;
+            return None;
         }
-        let Some(blocks_attacks) = held.get_data_component::<BlocksAttacksImpl>() else {
-            return 0.0;
-        };
+        let blocks_attacks = held.get_data_component::<BlocksAttacksImpl>()?;
 
         if blocks_attacks
             .bypassed_by
             .as_ref()
             .is_some_and(|bypassed| bypassed.contains(damage_type))
         {
-            return 0.0;
+            return None;
         }
 
         let player_pos = self.entity.pos.load();
@@ -4385,9 +4544,32 @@ impl LivingEntity {
 
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
         if damage_blocked <= 0.0 {
-            return 0.0;
+            return None;
         }
+        Some((hand, held, damage_blocked, player_pos))
+    }
 
+    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
+    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn apply_item_blocking(
+        &self,
+        caller: &dyn EntityBase,
+        world: &crate::world::World,
+        damage_type: &DamageType,
+        amount: f32,
+        position: Option<Vector3<f64>>,
+        (source, cause): (Option<&dyn EntityBase>, Option<&dyn EntityBase>),
+    ) -> f32 {
+        let has_source_position = position.is_some() || source.is_some();
+        let Some((hand, held, damage_blocked, player_pos)) =
+            self.resolve_blocking_item(caller, damage_type, amount, position, source)
+        else {
+            return 0.0;
+        };
+        let Some(blocks_attacks) = held.get_data_component::<BlocksAttacksImpl>() else {
+            return 0.0;
+        };
         let wear = blocks_attacks.item_damage.apply(damage_blocked);
         let disable_ticks = blocks_attacks
             .disable_blocking_for_ticks(Self::attacker_shield_disable_seconds(damage_type, source));
@@ -4504,7 +4686,7 @@ impl LivingEntity {
 
         // Only a hit with a source position can start a follow-up. The follow-up
         // itself has no position or entities, so it cannot start another chain.
-        if source_position.is_some()
+        if has_source_position
             && let Some((damage_type, extra)) = secondary
             && extra > 0.0
             && extra.is_finite()
@@ -5020,10 +5202,9 @@ impl LivingEntity {
         // Vanilla LivingEntity.readAdditionalSaveData defaults to the mob's own max health,
         // not a flat 20; a hoglin (40 max) or iron golem (100 max) with no saved Health would
         // otherwise be silently reset to 20 here.
-        self.health.store(
-            nbt.get_numeric_float("Health")
-                .unwrap_or_else(|| self.get_max_health()),
-        );
+        restore_living_health(&self.health, &self.entity.synched_data, nbt, || {
+            self.get_max_health()
+        });
         if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
         }
@@ -6285,18 +6466,18 @@ impl LivingEntity {
         if let Some(player) = player {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
-        self.complete_consumption(caller, item);
+        self.complete_consumption(caller, item, item);
         Some(Self::detached_use_remainder(
             item,
             player.is_some_and(super::player::Player::is_creative),
         ))
     }
 
-    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack, potion: &ItemStack) {
         if caller.get_player().is_some() && item.get_data_component::<FoodImpl>().is_none() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_food_and_effects(caller, item);
+        self.consume_food_and_effects_from(caller, item, potion);
         self.notify_consumption(caller, item);
     }
 
@@ -6373,16 +6554,33 @@ impl LivingEntity {
                 .put(&slot, updated.clone());
             self.send_equipment_changes(&[(slot, updated)]);
         }
-        self.complete_consumption(caller, expected);
+        // The native hand/remainder write above is complete. Preserve the actual item for
+        // sound, hunger and notifications; the registered drink chooses its completion effects.
+        let use_registered = player.is_some()
+            && crate::item::registry::ItemRegistry::fixed_potion_at_hand_finish(expected.item.id);
+        if use_registered && let Some(player) = player {
+            player.increment_stat(StatisticCategory::Used, i32::from(expected.item.id), 1);
+        }
+        let potion = completed_hand_potion_source(expected, use_registered);
+        self.complete_consumption(caller, expected, &potion);
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_food_and_effects_from(caller, item, item);
+    }
+
+    fn consume_food_and_effects_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.on_consume_food(caller, item);
 
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_effects_without_food(caller, item);
+        self.consume_effects_without_food_from(caller, item, potion);
     }
 
     /// Effects that can be resumed from the player's own checkpoint.
@@ -6422,13 +6620,24 @@ impl LivingEntity {
     }
 
     pub(crate) fn consume_effects_without_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_effects_without_food_from(caller, item, item);
+    }
+
+    fn consume_effects_without_food_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.apply_consumable_effects(caller, item);
 
-        if item
+        // A registered fixed drink overrides only PotionContents. Independent
+        // consumable, ominous-bottle and stew components belong to the real stack.
+        if potion
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
             .is_some()
         {
-            let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            let effects = crate::item::potion::PotionContents::read_potion_effects(potion);
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
@@ -7074,6 +7283,18 @@ pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool 
     (damage_type.id < 64) && ((BYPASS_MASK >> damage_type.id) & 1 == 1)
 }
 
+/// The shadow stack is only a default-component view, never an inventory item or packet.
+const fn completed_hand_potion_source(
+    expected: &ItemStack,
+    use_registered: bool,
+) -> std::borrow::Cow<'_, ItemStack> {
+    if use_registered {
+        std::borrow::Cow::Owned(ItemStack::static_new_java(1, expected.item))
+    } else {
+        std::borrow::Cow::Borrowed(expected)
+    }
+}
+
 pub(crate) fn prevents_armor_change(stack: &ItemStack) -> bool {
     stack
         .get_data_component::<EnchantmentsImpl>()
@@ -7093,4 +7314,49 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
                 *level > 0 && enchantment.effects.prevent_equipment_drop
             })
         })
+}
+
+#[cfg(test)]
+mod completed_hand_potion_tests {
+    use super::completed_hand_potion_source;
+    use pumpkin_data::{
+        data_component_impl::PotionContentsImpl, item::Item, item_stack::ItemStack,
+    };
+
+    #[test]
+    fn fixed_source_reads_defaults_without_rewriting_the_submitted_stack() {
+        let mut submitted = ItemStack::new(1, &Item::POTION);
+        let baseline = submitted
+            .get_data_component::<PotionContentsImpl>()
+            .cloned();
+        let override_ = PotionContentsImpl {
+            potion_id: Some(i32::from(pumpkin_data::potion::Potion::POISON.id)),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: Some("caller-supplied".into()),
+        };
+        submitted.set_data_component(override_.clone());
+        let fixed = completed_hand_potion_source(&submitted, true);
+        assert_eq!(
+            fixed.get_data_component::<PotionContentsImpl>(),
+            baseline.as_ref()
+        );
+        assert_eq!(
+            submitted.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let ordinary = completed_hand_potion_source(&submitted, false);
+        assert!(std::ptr::eq(ordinary.as_ref(), &raw const submitted));
+        assert_eq!(
+            ordinary.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let has_poison = |source: &ItemStack| {
+            crate::item::potion::PotionContents::read_potion_effects(source)
+                .iter()
+                .any(|(effect, ..)| effect.id == pumpkin_data::effect::StatusEffect::POISON.id)
+        };
+        assert!(has_poison(&ordinary));
+        assert!(!has_poison(&fixed));
+    }
 }

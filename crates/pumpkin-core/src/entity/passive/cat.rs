@@ -451,12 +451,7 @@ impl Mob for CatEntity {
         if self.get_entity().age.load(Ordering::Relaxed) < 0 {
             meta = meta.baby(true);
         }
-        if self.is_tame() {
-            meta = meta.tamed(true);
-        }
-        if self.is_in_sitting_pose() {
-            meta = meta.sitting(true);
-        }
+        meta = meta.tamable(self.is_tame(), self.is_in_sitting_pose());
         meta = meta.collar_color(
             pumpkin_data::tracked_data::cat::CAT_COLLAR_COLOR,
             pumpkin_data::dye_color::DyeColor::from(self.collar_color.load(Ordering::Relaxed)),

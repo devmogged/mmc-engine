@@ -6,9 +6,18 @@ use pumpkin_data::{Block, BlockId, fluid::Fluid, tag};
 /// Check if a specific block can be replaced by fluid (based on block properties)
 #[must_use]
 pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static Fluid) -> bool {
-    // Waterlogged blocks should not be replaced by water
-    if block.is_waterlogged(block_state.id) {
+    // A solid retaining a source is not an exposed liquid block.
+    if block.is_waterlogged(block_state.id)
+        || pumpkin_data::content::retained_source(block_state.id).is_some()
+    {
         return false;
+    }
+
+    // An owner-declared dry inlet is not replaceable terrain for a wrong fluid.
+    match pumpkin_data::content::retained_inlet(block_state.id, fluid) {
+        pumpkin_data::content::RetainedInlet::Ordinary => (),
+        pumpkin_data::content::RetainedInlet::Refused => return false,
+        pumpkin_data::content::RetainedInlet::Fill(_) => return true,
     }
 
     // Fluid Logic

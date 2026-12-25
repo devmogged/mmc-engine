@@ -20,11 +20,13 @@ pub struct SecondaryInventoryPress<'a, 'save, 'selection> {
     pub selection: &'a SelectionGuard<'selection>,
 }
 
-/// Result of the synchronous native proposal. The optional committed effect
+/// Result of the synchronous native proposal. The optional presentation effect
 /// runs only after the inventory, cursor, save and screen guards have been released.
 pub enum SecondaryInventoryOutcome {
     Pass,
     Handled,
+    /// A recognized, unchanged refusal with actor feedback only.
+    HandledWithEffect(Box<dyn FnOnce(&Player)>),
     Committed(Box<dyn FnOnce(&Player)>),
 }
 
@@ -145,7 +147,9 @@ pub(super) fn handle(player: &Player, raw: i16, revision: i32) -> bool {
             }
         }
     }
-    if let SecondaryInventoryOutcome::Committed(after) = outcome {
+    if let SecondaryInventoryOutcome::Committed(after)
+    | SecondaryInventoryOutcome::HandledWithEffect(after) = outcome
+    {
         after(player);
     }
     handled

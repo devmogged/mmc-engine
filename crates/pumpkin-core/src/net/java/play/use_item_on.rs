@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::registry::credit_ordinary_use;
 use crate::item::registry::{self, ItemRegistry, PreUseRayResult, should_try_block_placement};
 use pumpkin_data::{
     block_properties::BlockProperties, data_component_impl::EquippableImpl, tag::Taggable,
@@ -142,7 +143,7 @@ impl JavaClient {
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
         if secondary.is_none() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+            credit_ordinary_use(player, item.item.id);
         }
 
         let entity = &player.get_entity();
@@ -389,16 +390,18 @@ impl JavaClient {
                 item,
             );
         }
-        if let Some(placed_position) = placed_position
-            && let Some(hook) = crate::block::registry::player_block_placement_committed_hook()
-        {
-            hook(
-                &world,
-                player,
-                hand,
-                placed_position,
-                world.get_block_state_id(&placed_position),
+        if let Some(placed_position) = placed_position {
+            let state = world.get_block_state_id(&placed_position);
+            world.emit_game_event_kind_with_context(
+                pumpkin_data::game_event::GameEvent::BlockPlace,
+                placed_position.to_centered_f64(),
+                &crate::world::game_event::GameEventContext {
+                    source_entity: Some(player.as_ref()),
+                },
             );
+            if let Some(hook) = crate::block::registry::player_block_placement_committed_hook() {
+                hook(&world, player, hand, placed_position, state);
+            }
         }
 
         Ok(if placed_position.is_some() {

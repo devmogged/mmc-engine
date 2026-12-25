@@ -298,13 +298,10 @@ impl dyn EntityBase + '_ {
 
     #[must_use]
     pub fn do_teams_allow_damage(&self, other: &dyn EntityBase) -> bool {
-        let Some(team) = self.get_team_name() else {
+        let Some((team, allow_friendly_fire)) = self.get_team_friendly_fire() else {
             return true;
         };
-        other.get_team_name().as_ref() != Some(&team)
-            || self
-                .get_team()
-                .is_some_and(|team| team.is_allow_friendly_fire())
+        allow_friendly_fire || other.get_team_name().as_ref() != Some(&team)
     }
 }
 
@@ -619,6 +616,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -626,9 +629,55 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        scoreboard.get_entity_team(key).cloned()
+    }
+
+    fn get_team_collision_info(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision_info();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_collision_info(key)
+    }
+
+    fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_friendly_fire();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_friendly_fire(key)
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -642,6 +691,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -650,7 +705,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return None;
         }
         scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
+            .get_entity_team(key)
             .map(|team| team.name.clone())
     }
 
@@ -766,6 +821,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    /// Restore seat presentation after attaching a passenger from ordinary saved entity data.
+    /// This does not fire mount events or any live admission hooks.
+    fn on_passenger_restored(&self, _passenger: &dyn EntityBase) {}
 
     /// Called after a passenger has been removed from this entity.
     fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
@@ -3263,6 +3322,7 @@ impl Entity {
                 let chunk_pos = self.chunk_pos.load();
                 if sx != chunk_pos.x || sz != chunk_pos.y {
                     self.chunk_pos.store(Vector2::new(sx, sz));
+                    world.entity_tracker.on_entity_chunk_changed(self.entity_id);
                 }
             }
         }
@@ -7819,6 +7879,8 @@ impl Entity {
         force: bool,
         seat: Option<usize>,
     ) -> bool {
+        use crate::entity::player::advancement::trigger::criterion_entity_type;
+
         let allowed = vehicle.passenger_seats(passenger.as_ref());
         if !self.passenger_seat_available(passenger.as_ref(), seat, allowed)
             || (!force && !vehicle.can_add_passenger(passenger.as_ref()))
@@ -7904,10 +7966,10 @@ impl Entity {
             player.pending_riding_jump.store(None);
             let other_passenger_type = passengers
                 .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                .map(|p| criterion_entity_type(p.as_ref()));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -7916,14 +7978,8 @@ impl Entity {
                 if let Some(player) = p.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                self.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
+                            vehicle_type: Some(criterion_entity_type(vehicle.as_ref())),
+                            passenger_type: Some(criterion_entity_type(passenger.as_ref())),
                         },
                     );
                 }
@@ -8042,12 +8098,13 @@ impl Entity {
         if passenger.get_player().is_some()
             && passengers.first().and_then(|p| p.get_player()).is_none()
         {
-            passengers.insert(0, passenger);
+            passengers.insert(0, Arc::clone(&passenger));
         } else {
-            passengers.push(passenger);
+            passengers.push(Arc::clone(&passenger));
         }
         self.set_internal_flag(INTERNAL_FLAG_HAS_PASSENGERS, true, Ordering::Release);
         drop(passengers);
+        vehicle.on_passenger_restored(passenger.as_ref());
     }
 
     fn write_passengers(&self, nbt: &mut NbtCompound) {
