@@ -1,10 +1,10 @@
 use crate::block::entities::{BlockEntity, bed::BedBlockEntity};
 use crate::world::World;
-use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::block_properties::{BedPart, WhiteBedLikeProperties};
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::{Block, BlockState, BlockStateId, tracked_data};
+use pumpkin_data::{BlockDirection, HorizontalFacingExt};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
@@ -49,6 +49,32 @@ fn same_bed_object(world: &World, pos: BlockPos, object: &Weak<dyn BlockEntity>)
         .is_some_and(|present| object.ptr_eq(&Arc::downgrade(&present)))
 }
 
+/// An ordinary bed mirrors the occupied bit to the other half during shape updates.
+/// This claim writes each half after its own identity check, so skip only that mirror
+/// and notify every other neighboring cell in the usual shape order.
+fn set_ordered_half_if(
+    world: &Arc<World>,
+    pos: BlockPos,
+    other: BlockPos,
+    next: BlockStateId,
+    expected: impl Fn(BlockStateId) -> bool,
+) -> Option<BlockStateId> {
+    let listen = BlockFlags::NOTIFY_LISTENERS;
+    let previous = world.set_block_state_if(
+        &pos,
+        next,
+        listen | BlockFlags::UPDATE_KNOWN_SHAPE,
+        expected,
+    )?;
+    for direction in BlockDirection::abstract_block_update_order() {
+        let neighbor = pos.offset(direction.to_offset());
+        if neighbor != other {
+            world.replace_with_state_for_neighbor_update(&neighbor, direction.opposite(), listen);
+        }
+    }
+    Some(previous)
+}
+
 impl OrderedHalves {
     fn acquire(
         world: &Arc<World>,
@@ -83,19 +109,17 @@ impl OrderedHalves {
             foot_pos: foot,
             foot_state: other.to_state_id(block),
         });
-        let flags = BlockFlags::NOTIFY_LISTENERS;
         // Only start if both original free halves are still present. Undo the exact
         // head if the foot changed without touching the new occupant or loading chunks.
-        world.set_block_state_if(&bed_pos, claim.head_state, flags, |current| {
+        set_ordered_half_if(world, bed_pos, foot, claim.head_state, |current| {
             current == head_state && same_bed_object(world, bed_pos, &claim.head_object)
         })?;
-        if world
-            .set_block_state_if(&foot, claim.foot_state, flags, |current| {
-                current == foot_state && same_bed_object(world, foot, &claim.foot_object)
-            })
-            .is_none()
+        if set_ordered_half_if(world, foot, bed_pos, claim.foot_state, |current| {
+            current == foot_state && same_bed_object(world, foot, &claim.foot_object)
+        })
+        .is_none()
         {
-            let _ = world.set_block_state_if(&bed_pos, head_state, flags, |current| {
+            let _ = set_ordered_half_if(world, bed_pos, foot, head_state, |current| {
                 current == claim.head_state && same_bed_object(world, bed_pos, &claim.head_object)
             });
             return None;
@@ -279,16 +303,27 @@ impl MobEntity {
         // Only release halves that still belong to this ordered rest. Never
         // clear occupancy on a replacement bed of another type or facing.
         if let Some(claim) = &active.ordered {
-            for (pos, expected, original) in [
-                (bed_pos, claim.head_state, &claim.head_object),
-                (claim.foot_pos, claim.foot_state, &claim.foot_object),
+            for (pos, other, expected, original) in [
+                (
+                    bed_pos,
+                    claim.foot_pos,
+                    claim.head_state,
+                    &claim.head_object,
+                ),
+                (
+                    claim.foot_pos,
+                    bed_pos,
+                    claim.foot_state,
+                    &claim.foot_object,
+                ),
             ] {
                 let mut props = WhiteBedLikeProperties::from_state_id(expected);
                 props.occupied = false;
-                let _ = world.set_block_state_if(
-                    &pos,
+                let _ = set_ordered_half_if(
+                    &world,
+                    pos,
+                    other,
                     props.to_state_id(Block::from_state_id(expected)),
-                    BlockFlags::NOTIFY_LISTENERS,
                     |current| current == expected && same_bed_object(&world, pos, original),
                 );
             }
