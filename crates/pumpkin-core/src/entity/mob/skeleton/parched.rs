@@ -28,6 +28,14 @@ impl ParchedSkeletonEntity {
 
 // TODO: arrows inflict Weakness for 600 ticks, immune to Weakness.
 impl Mob for ParchedSkeletonEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         self.get_entity().entity_type.ambient_sound
     }

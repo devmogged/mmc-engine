@@ -678,6 +678,14 @@ impl Animal for PandaEntity {
 }
 
 impl Mob for PandaEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn can_dispenser_equip_into_slot(
         &self,
         slot: &pumpkin_data::data_component_impl::EquipmentSlot,

@@ -207,6 +207,14 @@ impl BatEntity {
 }
 
 impl Mob for BatEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn has_audited_tick(&self) -> bool {
         if !self.has_hanging_position.load(Acquire) {
             return true;

@@ -1764,38 +1764,41 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
         s.chunk_headers.write_i32_be(chunk.x)?;
         s.chunk_headers.write_i32_be(chunk.z)?;
 
-        let decoded_sections: Vec<SectionLightProps> =
-            {
-                let block_sections = chunk.section.block_sections.read().map_err(|_| {
+        let decoded_sections: Vec<SectionLightProps> = {
+            let block_sections =
+                chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
                 })?;
-                let biome_sections = chunk.section.biome_sections.read().map_err(|_| {
+            let biome_sections =
+                chunk.section.biome_sections.read().map_err(|_| {
                     WritingError::Message("biome_sections read lock poisoned".into())
                 })?;
 
-                let mut sec_props = Vec::with_capacity(block_sections.len());
-                s.prev_biome_wire.clear();
-                let mut prev_top = [-1i16; 256];
-                s.chunk_headers.write_u8(block_sections.len() as u8)?;
-                for (section_index, (block_palette, biome_palette)) in
-                    block_sections.iter().zip(biome_sections.iter()).enumerate()
+            let mut sec_props = Vec::with_capacity(block_sections.len());
+            s.prev_biome_wire.clear();
+            let mut prev_top = [-1i16; 256];
+            s.chunk_headers.write_u8(block_sections.len() as u8)?;
+            for (section_index, (block_palette, biome_palette)) in
+                block_sections.iter().zip(biome_sections.iter()).enumerate()
+            {
+                if let Some(sidecar) = shapes.as_deref_mut()
+                    && let Some(snapshot) = logical_shapes::snapshot(
+                        Vector3::new(
+                            chunk.x,
+                            chunk.section.min_y.div_euclid(16) + section_index as i32,
+                            chunk.z,
+                        ),
+                        block_palette,
+                    )
                 {
-                    if let Some(sidecar) = shapes.as_deref_mut()
-                        && let Some(snapshot) = logical_shapes::snapshot(
-                            Vector3::new(
-                                chunk.x,
-                                chunk.section.min_y.div_euclid(16) + section_index as i32,
-                                chunk.z,
-                            ),
-                            block_palette,
-                        )
-                    {
-                        sidecar.push(snapshot);
-                    }
+                    sidecar.push(snapshot);
+                }
 
-                    let block_net = block_palette.convert_network();
-                    match block_net.palette {
-                        NetworkPalette::Single(registry_id) => {
+                if let Some(extracted) =
+                    block_palette.extract_v5_section(&mut s.vals, &mut s.unique_pal)
+                {
+                    match extracted {
+                        pumpkin_world::chunk::palette::V5SectionExtract::Single(registry_id) => {
                             let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
                             s.chunk_headers.write_u8(0)?;
                             s.chunk_headers.write_var_int(&VarInt(d))?;
@@ -1803,23 +1806,19 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                             let (op, em) = state_opacity_and_emission(registry_id);
                             sec_props.push(SectionLightProps::Uniform { op, em });
                         }
-                        NetworkPalette::Indirect(palette)
-                            if palette.len() > 1
-                                && palette.len() <= 256
-                                && block_net.bits_per_entry >= 4 =>
-                        {
-                            unpack_longs_i64_into(
-                                &block_net.packed_data,
-                                block_net.bits_per_entry,
-                                &mut s.vals,
-                            );
-                            deduplicate_palette(
-                                &palette,
-                                &mut s.vals,
-                                &mut s.dedup_seen,
-                                &mut s.dedup_remap,
-                                &mut s.unique_pal,
-                            );
+                        pumpkin_world::chunk::palette::V5SectionExtract::Indirect {
+                            needs_dedup,
+                        } => {
+                            if needs_dedup {
+                                let raw_pal = std::mem::take(&mut s.unique_pal);
+                                deduplicate_palette(
+                                    &raw_pal,
+                                    &mut s.vals,
+                                    &mut s.dedup_seen,
+                                    &mut s.dedup_remap,
+                                    &mut s.unique_pal,
+                                );
+                            }
                             if s.unique_pal.len() == 1 {
                                 let id = s.unique_pal[0];
                                 let d = intern_state(&mut s.dict, &mut s.dict_map, id);
@@ -1883,9 +1882,13 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                                 }
                             }
                         }
+                    }
+                } else {
+                    let block_net = block_palette.convert_network();
+                    s.chunk_headers.write_u8(2)?;
+                    s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                    match block_net.palette {
                         NetworkPalette::Indirect(palette) => {
-                            s.chunk_headers.write_u8(2)?;
-                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
                             s.chunk_headers
                                 .write_var_int(&VarInt(palette.len() as i32))?;
                             for &id in &palette {
@@ -1918,9 +1921,7 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                                 any_emissive: any_em,
                             });
                         }
-                        NetworkPalette::Direct => {
-                            s.chunk_headers.write_u8(2)?;
-                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                        NetworkPalette::Direct | NetworkPalette::Single(_) => {
                             s.chunk_headers.write_var_int(&VarInt(0))?;
                             s.chunk_headers
                                 .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
@@ -1949,42 +1950,43 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                             });
                         }
                     }
+                }
 
-                    s.cur_biome_wire.clear();
-                    let biome_net = biome_palette.convert_network();
-                    s.cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
-                    match biome_net.palette {
-                        NetworkPalette::Single(id) => s.cur_biome_wire.write_var_int(&id.into())?,
-                        NetworkPalette::Indirect(palette) => {
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(palette.len() as i32))?;
-                            for id in palette {
-                                s.cur_biome_wire.write_var_int(&id.into())?;
-                            }
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                s.cur_biome_wire.write_i64_be(*packed)?;
-                            }
+                s.cur_biome_wire.clear();
+                let biome_net = biome_palette.convert_network();
+                s.cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
+                match biome_net.palette {
+                    NetworkPalette::Single(id) => s.cur_biome_wire.write_var_int(&id.into())?,
+                    NetworkPalette::Indirect(palette) => {
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(palette.len() as i32))?;
+                        for id in palette {
+                            s.cur_biome_wire.write_var_int(&id.into())?;
                         }
-                        NetworkPalette::Direct => {
-                            s.cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                s.cur_biome_wire.write_i64_be(*packed)?;
-                            }
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            s.cur_biome_wire.write_i64_be(*packed)?;
                         }
                     }
-                    if section_index > 0 && s.cur_biome_wire == s.prev_biome_wire {
-                        s.chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
-                    } else {
-                        s.chunk_headers.write_slice(&s.cur_biome_wire)?;
-                        s.prev_biome_wire.clear();
-                        s.prev_biome_wire.extend_from_slice(&s.cur_biome_wire);
+                    NetworkPalette::Direct => {
+                        s.cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            s.cur_biome_wire.write_i64_be(*packed)?;
+                        }
                     }
                 }
-                sec_props
-            };
+                if section_index > 0 && s.cur_biome_wire == s.prev_biome_wire {
+                    s.chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
+                } else {
+                    s.chunk_headers.write_slice(&s.cur_biome_wire)?;
+                    s.prev_biome_wire.clear();
+                    s.prev_biome_wire.extend_from_slice(&s.cur_biome_wire);
+                }
+            }
+            sec_props
+        };
         s.all_decoded.push(decoded_sections);
 
         let block_entities = chunk

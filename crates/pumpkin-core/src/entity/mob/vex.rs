@@ -74,6 +74,14 @@ impl VexEntity {
 }
 
 impl Mob for VexEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         if let Some(owner) = self.owner.load() {
             nbt.put_uuid("owner", owner);

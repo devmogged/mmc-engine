@@ -1378,6 +1378,111 @@ impl BiomePalette {
     }
 }
 
+/// Fast direct extraction of a block section for `compact_chunk_v5`, avoiding the
+/// `convert_network()` bit-packing + heap-allocation + unpacking round trip.
+pub enum V5SectionExtract {
+    Single(u16),
+    /// Palette entries written into `out_pal` (len in `2..=256`) and 4096 palette indices
+    /// written into `out_vals`. `needs_dedup` is true only if any entry had a custom
+    /// `vanilla_view()` mapping that could introduce duplicate wire IDs.
+    Indirect {
+        needs_dedup: bool,
+    },
+}
+
+impl BlockPalette {
+    /// Extracts a section directly into caller-owned scratch buffers for `compact_chunk_v5`.
+    /// Returns `None` only when the section has more than 256 palette entries (Direct mode),
+    /// in which case callers fall back to `convert_network()`.
+    pub fn extract_v5_section(
+        &self,
+        out_vals: &mut [u16; 4096],
+        out_pal: &mut Vec<u16>,
+    ) -> Option<V5SectionExtract> {
+        match self {
+            Self::Homogeneous(registry_id) => Some(V5SectionExtract::Single(
+                registry_id.vanilla_view().as_u16(),
+            )),
+            Self::Heterogeneous(data) => {
+                let len = data.entries.len();
+                if len > 256 {
+                    return None;
+                }
+                if len == 1 {
+                    return Some(V5SectionExtract::Single(
+                        data.entries[0].0.vanilla_view().as_u16(),
+                    ));
+                }
+                out_pal.clear();
+                let mut needs_dedup = false;
+                for &(id, _) in &data.entries {
+                    let view = id.vanilla_view();
+                    if view != id {
+                        needs_dedup = true;
+                    }
+                    out_pal.push(view.as_u16());
+                }
+                match &data.storage {
+                    PaletteStorage::Dense(cube) => {
+                        let flat = cube.as_flattened().as_flattened();
+                        for (dst, &key) in out_vals.iter_mut().zip(flat.iter()) {
+                            let idx = data
+                                .entries
+                                .iter()
+                                .position(|&(x, _)| x == key)
+                                .unwrap_or(0);
+                            *dst = idx as u16;
+                        }
+                    }
+                    PaletteStorage::Indexed(indices) => {
+                        let flat = indices.as_flattened().as_flattened();
+                        for (dst, &idx) in out_vals.iter_mut().zip(flat.iter()) {
+                            *dst = u16::from(idx);
+                        }
+                    }
+                    PaletteStorage::Packed1(bits) => {
+                        for (byte_idx, &b) in bits.iter().enumerate() {
+                            let base = byte_idx << 3;
+                            out_vals[base] = u16::from(b & 1);
+                            out_vals[base + 1] = u16::from((b >> 1) & 1);
+                            out_vals[base + 2] = u16::from((b >> 2) & 1);
+                            out_vals[base + 3] = u16::from((b >> 3) & 1);
+                            out_vals[base + 4] = u16::from((b >> 4) & 1);
+                            out_vals[base + 5] = u16::from((b >> 5) & 1);
+                            out_vals[base + 6] = u16::from((b >> 6) & 1);
+                            out_vals[base + 7] = u16::from((b >> 7) & 1);
+                        }
+                    }
+                    PaletteStorage::Packed2(crumbs) => {
+                        for (byte_idx, &b) in crumbs.iter().enumerate() {
+                            let base = byte_idx << 2;
+                            out_vals[base] = u16::from(b & 0x03);
+                            out_vals[base + 1] = u16::from((b >> 2) & 0x03);
+                            out_vals[base + 2] = u16::from((b >> 4) & 0x03);
+                            out_vals[base + 3] = u16::from((b >> 6) & 0x03);
+                        }
+                    }
+                    PaletteStorage::Packed4(nibbles) => {
+                        for (byte_idx, &b) in nibbles.iter().enumerate() {
+                            let base = byte_idx << 1;
+                            out_vals[base] = u16::from(b & 0x0F);
+                            out_vals[base + 1] = u16::from(b >> 4);
+                        }
+                    }
+                    PaletteStorage::Layered(layered) => {
+                        let mut tmp = [0u8; 4096];
+                        super::layered_palette::decode(layered, &mut tmp);
+                        for (dst, &idx) in out_vals.iter_mut().zip(tmp.iter()) {
+                            *dst = u16::from(idx);
+                        }
+                    }
+                }
+                Some(V5SectionExtract::Indirect { needs_dedup })
+            }
+        }
+    }
+}
+
 impl BlockPalette {
     /// Builds Bedrock's secondary water storage for blocks whose Java state also contains water.
     ///

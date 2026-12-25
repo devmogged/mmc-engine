@@ -168,6 +168,13 @@ fn head_for_kind(kind: &EntityType) -> Option<&'static Item> {
 }
 
 impl Mob for CreeperEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        self.is_ignited() || self.current_fuse_time.load(Ordering::Relaxed) > 0
+    }
+    fn conservative_body_margin(&self) -> Option<f64> {
+        (!self.is_ignited() && self.current_fuse_time.load(Ordering::Relaxed) == 0).then_some(2.5)
+    }
+
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,

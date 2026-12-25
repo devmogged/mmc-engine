@@ -65,6 +65,14 @@ impl EndermiteEntity {
 }
 
 impl Mob for EndermiteEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        Some(2.5)
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityEndermiteStep, 0.15, 1.0);
     }
