@@ -6580,7 +6580,7 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_effects_without_food(caller, potion);
+        self.consume_effects_without_food_from(caller, item, potion);
     }
 
     /// Effects that can be resumed from the player's own checkpoint.
@@ -6620,13 +6620,24 @@ impl LivingEntity {
     }
 
     pub(crate) fn consume_effects_without_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_effects_without_food_from(caller, item, item);
+    }
+
+    fn consume_effects_without_food_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.apply_consumable_effects(caller, item);
 
-        if item
+        // A registered fixed drink overrides only PotionContents. Independent
+        // consumable, ominous-bottle and stew components belong to the real stack.
+        if potion
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
             .is_some()
         {
-            let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            let effects = crate::item::potion::PotionContents::read_potion_effects(potion);
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
