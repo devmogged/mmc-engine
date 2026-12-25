@@ -35,13 +35,19 @@ pub const DEPTH: i32 = 15;
 
 pub struct JungleTempleGenerator;
 
-impl StructureGenerator for JungleTempleGenerator {
-    fn get_structure_position(
+impl JungleTempleGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let x = start_block_x(context.chunk_x);
         let z = start_block_z(context.chunk_z);
+        let start_pos = BlockPos::new(x + (WIDTH / 2), 64, z + (DEPTH / 2));
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
 
         let facing = BlockDirection::get_random_horizontal_direction(&mut context.random);
 
@@ -63,9 +69,18 @@ impl StructureGenerator for JungleTempleGenerator {
         }));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(x + (WIDTH / 2), 64, z + (DEPTH / 2)),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for JungleTempleGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 pub struct JungleTemplePiece {

@@ -157,10 +157,12 @@ pub struct RuinedPortalGenerator {
     pub setups: &'static [RuinedPortalSetup],
 }
 
-impl StructureGenerator for RuinedPortalGenerator {
-    fn get_structure_position(
+impl RuinedPortalGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let setups = self.setups;
         let first = *setups.first()?;
@@ -238,6 +240,10 @@ impl StructureGenerator for RuinedPortalGenerator {
         );
 
         let origin = Vector3::new(base_position.x, projected_y, base_position.z);
+        let start_pos = BlockPos::new(origin.x, origin.y, origin.z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
         let properties = RuinedPortalProperties {
             cold: chosen_setup.can_be_cold,
             mossiness: chosen_setup.mossiness,
@@ -262,9 +268,18 @@ impl StructureGenerator for RuinedPortalGenerator {
         collector.add_piece(Box::new(piece));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(origin.x, origin.y, origin.z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for RuinedPortalGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

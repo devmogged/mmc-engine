@@ -103,7 +103,35 @@ pub fn generate_structure_position(
     structure: &Structure,
     context: StructureGeneratorContext<'_>,
 ) -> Option<StructurePosition> {
-    generate_structure_position_checked(*key, structure, context, |_| true)
+    generate_structure_position_checked(*key, structure, context, |_, _| true, |_| true)
+}
+
+#[must_use]
+const fn fixed_start_column(key: StructureKeys, chunk_x: i32, chunk_z: i32) -> Option<(i32, i32)> {
+    let start_x = chunk_x << 4;
+    let start_z = chunk_z << 4;
+    match key {
+        StructureKeys::Mansion | StructureKeys::EndCity => Some((start_x + 7, start_z + 7)),
+        StructureKeys::Monument
+        | StructureKeys::Shipwreck
+        | StructureKeys::ShipwreckBeached
+        | StructureKeys::OceanRuinCold
+        | StructureKeys::OceanRuinWarm => Some((start_x + 8, start_z + 8)),
+        StructureKeys::BuriedTreasure => Some((start_x + 9, start_z + 9)),
+        StructureKeys::DesertPyramid | StructureKeys::JunglePyramid => {
+            Some((start_x + 10, start_z + 10))
+        }
+        StructureKeys::SwampHut
+        | StructureKeys::Igloo
+        | StructureKeys::RuinedPortal
+        | StructureKeys::RuinedPortalDesert
+        | StructureKeys::RuinedPortalJungle
+        | StructureKeys::RuinedPortalSwamp
+        | StructureKeys::RuinedPortalMountain
+        | StructureKeys::RuinedPortalOcean
+        | StructureKeys::RuinedPortalNether => Some((start_x, start_z)),
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -112,6 +140,7 @@ fn generate_structure_position_checked(
     key: StructureKeys,
     structure: &Structure,
     context: StructureGeneratorContext<'_>,
+    can_column_match_biome: impl FnMut(i32, i32) -> bool,
     is_valid_biome: impl FnOnce(pumpkin_util::math::position::BlockPos) -> bool,
 ) -> Option<StructurePosition> {
     if let StructureKeys::Custom(_) = key
@@ -145,12 +174,10 @@ fn generate_structure_position_checked(
     match key {
         StructureKeys::Custom(_) => None,
         StructureKeys::BuriedTreasure => {
-            BuriedTreasureGenerator::get_structure_position(&BuriedTreasureGenerator, context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            BuriedTreasureGenerator.get_structure_position_checked(&context, is_valid_biome)
         }
         StructureKeys::SwampHut => {
-            SwampHutGenerator::get_structure_position(&SwampHutGenerator, context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            SwampHutGenerator.get_structure_position_checked(context, is_valid_biome)
         }
         StructureKeys::Stronghold => {
             StrongholdGenerator::get_structure_position(&StrongholdGenerator, context)
@@ -164,14 +191,15 @@ fn generate_structure_position_checked(
             NetherFossilGenerator::get_structure_position(&NetherFossilGenerator, context)
                 .filter(|pos| is_valid_biome(pos.start_pos))
         }
-        StructureKeys::Igloo => IglooGenerator::get_structure_position(&IglooGenerator, context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
-        StructureKeys::DesertPyramid => DesertPyramidGenerator
-            .get_structure_position(context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
-        StructureKeys::JunglePyramid => JungleTempleGenerator
-            .get_structure_position(context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
+        StructureKeys::Igloo => {
+            IglooGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
+        StructureKeys::DesertPyramid => {
+            DesertPyramidGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
+        StructureKeys::JunglePyramid => {
+            JungleTempleGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
         StructureKeys::VillagePlains
         | StructureKeys::VillageDesert
         | StructureKeys::VillageSavanna
@@ -211,7 +239,11 @@ fn generate_structure_position_checked(
             if let Some(start_jigsaw_name) = structure.start_jigsaw_name {
                 generator = generator.with_start_jigsaw(start_jigsaw_name);
             }
-            generator.get_structure_position_checked(context, is_valid_biome)
+            generator.get_structure_position_checked(
+                context,
+                can_column_match_biome,
+                is_valid_biome,
+            )
         }
         StructureKeys::Shipwreck | StructureKeys::ShipwreckBeached => {
             let generator = ShipwreckGenerator {
@@ -219,9 +251,7 @@ fn generate_structure_position_checked(
                     .is_beached
                     .unwrap_or(key == StructureKeys::ShipwreckBeached),
             };
-            generator
-                .get_structure_position(context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            generator.get_structure_position_checked(context, is_valid_biome)
         }
         StructureKeys::RuinedPortal
         | StructureKeys::RuinedPortalDesert
@@ -233,9 +263,7 @@ fn generate_structure_position_checked(
             let generator = RuinedPortalGenerator {
                 setups: structure.setups,
             };
-            generator
-                .get_structure_position(context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            generator.get_structure_position_checked(context, is_valid_biome)
         }
         StructureKeys::OceanRuinCold | StructureKeys::OceanRuinWarm => {
             let generator = OceanRuinGenerator {
@@ -243,19 +271,17 @@ fn generate_structure_position_checked(
                     .biome_temp
                     .map_or(key == StructureKeys::OceanRuinWarm, |t| t == "warm"),
             };
-            generator
-                .get_structure_position(context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            generator.get_structure_position_checked(context, is_valid_biome)
         }
-        StructureKeys::EndCity => EndCityGenerator
-            .get_structure_position(context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
-        StructureKeys::Mansion => MansionGenerator
-            .get_structure_position(context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
-        StructureKeys::Monument => OceanMonumentGenerator
-            .get_structure_position(context)
-            .filter(|pos| is_valid_biome(pos.start_pos)),
+        StructureKeys::EndCity => {
+            EndCityGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
+        StructureKeys::Mansion => {
+            MansionGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
+        StructureKeys::Monument => {
+            OceanMonumentGenerator.get_structure_position_checked(context, is_valid_biome)
+        }
         StructureKeys::Mineshaft | StructureKeys::MineshaftMesa => {
             let generator = MineshaftGenerator {
                 is_mesa: structure
@@ -314,20 +340,26 @@ pub fn try_generate_structure(
         height_sampler,
         structure_key: Some(*key),
     };
-    generate_structure_position_checked(*key, structure, context, |start_pos| {
-        let biome_y = biome_coords::from_block(start_pos.0.y);
-        let biome_height = (chunk.height() >> 2) as i32;
-        let biome_bottom = biome_coords::from_block(chunk.bottom_y() as i32);
-        let clamped_biome_y = biome_y.clamp(biome_bottom, biome_bottom + biome_height - 1);
+    generate_structure_position_checked(
+        *key,
+        structure,
+        context,
+        |_, _| true,
+        |start_pos| {
+            let biome_y = biome_coords::from_block(start_pos.0.y);
+            let biome_height = (chunk.height() >> 2) as i32;
+            let biome_bottom = biome_coords::from_block(chunk.bottom_y() as i32);
+            let clamped_biome_y = biome_y.clamp(biome_bottom, biome_bottom + biome_height - 1);
 
-        let current_biome = chunk.get_biome_id(
-            biome_coords::from_block(start_pos.0.x),
-            clamped_biome_y,
-            biome_coords::from_block(start_pos.0.z),
-        ) as u16;
+            let current_biome = chunk.get_biome_id(
+                biome_coords::from_block(start_pos.0.x),
+                clamped_biome_y,
+                biome_coords::from_block(start_pos.0.z),
+            ) as u16;
 
-        biomes.contains(&current_biome)
-    })
+            biomes.contains(&current_biome)
+        },
+    )
 }
 
 #[must_use]
@@ -352,6 +384,16 @@ pub fn lazily_generate_structure(
         let biome = biome_supplier.biome(x, y, z, multi_noise_sampler);
         return biomes.contains(&u16::from(biome.id)).then_some(position);
     }
+    if let Some((check_x, check_z)) = fixed_start_column(*key, context.chunk_x, context.chunk_z)
+        && biome_supplier.column_can_match_biomes(
+            biome_coords::from_block(check_x),
+            biome_coords::from_block(check_z),
+            biomes,
+            multi_noise_sampler,
+        ) == Some(false)
+    {
+        return None;
+    }
     if *key == StructureKeys::Monument {
         let center_x = crate::generation::positions::chunk_pos::get_center_x(context.chunk_x);
         let center_z = crate::generation::positions::chunk_pos::get_center_z(context.chunk_z);
@@ -373,12 +415,28 @@ pub fn lazily_generate_structure(
         }
     }
 
-    generate_structure_position_checked(*key, structure, context, |start_pos| {
-        let biome_x = biome_coords::from_block(start_pos.0.x);
-        let biome_y = biome_coords::from_block(start_pos.0.y);
-        let biome_z = biome_coords::from_block(start_pos.0.z);
+    let sampler_cell = std::cell::RefCell::new(multi_noise_sampler);
+    generate_structure_position_checked(
+        *key,
+        structure,
+        context,
+        |check_x, check_z| {
+            let mut sampler = sampler_cell.borrow_mut();
+            biome_supplier.column_can_match_biomes(
+                biome_coords::from_block(check_x),
+                biome_coords::from_block(check_z),
+                biomes,
+                *sampler,
+            ) != Some(false)
+        },
+        |start_pos| {
+            let biome_x = biome_coords::from_block(start_pos.0.x);
+            let biome_y = biome_coords::from_block(start_pos.0.y);
+            let biome_z = biome_coords::from_block(start_pos.0.z);
 
-        let biome = biome_supplier.biome(biome_x, biome_y, biome_z, multi_noise_sampler);
-        biomes.contains(&(biome.id as u16))
-    })
+            let mut sampler = sampler_cell.borrow_mut();
+            let biome = biome_supplier.biome(biome_x, biome_y, biome_z, *sampler);
+            biomes.contains(&(biome.id as u16))
+        },
+    )
 }

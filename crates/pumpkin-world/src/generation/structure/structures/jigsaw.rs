@@ -1189,6 +1189,7 @@ impl JigsawGenerator {
     pub fn get_structure_position_checked(
         &self,
         context: StructureGeneratorContext<'_>,
+        can_column_match_biome: impl FnMut(i32, i32) -> bool,
         is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let mut context = context;
@@ -1278,6 +1279,7 @@ impl JigsawGenerator {
             dimension_padding,
             liquid_settings,
             &pool_alias_lookup,
+            can_column_match_biome,
             is_valid_biome,
         )
     }
@@ -1288,7 +1290,7 @@ impl StructureGenerator for JigsawGenerator {
         &self,
         context: StructureGeneratorContext<'_>,
     ) -> Option<StructurePosition> {
-        self.get_structure_position_checked(context, |_| true)
+        self.get_structure_position_checked(context, |_, _| true, |_| true)
     }
 }
 
