@@ -66,12 +66,16 @@ fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
 }
 
 pub(crate) fn criterion_entity_type(entity: &dyn crate::entity::EntityBase) -> String {
-    crate::entity::ai::goal::breed::embedded_kind(entity).unwrap_or_else(|| {
-        format!(
-            "minecraft:{}",
-            entity.get_entity().entity_type.resource_name
-        )
-    })
+    entity
+        .named_entity_type()
+        .map(str::to_owned)
+        .or_else(|| crate::entity::ai::goal::breed::embedded_kind(entity))
+        .unwrap_or_else(|| {
+            format!(
+                "minecraft:{}",
+                entity.get_entity().entity_type.resource_name
+            )
+        })
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +266,15 @@ impl Player {
         true
     }
 
+    /// Evaluates the registered block identity on the existing inside-block pass.
+    /// Vanilla block names are bare; registered content keeps its namespace.
+    pub(in crate::entity) fn trigger_entered_block(&self, block_id: &str) {
+        self.trigger_criterion_event("minecraft:enter_block", |conditions| {
+            matches!(conditions, CriterionConditions::EnterBlock(pred)
+                if pred.matches(pumpkin_data::tag::RegistryKey::Block, block_id))
+        });
+    }
+
     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
     pub fn trigger_criterion_event(
         &self,
@@ -323,6 +336,21 @@ impl Player {
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
         }
+    }
+
+    /// Publish an exact recipe ID without inferring an ingredient image or
+    /// player-specific loot predicate from an already committed result.
+    pub fn trigger_recipe_crafted_id_only(&self, recipe_id: &str) {
+        self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
+            CriterionConditions::RecipeCrafted(predicate) => {
+                predicate.matches_id_only_crafting(recipe_id)
+            }
+            CriterionConditions::Custom { conditions, .. } => {
+                predicate::RecipePredicate::from_value(conditions)
+                    .matches_id_only_crafting(recipe_id)
+            }
+            _ => false,
+        });
     }
 
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
@@ -497,13 +525,7 @@ impl Player {
             }
 
             AdvancementTrigger::EnterBlock { block_id } => {
-                self.trigger_criterion_event("minecraft:enter_block", |cond| match cond {
-                    CriterionConditions::EnterBlock(pred) => {
-                        pred.matches(pumpkin_data::tag::RegistryKey::Block, &block_id)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                self.trigger_entered_block(&block_id);
             }
 
             AdvancementTrigger::FishedItem { item_id } => {

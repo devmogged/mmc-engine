@@ -55,7 +55,13 @@ fn select(
     let mut power = ((adjusted + adjusted * spread).round() as i32).max(1);
     let mut available: Vec<Choice> = candidates(options)
         .into_iter()
-        .filter(|e| item.item == &Item::BOOK || e.is_primary_item(item.item))
+        .filter(|enchantment| {
+            if item.item == &Item::BOOK {
+                tag_overlay::allows_book_acquisition(enchantment.id)
+            } else {
+                enchantment.is_primary_item(item.item)
+            }
+        })
         .filter_map(|e| {
             (1..=e.max_level)
                 .rev()
@@ -109,6 +115,62 @@ pub(super) fn apply(
         for (enchantment, strength) in choices {
             item.enchant(enchantment, strength);
         }
+    }
+    stack.patch = item.patch;
+}
+
+/// The independent, uniform enchantment used by random loot rewards.
+pub(super) fn apply_randomly(
+    stack: &mut Stack,
+    rng: &mut Xoroshiro,
+    options: &LootEnchantments,
+    only_compatible: bool,
+) {
+    let plain_book = stack.item == &Item::BOOK;
+    let mut available = candidates(options);
+    available.retain(|enchantment| {
+        if plain_book {
+            tag_overlay::allows_book_acquisition(enchantment.id)
+        } else {
+            !only_compatible || enchantment.can_enchant(stack.item)
+        }
+    });
+    let Ok(count) = i32::try_from(available.len()) else {
+        return;
+    };
+    if count == 0 || stack.count <= 0 {
+        return;
+    }
+    let enchantment = available[rng.next_bounded_i32(count) as usize];
+    let level = if enchantment.max_level > 1 {
+        1 + rng.next_bounded_i32(enchantment.max_level)
+    } else {
+        1
+    };
+    let mut item = if plain_book {
+        stack.item = &Item::ENCHANTED_BOOK;
+        stack.count = 1;
+        ItemStack::new(1, stack.item)
+    } else {
+        let mut item = ItemStack::new(1, stack.item);
+        item.patch = std::mem::take(&mut stack.patch);
+        item
+    };
+    if stack.item == &Item::ENCHANTED_BOOK {
+        if let Some(stored) = item.get_data_component_mut::<StoredEnchantmentsImpl>() {
+            let stored = stored.enchantment.to_mut();
+            if let Some((_, previous)) = stored.iter_mut().find(|(key, _)| *key == enchantment) {
+                *previous = (*previous).max(level);
+            } else {
+                stored.push((enchantment, level));
+            }
+        } else {
+            item.set_data_component(StoredEnchantmentsImpl {
+                enchantment: Cow::Owned(vec![(enchantment, level)]),
+            });
+        }
+    } else {
+        item.enchant(enchantment, level);
     }
     stack.patch = item.patch;
 }

@@ -8,7 +8,7 @@ use crate::{
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId, Property,
     block_properties::SlabType,
-    content::{fluid_at_state, fluid_family, fluid_in_bucket},
+    content::{fluid_at_state, fluid_family, fluid_in_bucket, retained_fill, retained_source},
     data_component_impl::{
         BucketEntityDataImpl, CustomNameImpl, EquipmentSlot, SulfurCubeContentImpl,
     },
@@ -416,14 +416,18 @@ fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
 }
 
 fn registered_source(state: BlockStateId) -> Option<&'static Item> {
+    if let Some(retained) = retained_source(state) {
+        return Some(retained.bucket);
+    }
     let fluid = Fluid::from_state_id(state)?;
     let family = fluid_family(fluid.id)?;
     (family.source.default_state().block_state_id == state).then_some(family.bucket)
 }
 
 fn take_registered_source(world: &Arc<World>, pos: BlockPos, expected: BlockStateId) -> bool {
+    let next = retained_source(expected).map_or(BlockStateId::AIR, |retained| retained.dry);
     world
-        .set_block_state_if(&pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL, |current| {
+        .set_block_state_if(&pos, next, BlockFlags::NOTIFY_ALL, |current| {
             current == expected
         })
         .is_some()
@@ -545,7 +549,7 @@ pub fn place_native_fluid(
         return refused;
     };
     let (target_block, target_state) = world.get_block_and_state(&pos);
-    if target_state.id != target_state_id {
+    if target_state.id != target_state_id || retained_source(target_state_id).is_some() {
         return refused;
     }
     if (!target_state.is_air()
@@ -785,6 +789,25 @@ enum BucketPlacement {
     Vaporized,
 }
 
+fn retain_placed_source(
+    world: &Arc<World>,
+    fluid: &'static Fluid,
+    pos: BlockPos,
+    before: BlockStateId,
+    wet: BlockStateId,
+) -> Option<BucketPlacement> {
+    world.set_block_state_if(&pos, wet, BlockFlags::NOTIFY_ALL, |id| id == before)?;
+    let flowing = fluid.to_flowing();
+    if !world.is_fluid_tick_scheduled(&pos, flowing) {
+        world.schedule_fluid_tick(flowing, pos, flowing.flow.tick_delay, TickPriority::Normal);
+    }
+    Some(BucketPlacement::Placed(PlacedLiquid {
+        pos,
+        handled: false,
+        fluid_event_emitted: false,
+    }))
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one bucket placement transaction with its native side effects"
@@ -812,23 +835,28 @@ fn try_place_liquid(
     let (block, state) = world.get_block_and_state(&pos);
     let fluid = bucket_content(item);
     let is_water = *fluid == Fluid::WATER;
-    let can_waterlog_clicked = is_water && !is_sneaking && can_waterlog(block, state);
+    let can_fill_clicked = !is_sneaking
+        && (retained_fill(state.id, fluid).is_some() || (is_water && can_waterlog(block, state)));
 
-    let place_pos = if can_waterlog_clicked {
+    let place_pos = if can_fill_clicked {
         pos
     } else {
         pos.offset(direction.to_offset())
     };
 
     let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let waterlogging = is_water
+    if retained_source(target_state.id).is_some() {
+        return None;
+    }
+    let retention = retained_fill(target_state.id, fluid);
+    let waterlogging = (is_water && retention.is_none())
         .then(|| bucket_waterlogging(target_state.id))
         .flatten();
     let can_replace_target = target_state.is_air()
         || target_state.is_liquid()
         || can_be_replaced_by_fluid(target_block, target_state);
 
-    if waterlogging.is_none() && !can_replace_target {
+    if retention.is_none() && waterlogging.is_none() && !can_replace_target {
         return None;
     }
     if (fluid.id >= Fluid::VANILLA_COUNT || fluid_at_state(target_state.id).is_some())
@@ -881,6 +909,10 @@ fn try_place_liquid(
             handled: true,
             fluid_event_emitted: false,
         }));
+    }
+
+    if let Some(wet) = retention {
+        return retain_placed_source(world, fluid, place_pos, target_state.id, wet);
     }
 
     if let Some(fill) = waterlogging {

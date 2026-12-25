@@ -15,12 +15,13 @@ pub struct DispenserBlockEntity {
     pub items: RwLock<Option<Box<[ItemStack; Self::INVENTORY_SIZE]>>>,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    mounted: AtomicBool,
     pub metadata: super::ContainerMetadata,
 }
 
 impl BlockEntity for DispenserBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_inventory_nbt(nbt, true);
+        super::write_native_private_inventory(&self.items, nbt);
         self.metadata.write_nbt(nbt);
     }
 
@@ -41,6 +42,7 @@ impl BlockEntity for DispenserBlockEntity {
             items: RwLock::new(items),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            mounted: AtomicBool::new(false),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         }
     }
@@ -92,6 +94,9 @@ impl BlockEntity for DispenserBlockEntity {
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
+        if self.mounted.load(Ordering::Acquire) {
+            return None;
+        }
         Some(self)
     }
 
@@ -148,8 +153,23 @@ impl DispenserBlockEntity {
             items: RwLock::new(None),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            mounted: AtomicBool::new(false),
             metadata: super::ContainerMetadata::default(),
         }
+    }
+
+    pub(crate) fn try_reserve_mounted_capture(&self, expected: &NbtCompound) -> Option<()> {
+        super::reserve_mounted_private_inventory(
+            self,
+            &self.items,
+            &self.metadata,
+            &self.mounted,
+            expected,
+        )
+    }
+
+    pub(crate) fn cancel_mounted_capture(&self) {
+        self.mounted.store(false, Ordering::Release);
     }
 
     pub fn get_random_slot(&self) -> Option<(usize, ItemStack)> {
@@ -157,6 +177,9 @@ impl DispenserBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.mounted.load(Ordering::Acquire) {
+            return None;
+        }
         let items = guard.as_deref()?;
         let mut rng = rng();
         let mut count = 0usize;
@@ -183,9 +206,10 @@ impl Inventory for DispenserBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .as_deref()
-            .is_none_or(|items| items.iter().all(ItemStack::is_empty))
+        self.mounted.load(Ordering::Acquire)
+            || guard
+                .as_deref()
+                .is_none_or(|items| items.iter().all(ItemStack::is_empty))
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
@@ -193,6 +217,9 @@ impl Inventory for DispenserBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.mounted.load(Ordering::Acquire) {
+            return ItemStack::EMPTY.clone();
+        }
         guard
             .as_deref()
             .map_or_else(|| ItemStack::EMPTY.clone(), |items| items[slot].clone())
@@ -203,6 +230,9 @@ impl Inventory for DispenserBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.mounted.load(Ordering::Acquire) {
+            return ItemStack::EMPTY.clone();
+        }
         let removed = guard.as_deref_mut().map_or_else(
             || ItemStack::EMPTY.clone(),
             |items| std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone()),
@@ -216,6 +246,9 @@ impl Inventory for DispenserBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.mounted.load(Ordering::Acquire) {
+            return ItemStack::EMPTY.clone();
+        }
         let res = guard.as_deref_mut().map_or_else(
             || ItemStack::EMPTY.clone(),
             |items| {
@@ -235,6 +268,9 @@ impl Inventory for DispenserBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.mounted.load(Ordering::Acquire) {
+            return;
+        }
         if stack.is_empty() {
             if let Some(items) = guard.as_deref_mut() {
                 items[slot] = stack;
@@ -248,7 +284,9 @@ impl Inventory for DispenserBlockEntity {
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_lazy_locked_stack(&self.items, slot, update)
+        pumpkin_inventory::update_lazy_locked_stack(&self.items, slot, &mut |stack| {
+            !self.mounted.load(Ordering::Acquire) && update(stack)
+        })
     }
 
     fn try_update_stack(
@@ -256,14 +294,18 @@ impl Inventory for DispenserBlockEntity {
         slot: usize,
         update: &mut dyn FnMut(&mut ItemStack) -> bool,
     ) -> bool {
-        pumpkin_inventory::try_update_lazy_locked_stack(&self.items, slot, update)
+        pumpkin_inventory::try_update_lazy_locked_stack(&self.items, slot, &mut |stack| {
+            !self.mounted.load(Ordering::Acquire) && update(stack)
+        })
     }
 
     fn try_update_inventory(
         &self,
         update: &mut dyn FnMut(&[ItemStack], &mut [ItemStack]) -> bool,
     ) -> bool {
-        pumpkin_inventory::try_update_lazy_locked_inventory(&self.items, update)
+        pumpkin_inventory::try_update_lazy_locked_inventory(&self.items, &mut |a, b| {
+            !self.mounted.load(Ordering::Acquire) && update(a, b)
+        })
     }
 
     fn mark_dirty(&self) {
@@ -282,7 +324,9 @@ impl Clearable for DispenserBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *items = None;
-        self.mark_dirty();
+        if !self.mounted.load(Ordering::Acquire) {
+            *items = None;
+            self.mark_dirty();
+        }
     }
 }

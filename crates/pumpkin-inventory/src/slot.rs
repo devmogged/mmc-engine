@@ -23,7 +23,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use crate::screen_handler::InventoryPlayer;
+use crate::screen_handler::{InventoryPlayer, SlotClickEffects};
 
 use crate::inventory::Inventory;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -67,6 +67,16 @@ pub trait Slot: Send + Sync {
     /// Also see: [`safe_take`]
     fn on_take_item(&self, _player: &dyn InventoryPlayer, _stack: &ItemStack) {
         self.mark_dirty();
+    }
+
+    /// Native staged crafting slots override this to defer actual effects.
+    fn on_take_item_with_effects(
+        &self,
+        player: &dyn InventoryPlayer,
+        stack: &ItemStack,
+        _effects: &mut SlotClickEffects<'_>,
+    ) {
+        self.on_take_item(player, stack);
     }
 
     /// Plugin callback for slot clicks.
@@ -202,6 +212,25 @@ pub trait Slot: Send + Sync {
         stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 
+    /// Keep ordinary slot overrides intact for immediate clicks. A staged
+    /// result uses its own shadow grid and deferred take notification.
+    fn safe_take_with_effects(
+        &self,
+        min: u8,
+        max: u8,
+        player: &dyn InventoryPlayer,
+        effects: &mut SlotClickEffects<'_>,
+    ) -> ItemStack {
+        if !effects.is_staged() {
+            return self.safe_take(min, max, player);
+        }
+        let stack = self.try_take_stack_range(min, max, player);
+        if let Some(stack) = &stack {
+            self.on_take_item_with_effects(player, stack, effects);
+        }
+        stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
     /// Inserts a stack into this slot.
     ///
     /// Returns any leftover items that couldn't fit.
@@ -241,7 +270,7 @@ pub trait Slot: Send + Sync {
 /// A normal inventory slot.
 ///
 /// Just called `Slot` in vanilla Minecraft. This is the basic
-/// slot implementation with no special restrictions.
+/// slot implementation; self-filtering inventories can opt in to validation.
 pub struct NormalSlot {
     /// The inventory containing this slot.
     pub inventory: Arc<dyn Inventory>,
@@ -249,6 +278,7 @@ pub struct NormalSlot {
     pub index: usize,
     /// Protocol ID for this slot (assigned by screen handler).
     pub id: AtomicU8,
+    validate_inventory: bool,
 }
 
 impl NormalSlot {
@@ -262,7 +292,15 @@ impl NormalSlot {
             inventory,
             index,
             id: AtomicU8::new(0),
+            validate_inventory: false,
         }
+    }
+
+    /// Use the target inventory's insertion rule for cursor, swap and shift-click.
+    #[must_use]
+    pub const fn with_inventory_filter(mut self) -> Self {
+        self.validate_inventory = true;
+        self
     }
 }
 
@@ -277,6 +315,10 @@ impl Slot for NormalSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        !self.validate_inventory || self.inventory.is_valid_slot_for(self.index, stack)
     }
 
     fn mark_dirty(&self) {

@@ -89,9 +89,9 @@ impl JavaClient {
                     // TODO: Config
                     if gamemode == GameMode::Creative {
                         // Block break & play sound
-                        let new_state = world.break_block(
+                        let new_state = world.mine_player_block(
                             &position,
-                            Some(player),
+                            player,
                             BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
                         );
                         if new_state.is_some() {
@@ -121,7 +121,7 @@ impl JavaClient {
                             } else {
                                 BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
                             };
-                            let new_state = world.break_block(&position, Some(player), flags);
+                            let new_state = world.mine_player_block(&position, player, flags);
                             if new_state.is_some() {
                                 server.block_registry.broken(
                                     &world,

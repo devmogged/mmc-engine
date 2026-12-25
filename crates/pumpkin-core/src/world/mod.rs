@@ -18,7 +18,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
@@ -492,9 +492,27 @@ enum EntityTickPlan {
     },
 }
 
+/// An embedder may record completed native ticks without scanning loaded entities.
+pub type NativeEntityTickObserver = fn(&dyn EntityBase);
+
+static NATIVE_ENTITY_TICK_OBSERVER: OnceLock<NativeEntityTickObserver> = OnceLock::new();
+
+/// Install the process-wide observer. It may run on an isolated worker: record
+/// the interested entity only and perform gameplay later on the serial tick.
+pub fn set_native_entity_tick_observer(observer: NativeEntityTickObserver) -> bool {
+    NATIVE_ENTITY_TICK_OBSERVER.set(observer).is_ok()
+}
+
+fn observe_native_entity_tick(entity: &dyn EntityBase) {
+    if let Some(observer) = NATIVE_ENTITY_TICK_OBSERVER.get() {
+        observer(entity);
+    }
+}
+
 fn tick_entity_isolated(entity: &dyn EntityBase, server: &Server) {
     entity.get_entity().tick_count.fetch_add(1, Relaxed);
     entity.tick_isolated(entity, server);
+    observe_native_entity_tick(entity);
 }
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
@@ -517,6 +535,7 @@ fn tick_entity(entity: &dyn EntityBase, server: &Server) {
         cart.tick_hopper_inventory();
     }
     crate::entity::private_container::tick(entity, server.tick_count.load(Relaxed));
+    observe_native_entity_tick(entity);
 }
 
 fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
@@ -785,6 +804,10 @@ pub struct World {
     /// non-ticking `ContentBlockEntity` instances placed by mods.
     pub(crate) tickable_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    /// Only loaded block entities that have a real native world listener.
+    block_game_event_listeners:
+        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    block_game_event_listener_count: std::sync::atomic::AtomicUsize,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
@@ -846,6 +869,48 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
+
+/// A host-created passive native marker containing exactly one named owned payload.
+pub const DURABLE_OWNED_MARKER_KEY: &str = "PumpkinOwnedMarkerPublicationKey";
+
+/// Tests whether a fresh, bounded passive native marker is eligible for replay.
+///
+/// The Host authenticates the namespace and constructs the entire native record
+/// containing named saved geometry; never treat supplied generic entity NBT as
+/// an output.
+#[must_use]
+pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
+    let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else {
+        return false;
+    };
+    let Some((namespace, path)) = key.split_once(':') else {
+        return false;
+    };
+    if record.get_string("id") != Some("minecraft:marker")
+        || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+        || record.get("Passengers").is_some()
+        || key.len() > 64
+        || namespace.is_empty()
+        || path.is_empty()
+        || !namespace.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+        })
+        || !path.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.' | b'/')
+        })
+    {
+        return false;
+    }
+    record.get_compound("data").is_some_and(|data| {
+        data.child_tags.len() == 1
+            && data.get_compound(key).is_some_and(|payload| {
+                pumpkin_nbt::Nbt::from(payload.clone())
+                    .write_canonical()
+                    .len()
+                    <= 64 * 1024
+            })
+    })
+}
 
 /// Only lease-controlled native types with exact reloadable motion are admitted.
 #[must_use]
@@ -1406,6 +1471,8 @@ impl World {
             plugin_event_flags: std::sync::OnceLock::new(),
             block_entities: DashMap::with_hasher(FxBuildHasher),
             tickable_block_entities: DashMap::with_hasher(FxBuildHasher),
+            block_game_event_listeners: DashMap::with_hasher(FxBuildHasher),
+            block_game_event_listener_count: std::sync::atomic::AtomicUsize::new(0),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::with_hasher(FxBuildHasher),
@@ -8138,6 +8205,13 @@ impl World {
         let Ok(_respawn) = player.respawn_in_progress.try_lock() else {
             return;
         };
+        // CRespawn rebuilds the client's player inventory even when its
+        // world and live Player Arc do not change. Retire exactly the custom
+        // paid Worn view (or its outstanding offer) before taking the world
+        // gate, since inventory-close listeners may request a transition.
+        if !player.can_change_world(self, self) || !player.prepare_worn_cargo_respawn() {
+            return;
+        }
         let source_transition = {
             let Ok(transfer) = player.dimension_transfer.try_lock() else {
                 return;
@@ -8602,7 +8676,9 @@ impl World {
                 }
 
                 // Residual velocity from a saved item drop is stale on the client.
-                if !durable {
+                if !durable
+                    && !crate::entity::projectile::firework_rocket::FireworkRocketEntity::has_native_rocket_record(entity_nbt)
+                {
                     entity.get_entity().velocity.store(Vector3::default());
                 }
                 if self.add_entity_silent(entity.clone())
@@ -8659,6 +8735,9 @@ impl World {
                 || (is_durable_native_projectile(record)
                     && entity.get_projectile_owner().and_then(|owner| owner.uuid())
                         == record.get_uuid("Owner"))
+                || crate::entity::projectile::firework_rocket::FireworkRocketEntity::is_durable_machine_record(record)
+                || crate::entity::projectile::mounted_payload::is_durable_mounted_record(record)
+                || is_durable_owned_marker_record(record)
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
@@ -10652,6 +10731,10 @@ impl World {
         for chunk_pos in &chunks_set {
             self.save_block_entities(*chunk_pos);
             self.tickable_block_entities.remove(chunk_pos);
+            if let Some((_, listeners)) = self.block_game_event_listeners.remove(chunk_pos) {
+                self.block_game_event_listener_count
+                    .fetch_sub(listeners.len(), Ordering::Release);
+            }
             if let Some((_, entities)) = self.block_entities.remove_if(chunk_pos, |_, entities| {
                 for position in entities.keys() {
                     self.clear_block_entity_metadata(position);
@@ -11098,7 +11181,25 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
-        self.break_block_inner(position, cause, flags, None)
+        self.break_block_inner(position, cause, flags, None, None)
+    }
+
+    /// Settle the primary cell from a player's mining action. Secondary
+    /// removals (e.g. another door half) still use ordinary `break_block`.
+    pub(crate) fn mine_player_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        let observation = crate::block::registry::player_block_mining_committed_hook()
+            .map(|observe| (observe, player.inventory().held_item()));
+        let broken = self.break_block_inner(position, Some(player), flags, None, None)?;
+        if let Some((observe, tool)) = observation {
+            // The inner call has settled the cell and released mutation locks.
+            observe(self, player, *position, broken, &tool);
+        }
+        Some(broken)
     }
 
     /// Breaks a block on behalf of a non-player only if it still matches the
@@ -11112,7 +11213,60 @@ impl World {
         if !self.is_in_build_limit(*position) {
             return None;
         }
-        self.break_block_inner(position, None, flags, Some(expected))
+        self.break_block_inner(position, None, flags, Some(expected), None)
+    }
+
+    /// Settle a trusted ability's completed dig using its own resolved stack, without
+    /// substituting the player's hand. The caller owns range, time and tool wear.
+    pub fn mine_player_block_with_tool(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        player: &Arc<Player>,
+        expected: BlockStateId,
+        tool: &ItemStack,
+    ) -> Option<BlockStateId> {
+        if tool.is_empty()
+            || !Arc::ptr_eq(self, &player.world())
+            || !self.is_in_build_limit(*position)
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_block(position.0.x, position.0.z)
+            || self.get_block_state_id_if_loaded(position) != Some(expected)
+        {
+            return None;
+        }
+        let state = expected.to_state();
+        let block = Block::from_state_id(expected);
+        let mode = player.gamemode.load();
+        let server = self.server.upgrade();
+        if state.is_air()
+            || state.hardness < 0.0
+            || player.cannot_mine_block_with_tool(server.as_deref(), block, mode, tool)
+        {
+            return None;
+        }
+        let mut flags = BlockFlags::NOTIFY_ALL;
+        if mode == pumpkin_util::GameMode::Creative
+            || (state.tool_required() && !tool.is_correct_for_drops(block))
+        {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        let broken =
+            self.break_block_inner(position, Some(player), flags, Some(expected), Some(tool))?;
+        if let Some(server) = &server {
+            server
+                .block_registry
+                .broken(self, block, player, position, server, state);
+        }
+        if mode != pumpkin_util::GameMode::Creative {
+            player.record_survival_mine(block, tool, !flags.contains(BlockFlags::SKIP_DROPS));
+        }
+        if let Some(observe) = crate::block::registry::player_block_mining_committed_hook() {
+            observe(self, player, *position, broken, tool);
+        }
+        Some(broken)
     }
 
     #[expect(
@@ -11125,6 +11279,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
         expected: Option<BlockStateId>,
+        tool_override: Option<&ItemStack>,
     ) -> Option<BlockStateId> {
         let mut mutation = self.block_mutation();
         if let Some(player) = cause
@@ -11148,6 +11303,11 @@ impl World {
             .flatten()
             .filter(|(filter, _)| filter(broken_block_state.id))
             .map(|(_, hook)| *hook);
+        // Existing custom break callbacks are handheld: they cannot consume another
+        // source's exact stack. Do not invoke one with the player's incidental held item.
+        if tool_override.is_some() && (hook.is_some() || is_protected_cell(broken_block_state.id)) {
+            return None;
+        }
         if let Some(player) = cause {
             let globally_allowed = crate::block::registry::global_player_block_allowed(
                 self,
@@ -11333,7 +11493,9 @@ impl World {
             );
         }
 
-        let tool = cause.map(|player| player.inventory().held_item());
+        let tool = tool_override
+            .cloned()
+            .or_else(|| cause.map(|player| player.inventory().held_item()));
         let mining_hook = tool
             .as_ref()
             .and_then(crate::block::player_mined_loot_hook)
@@ -11431,7 +11593,12 @@ impl World {
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
-        self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        if tool_override.is_some() {
+            // A distant ability has no client-predicted hand break, including for its owner.
+            self.publish_displaced_block(position, broken_state_id, new_state_id);
+        } else {
+            self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        }
 
         Some(broken_state_id)
     }
@@ -12126,16 +12293,25 @@ impl World {
         stack: ItemStack,
         options: crate::entity::living::DeathDropOptions,
     ) {
+        self.spawn_directed_death_item(position, Vector3::default(), stack, options);
+    }
+
+    pub(crate) fn spawn_directed_death_item(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        velocity: Vector3<f64>,
+        stack: ItemStack,
+        options: crate::entity::living::DeathDropOptions,
+    ) -> bool {
         if stack.is_empty() {
-            return;
+            return false;
         }
         let entity = Entity::new(self.clone(), position, &EntityType::ITEM);
         if !self.fire_item_spawn_event(&entity, &stack) {
-            return;
+            return false;
         }
         entity.set_has_no_gravity(options.no_gravity);
-        let item =
-            ItemEntity::new_with_velocity(entity, stack, Vector3::default(), options.pickup_delay);
+        let item = ItemEntity::new_with_velocity(entity, stack, velocity, options.pickup_delay);
         item.set_drop_presentation(
             options.glowing,
             options.extended_lifetime && !options.unlimited_lifetime,
@@ -12143,7 +12319,7 @@ impl World {
         if options.unlimited_lifetime {
             item.set_unlimited_lifetime();
         }
-        self.spawn_entity(Arc::new(item));
+        self.spawn_entity(Arc::new(item))
     }
 
     pub fn drop_stack_from_face(
@@ -13835,17 +14011,54 @@ impl World {
         pos: BlockPos,
         entity: &Arc<dyn BlockEntity>,
     ) {
+        if entity.game_event_listener().is_some() {
+            let mut listeners = self
+                .block_game_event_listeners
+                .entry(chunk_pos)
+                .or_default();
+            if listeners.insert(pos, Arc::clone(entity)).is_none() {
+                self.block_game_event_listener_count
+                    .fetch_add(1, Ordering::Release);
+            }
+        } else {
+            self.untrack_block_game_event_listener(chunk_pos, &pos);
+        }
+
         if entity.may_tick() {
             self.tickable_block_entities
                 .entry(chunk_pos)
                 .or_default()
                 .insert(pos, Arc::clone(entity));
         } else {
-            self.untrack_tickable_block_entity(chunk_pos, &pos);
+            self.remove_tickable_block_entity_entry(chunk_pos, &pos);
+        }
+    }
+
+    fn untrack_block_game_event_listener(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        let became_empty = self
+            .block_game_event_listeners
+            .get_mut(&chunk_pos)
+            .is_some_and(|mut entries| {
+                if entries.remove(pos).is_some() {
+                    self.block_game_event_listener_count
+                        .fetch_sub(1, Ordering::Release);
+                    entries.is_empty()
+                } else {
+                    false
+                }
+            });
+        if became_empty {
+            self.block_game_event_listeners
+                .remove_if(&chunk_pos, |_, entries| entries.is_empty());
         }
     }
 
     pub(crate) fn untrack_tickable_block_entity(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
+        self.untrack_block_game_event_listener(chunk_pos, pos);
+        self.remove_tickable_block_entity_entry(chunk_pos, pos);
+    }
+
+    fn remove_tickable_block_entity_entry(&self, chunk_pos: Vector2<i32>, pos: &BlockPos) {
         let became_empty = self
             .tickable_block_entities
             .get_mut(&chunk_pos)
@@ -14560,17 +14773,27 @@ impl World {
         kind: pumpkin_data::game_event::GameEvent,
         position: Vector3<f64>,
     ) {
-        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
-            self.emit_game_event(kind.name(), position);
-            return;
-        }
-        self.post_game_event(
+        self.emit_game_event_kind_with_context(
             kind,
             position,
             &game_event::GameEventContext {
                 source_entity: None,
             },
         );
+    }
+
+    /// Dispatch a known native event without allocating its id unless plugins are listening.
+    pub(crate) fn emit_game_event_kind_with_context(
+        &self,
+        kind: pumpkin_data::game_event::GameEvent,
+        position: Vector3<f64>,
+        context: &game_event::GameEventContext<'_>,
+    ) {
+        if self.has_plugin_event(crate::plugin::EVENT_FLAG_GENERIC_GAME_EVENT) {
+            self.emit_game_event_with_context(kind.name(), position, context);
+        } else {
+            self.post_game_event(kind, position, context);
+        }
     }
 
     pub fn emit_game_event(&self, event_key: impl Into<String>, position: Vector3<f64>) {
@@ -15504,5 +15727,30 @@ fn record_world_tick_profile(sample: WorldTickSample) {
             acc.plans,
         );
         *acc = WorldTickProfileAccum::default();
+    }
+}
+
+#[cfg(test)]
+mod durable_owned_marker_tests {
+    use super::{DURABLE_ENTITY_MARKER, DURABLE_OWNED_MARKER_KEY, is_durable_owned_marker_record};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    #[test]
+    fn one_owned_passive_marker_payload_is_the_entire_admitted_shape() {
+        let key = "fixture:passive_geometry";
+        let mut record = NbtCompound::new();
+        record.put("id", NbtTag::String("minecraft:marker".into()));
+        record.put_bool(DURABLE_ENTITY_MARKER, true);
+        let mut payload = NbtCompound::new();
+        payload.put_int("Geometry", 17);
+        let mut data = NbtCompound::new();
+        data.put_compound(key, payload.clone());
+        record.put_compound("data", data.clone());
+        assert!(!is_durable_owned_marker_record(&record));
+        record.put(DURABLE_OWNED_MARKER_KEY, NbtTag::String(key.into()));
+        assert!(is_durable_owned_marker_record(&record));
+        data.put_compound("foreign:another", payload);
+        record.put_compound("data", data);
+        assert!(!is_durable_owned_marker_record(&record));
     }
 }

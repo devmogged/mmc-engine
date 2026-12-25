@@ -5,6 +5,7 @@ use pumpkin_data::{
     BlockDirection, BlockStateId,
     fluid::{Fluid, FluidState},
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::vector3::Vector3,
     random::{RandomGenerator, RandomImpl},
@@ -148,8 +149,29 @@ impl Placement<'_> {
         self.cache.native_feature_replace(&pos, current, next)
     }
 
+    pub fn replace_with_block_entity(
+        &mut self,
+        pos: Vector3<i32>,
+        expected: u32,
+        new: u32,
+        payload: NbtCompound,
+    ) -> bool {
+        let (Some(current), Some(next)) = (
+            self.read(pos).filter(|state| state.as_u32() == expected),
+            BlockStateId::from_runtime_id(new),
+        ) else {
+            return false;
+        };
+        self.cache
+            .native_feature_replace_with_block_entity(pos, current, next, payload)
+    }
+
     pub fn next_int(&mut self, exclusive: i32) -> Option<i32> {
         (exclusive > 0).then(|| self.random.next_bounded_i32(exclusive))
+    }
+
+    pub fn next_i64(&mut self) -> i64 {
+        self.random.next_i64()
     }
 
     pub fn next_float(&mut self) -> f32 {

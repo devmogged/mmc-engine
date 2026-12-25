@@ -65,6 +65,16 @@ impl TNTEntity {
             f64::from(position.0.y),
             f64::from(position.0.z) + 0.5,
         );
+        Self::primed_at(world, pos, fuse, owner)
+    }
+
+    /// The same native priming with an exact machine outlet, not a rounded block position.
+    pub fn primed_at(
+        world: &Arc<World>,
+        pos: Vector3<f64>,
+        fuse: u32,
+        owner: Option<&Entity>,
+    ) -> Arc<Self> {
         let entity = Entity::new(world.clone(), pos, &EntityType::TNT);
         // TODO: vanilla rolls from `level.random`; same odds, not seed-reproducible.
         let rot = rand::random::<f64>() * TAU;

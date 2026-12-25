@@ -43,17 +43,20 @@ impl ItemBehaviour for MapItem {
             return;
         }
 
+        let Some(map_id) = server.next_map_id() else {
+            return;
+        };
+        let world = player.world();
         let pos = player.position();
-        player.world().play_sound(
+        world.play_sound(
             Sound::UiCartographyTableTakeResult,
             SoundCategory::Players,
             &pos,
         );
 
-        let map_id = server.next_map_id();
         let _ = server.map_manager.create_map(
             map_id,
-            player.world().dimension.clone(),
+            &world.dimension,
             pos.x.floor() as i32,
             pos.z.floor() as i32,
             0, // Default scale

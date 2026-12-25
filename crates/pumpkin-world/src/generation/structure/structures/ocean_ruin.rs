@@ -99,13 +99,19 @@ pub struct OceanRuinGenerator {
     pub is_warm: bool,
 }
 
-impl StructureGenerator for OceanRuinGenerator {
-    fn get_structure_position(
+impl OceanRuinGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let start_x = context.chunk_x << 4;
         let start_z = context.chunk_z << 4;
+        let start_pos = BlockPos::new(start_x + 8, 64, start_z + 8);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
         let position = Vector3::new(start_x, 90, start_z);
 
         let rotation_idx = context.random.next_bounded_i32(4) as u8;
@@ -123,9 +129,18 @@ impl StructureGenerator for OceanRuinGenerator {
         );
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(start_x + 8, 64, start_z + 8),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for OceanRuinGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

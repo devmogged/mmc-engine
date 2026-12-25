@@ -4,7 +4,9 @@ use crate::{
 };
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler;
 use pumpkin_inventory::native_menu::MenuSave;
+use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -30,6 +32,8 @@ pub fn install_menu_recovery(hook: RecoveryHook) -> bool {
 
 /// One native food effect record, saved with the player's effect state.
 pub const PENDING_FOOD_EFFECTS: &str = "moddedmc:pending_food_effects";
+/// Actual remaining native grid ingredients from a paid craft, returned if its screen was lost.
+pub const PAID_CRAFTING_RECOVERY: &str = "moddedmc:paid_crafting_recovery";
 
 /// Helper for managing player data in the server context.
 ///
@@ -39,6 +43,45 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
+}
+
+fn write_paid_crafting_recovery(nbt: &mut NbtCompound, stacks: &[ItemStack]) {
+    let list = stacks
+        .iter()
+        .filter_map(|stack| stack.to_nbt().map(NbtTag::Compound))
+        .collect::<Vec<_>>();
+    if !list.is_empty() {
+        nbt.put_list(PAID_CRAFTING_RECOVERY, list);
+    }
+}
+
+fn capture_paid_crafting_grid(
+    player: &Player,
+    active: &Arc<std::sync::Mutex<dyn ScreenHandler>>,
+    screen: &dyn ScreenHandler,
+    nbt: &mut NbtCompound,
+) {
+    let tracked = player
+        .paid_crafting_screen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !tracked
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .is_some_and(|tracked| Arc::ptr_eq(&tracked, active))
+    {
+        return;
+    }
+    let grid = if let Some(menu) = screen.as_any().downcast_ref::<CraftingTableScreenHandler>() {
+        menu.crafting_grid()
+    } else if let Some(menu) = screen.as_any().downcast_ref::<PlayerScreenHandler>() {
+        menu.crafting_grid()
+    } else if let Some(grid) = screen.journaled_player_grid() {
+        grid
+    } else {
+        return;
+    };
+    write_paid_crafting_recovery(nbt, &grid);
 }
 
 impl ServerPlayerData {
@@ -103,6 +146,11 @@ impl ServerPlayerData {
         if let Some(cursor) = cursor.to_nbt() {
             nbt.put_compound("moddedmc:menu_cursor", cursor);
         }
+        let retained = player
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        write_paid_crafting_recovery(&mut nbt, &retained);
         (order, nbt)
     }
 
@@ -116,7 +164,8 @@ impl ServerPlayerData {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+        let active = screen;
+        let screen = active.lock().unwrap_or_else(PoisonError::into_inner);
         let _gate = player
             .menu_save_lock
             .lock()
@@ -126,7 +175,15 @@ impl ServerPlayerData {
             .cursor_stack
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        self.snapshot(player, &cursor)
+        let (order, mut nbt) = self.snapshot(player, &cursor);
+        capture_paid_crafting_grid(player, &active, &*screen, &mut nbt);
+        (order, nbt)
+    }
+
+    /// A negotiated paid view must be known capable of native custody
+    /// before opening, rather than presenting slots that can never settle.
+    pub fn durable_menu_available(&self, player: &Player) -> bool {
+        self.storage.is_save_enabled() && player.client.should_persist_player_data()
     }
 
     pub fn prepare_menu_save<'a>(
@@ -134,7 +191,7 @@ impl ServerPlayerData {
         player: &'a Player,
         cursor: &ItemStack,
     ) -> Option<MenuSave<'a>> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.durable_menu_available(player) {
             return None;
         }
         let gate = player
@@ -150,6 +207,23 @@ impl ServerPlayerData {
             player.menu_checkpoint.load(),
             gate,
         ))
+    }
+
+    /// Called only from the actual tracked owner screen under its current
+    /// screen lock. Add its complete live 2×2 recovery preimage to the same
+    /// menu save before the private native trial changes anything.
+    pub fn prepare_worn_cargo_save<'a>(
+        &self,
+        player: &'a Player,
+        cursor: &ItemStack,
+        grid: &[ItemStack],
+    ) -> Option<MenuSave<'a>> {
+        if grid.len() != 4 || player.has_unclaimed_paid_crafting() {
+            return None;
+        }
+        let mut save = self.prepare_menu_save(player, cursor)?;
+        write_paid_crafting_recovery(&mut save.nbt, grid);
+        Some(save)
     }
 
     /// Keep the current cursor and save lineage stable during an external
@@ -178,7 +252,9 @@ impl ServerPlayerData {
         self.with_checked_transfer_cursor(player, |_, _| true, operation)
     }
 
-    pub(crate) fn with_checked_transfer_cursor<T>(
+    /// Check the current native screen while taking the same save and cursor
+    /// fence used for transfer publication. A stale/closed screen cannot pay.
+    pub fn with_checked_transfer_cursor<T>(
         &self,
         player: &Player,
         admits: impl FnOnce(&Arc<std::sync::Mutex<dyn ScreenHandler>>, &dyn ScreenHandler) -> bool,
@@ -201,7 +277,8 @@ impl ServerPlayerData {
         let cursor_lock = screen.get_behaviour().cursor_stack.clone();
         let mut cursor = cursor_lock.try_lock().ok()?;
         let selection = player.inventory().try_selection_gate()?;
-        let (before_order, nbt) = self.snapshot(player, &cursor);
+        let (before_order, mut nbt) = self.snapshot(player, &cursor);
+        capture_paid_crafting_grid(player, &active, &*screen, &mut nbt);
         let save = MenuSave::new(
             before_order,
             self.storage.reserve_snapshot(),

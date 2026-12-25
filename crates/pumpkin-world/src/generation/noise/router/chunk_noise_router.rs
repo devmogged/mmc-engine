@@ -338,6 +338,11 @@ impl<'a> ChunkNoiseRouter<'a> {
     }
 
     #[must_use]
+    pub fn generate_final_density_only(base: &'a ProtoNoiseRouter) -> Self {
+        Self::generate_slice(base, base.final_density, None)
+    }
+
+    #[must_use]
     pub fn generate_aquifer(base: &'a ProtoNoiseRouter) -> Self {
         let max_index = [
             base.barrier_noise,

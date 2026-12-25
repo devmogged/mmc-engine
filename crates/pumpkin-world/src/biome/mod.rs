@@ -350,6 +350,21 @@ enum FlatTreeKind {
     Nether,
 }
 
+static OVERWORLD_NON_SURFACE_BIOMES: std::sync::LazyLock<FxHashSet<u16>> =
+    std::sync::LazyLock::new(|| {
+        let mut out = FxHashSet::default();
+        for node in OVERWORLD_FLAT_BIOME_TREE.nodes {
+            if node.child_or_leaf < 0 {
+                let dmin = node.min[4];
+                let dmax = node.max[4];
+                if !((dmin == 0 && dmax == 0) || (dmin == 10_000 && dmax == 10_000)) {
+                    out.insert(u16::from((!node.child_or_leaf) as u8));
+                }
+            }
+        }
+        out
+    });
+
 thread_local! {
     /// A shortcut; check if last used biome is what we should use.
     ///
@@ -377,6 +392,20 @@ pub(crate) fn seed_nether_cache_for_test(previous: Option<&'static BiomeTree>) {
 
 pub trait BiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome;
+
+    /// Conservative column pre-check before sampling 3D terrain height for a structure start.
+    ///
+    /// Returns `Some(false)` only when it is guaranteed that no `y` in the column `(x, z)` can
+    /// resolve to a biome in `allowed_biomes`. Returns `None` when the exact `y` must be checked.
+    fn column_can_match_biomes(
+        &self,
+        _x: i32,
+        _z: i32,
+        _allowed_biomes: &[u16],
+        _noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        None
+    }
 
     /// Populate a chunk's biome array in vanilla section -> x -> y -> z order.
     #[expect(clippy::too_many_arguments)]
@@ -449,6 +478,29 @@ impl MultiNoiseBiomeSupplier {
 impl BiomeSupplier for MultiNoiseBiomeSupplier {
     fn biome(&self, x: i32, y: i32, z: i32, noise: &mut MultiNoiseSampler<'_>) -> &'static Biome {
         self.biome_at_point(&noise.sample(x, y, z))
+    }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        if self.flat_kind != FlatTreeKind::Overworld {
+            return None;
+        }
+        let non_surface = &*OVERWORLD_NON_SURFACE_BIOMES;
+        if allowed_biomes.iter().any(|id| non_surface.contains(id)) {
+            return None;
+        }
+        let point = noise.sample_surface_zero_depth(x, z)?;
+        let surface_biome = self.biome_at_point(&point);
+        if allowed_biomes.contains(&(surface_biome.id as u16)) {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     #[expect(clippy::too_many_lines)]
@@ -628,6 +680,16 @@ impl BiomeSupplier for FixedBiomeSupplier {
     ) -> &'static Biome {
         self.biome
     }
+
+    fn column_can_match_biomes(
+        &self,
+        _x: i32,
+        _z: i32,
+        allowed_biomes: &[u16],
+        _noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        Some(allowed_biomes.contains(&(self.biome.id as u16)))
+    }
 }
 
 type ClimateTree = RTree<&'static Biome>;
@@ -713,6 +775,28 @@ impl BiomeSupplier for ActiveBiomeSupplier {
             }
             Self::End(supplier) => supplier.biome(x, y, z, noise),
             Self::Fixed(supplier) => supplier.biome(x, y, z, noise),
+        }
+    }
+
+    fn column_can_match_biomes(
+        &self,
+        x: i32,
+        z: i32,
+        allowed_biomes: &[u16],
+        noise: &mut MultiNoiseSampler<'_>,
+    ) -> Option<bool> {
+        match self {
+            Self::MultiNoise(supplier) => {
+                supplier.column_can_match_biomes(x, z, allowed_biomes, noise)
+            }
+            Self::Checkerboard { biomes, bit_shift } => {
+                let column = (x >> bit_shift).wrapping_add(z >> bit_shift);
+                let biome = biomes[column.rem_euclid(biomes.len() as i32) as usize];
+                Some(allowed_biomes.contains(&(biome.id as u16)))
+            }
+            Self::End(supplier) => supplier.column_can_match_biomes(x, z, allowed_biomes, noise),
+            Self::Fixed(supplier) => supplier.column_can_match_biomes(x, z, allowed_biomes, noise),
+            Self::DirectMultiNoise(_) | Self::NativeMultiNoise(_) => None,
         }
     }
 

@@ -11,6 +11,7 @@ use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_data::tag::{Enchantment as EnchantmentTag, Taggable};
+use pumpkin_data::tag_overlay;
 use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
 
 use crate::{
@@ -197,7 +198,11 @@ impl EnchantingTableScreenHandler {
         let mut available = Vec::new();
         for enchant in Enchantment::all() {
             if enchant.has_tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE)
-                && (item.item == &Item::BOOK || enchant.is_primary_item(item.item))
+                && if item.item == &Item::BOOK {
+                    tag_overlay::allows_book_acquisition(enchant.id)
+                } else {
+                    enchant.is_primary_item(item.item)
+                }
             {
                 for l in (1..=enchant.max_level).rev() {
                     if enchant_level >= enchant.min_cost.calculate(l)
