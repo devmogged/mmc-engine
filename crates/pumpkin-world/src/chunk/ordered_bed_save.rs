@@ -46,7 +46,7 @@ const VOLUME: usize = WIDTH * WIDTH * WIDTH;
 #[derive(Default)]
 pub(super) struct SaveBeds(OnceLock<Box<Mutex<Cells>>>);
 
-fn index(x: usize, y: usize, z: usize) -> usize {
+const fn index(x: usize, y: usize, z: usize) -> usize {
     (y * WIDTH + z) * WIDTH + x
 }
 
