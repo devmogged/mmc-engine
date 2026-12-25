@@ -185,6 +185,77 @@ fn actual_armor_slot_refuses_replaced_damage_component_and_breaks_only_its_curre
     assert_eq!(gear.get(&EquipmentSlot::FEET).item.id, Item::IRON_BOOTS.id);
 }
 
+/// Restore the same persisted health value to both native storage and Java metadata.
+fn restore_living_health(
+    health: &AtomicCell<f32>,
+    metadata: &super::synched_entity_data::SynchedEntityData,
+    nbt: &NbtCompound,
+    default: impl FnOnce() -> f32,
+) {
+    let value = nbt.get_numeric_float("Health").unwrap_or_else(default);
+    health.store(value);
+    metadata.set(tracked_data::living_entity::DATA_HEALTH_ID, value);
+}
+
+#[test]
+fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
+-> Result<(), WritingError> {
+    use pumpkin_protocol::java::client::play::Metadata;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    let version = JavaMinecraftVersion::V_26_3;
+    let tracked = tracked_data::living_entity::DATA_HEALTH_ID;
+    let expected = |value: f32| -> Result<Vec<u8>, WritingError> {
+        let mut packet = Vec::new();
+        Metadata::new(tracked, value).write(&mut packet, &version)?;
+        packet.push(255);
+        Ok(packet)
+    };
+
+    let health = AtomicCell::new(16.0f32);
+    let metadata = super::synched_entity_data::SynchedEntityData::new();
+    metadata.define(tracked, 16.0f32);
+    let mut nbt = NbtCompound::new();
+    for value in [30.0f32, 23.0, 0.0] {
+        nbt.put("Health", NbtTag::Float(value));
+        restore_living_health(&health, &metadata, &nbt, || 16.0);
+        assert_eq!(health.load().to_bits(), value.to_bits());
+        let packet = expected(value)?;
+        assert_eq!(
+            metadata.pack_dirty_for_version(&version).as_deref(),
+            Some(packet.as_slice())
+        );
+        metadata.clear_dirty();
+        assert!(!metadata.is_dirty());
+        assert_eq!(
+            metadata
+                .get_non_default_values_for_version(&version)
+                .as_deref(),
+            Some(packet.as_slice())
+        );
+    }
+
+    // A fresh tracker on cold load must publish the actual persisted value,
+    // not a carrier default; a missing Health still uses the existing fallback.
+    let cold = super::synched_entity_data::SynchedEntityData::new();
+    nbt.put("Health", NbtTag::Float(23.0));
+    restore_living_health(&health, &cold, &nbt, || 16.0);
+    let packet = expected(23.0)?;
+    assert_eq!(health.load().to_bits(), 23.0f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    restore_living_health(&health, &cold, &NbtCompound::new(), || 12.5);
+    let packet = expected(12.5)?;
+    assert_eq!(health.load().to_bits(), 12.5f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    Ok(())
+}
+
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
     pub defender: &'a dyn EntityBase,
@@ -5131,10 +5202,9 @@ impl LivingEntity {
         // Vanilla LivingEntity.readAdditionalSaveData defaults to the mob's own max health,
         // not a flat 20; a hoglin (40 max) or iron golem (100 max) with no saved Health would
         // otherwise be silently reset to 20 here.
-        self.health.store(
-            nbt.get_numeric_float("Health")
-                .unwrap_or_else(|| self.get_max_health()),
-        );
+        restore_living_health(&self.health, &self.entity.synched_data, nbt, || {
+            self.get_max_health()
+        });
         if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
         }

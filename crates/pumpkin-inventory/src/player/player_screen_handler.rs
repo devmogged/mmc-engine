@@ -721,3 +721,176 @@ impl ScreenHandler for PlayerScreenHandler {
         ItemStack::EMPTY.clone()
     }
 }
+
+#[cfg(test)]
+mod ordinary_projection_tests {
+    use super::*;
+    use crate::{entity_equipment::EntityEquipment, sync_handler::SyncHandler};
+    use pumpkin_data::{item::Item, sound::Sound, statistic::StatisticCategory};
+    use pumpkin_protocol::{
+        ClientPacket, ServerPacket,
+        java::client::play::{
+            CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+            CSetPlayerInventory, CSetSelectedSlot,
+        },
+    };
+    use pumpkin_util::version::JavaMinecraftVersion;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct Frame {
+        id: i32,
+        slots: Vec<ItemStack>,
+        cursor: ItemStack,
+    }
+
+    struct Capture {
+        inventory: Arc<PlayerInventory>,
+        frames: Mutex<Vec<Frame>>,
+        incremental: AtomicUsize,
+    }
+
+    impl InventoryPlayer for Capture {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn drop_item(&self, _item: ItemStack, _retain_ownership: bool) {}
+        fn get_inventory(&self) -> Arc<PlayerInventory> {
+            self.inventory.clone()
+        }
+        fn has_infinite_materials(&self) -> bool {
+            false
+        }
+        fn is_creative(&self) -> bool {
+            false
+        }
+        fn experience_level(&self) -> i32 {
+            0
+        }
+        fn add_experience_levels(&self, _levels: i32) {}
+        fn enchantment_seed(&self) -> i32 {
+            0
+        }
+        fn set_enchantment_seed(&self, _seed: i32) {}
+        fn enqueue_inventory_packet(
+            &self,
+            packet: &CSetContainerContent,
+            _window: Option<WindowType>,
+        ) {
+            // Exercise the actual 26.3 wire encoding, not a mock slot mapping.
+            let version = JavaMinecraftVersion::V_26_3;
+            let mut bytes = Vec::new();
+            assert!(packet.write_packet_data(&mut bytes, &version).is_ok());
+            let mut input = bytes.as_slice();
+            let Ok(decoded) = CSetContainerContent::read(&mut input, &version) else {
+                panic!("invalid full base inventory frame");
+            };
+            assert!(input.is_empty());
+            self.frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Frame {
+                    id: decoded.window_id.0,
+                    slots: decoded
+                        .slot_data
+                        .iter()
+                        .map(|stack| stack.0.as_ref().clone())
+                        .collect(),
+                    cursor: decoded.carried_item.0.as_ref().clone(),
+                });
+        }
+        fn enqueue_slot_packet(
+            &self,
+            _packet: &CSetContainerSlot,
+            _window: Option<WindowType>,
+            _slots: usize,
+        ) {
+            self.incremental.fetch_add(1, Ordering::Relaxed);
+        }
+        fn enqueue_cursor_packet(&self, _packet: &CSetCursorItem) {
+            self.incremental.fetch_add(1, Ordering::Relaxed);
+        }
+        fn enqueue_property_packet(
+            &self,
+            _packet: &CSetContainerProperty,
+            _window: Option<WindowType>,
+        ) {
+        }
+        fn enqueue_slot_set_packet(&self, _packet: &CSetPlayerInventory) {}
+        fn enqueue_set_held_item_packet(&self, _packet: &CSetSelectedSlot) {}
+        fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, _stack: &ItemStack) {}
+        fn award_experience(&self, _amount: i32) {}
+        fn increment_stat(&self, _category: StatisticCategory, _id: i32, _amount: i32) {}
+        fn play_block_sound(&self, _sound: Sound, _pitch: f32) {}
+    }
+
+    #[test]
+    fn ordinary_full_frame_clears_predicted_armor_without_moving_the_real_stack() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(
+                [
+                    (36, EquipmentSlot::FEET),
+                    (37, EquipmentSlot::LEGS),
+                    (38, EquipmentSlot::CHEST),
+                    (39, EquipmentSlot::HEAD),
+                    (40, EquipmentSlot::OFF_HAND),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        ));
+        let shell = ItemStack::new(1, &Item::PAPER);
+        let carried = ItemStack::new(2, &Item::EMERALD);
+        inventory.set_slot(0, shell.clone());
+        let mut screen = PlayerScreenHandler::new(&inventory, None, 0, None);
+        *screen
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = carried.clone();
+        let player = Arc::new(Capture {
+            inventory: inventory.clone(),
+            frames: Mutex::new(Vec::new()),
+            incremental: AtomicUsize::new(0),
+        });
+        let sync = Arc::new(SyncHandler::new());
+        sync.store_player(player.clone());
+        screen.update_sync_handler(sync);
+        player
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+
+        // A client-only equip prediction leaves the real owner and all
+        // previous server slot images unchanged. Incremental sync is silent.
+        screen.send_content_updates();
+        assert_eq!(player.incremental.load(Ordering::Relaxed), 0);
+        assert!(
+            player
+                .frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        );
+
+        // This is the exact full-sync operation used by the final restoration.
+        screen.sync_state();
+        let frames = player
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(frames.len(), 1);
+        let frame = &frames[0];
+        assert_eq!(frame.id, 0);
+        assert_eq!(frame.slots.len(), 46);
+        assert!(frame.slots[6].is_empty());
+        assert!(frame.slots[36].are_equal(&shell));
+        assert!(frame.cursor.are_equal(&carried));
+        assert!(inventory.get_slot(38).is_empty());
+        assert!(inventory.get_slot(0).are_equal(&shell));
+    }
+}

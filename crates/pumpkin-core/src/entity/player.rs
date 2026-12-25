@@ -1117,6 +1117,47 @@ impl Drop for OrdinaryScreenOpening<'_> {
     }
 }
 
+/// Only successful Java restoration of a different native screen needs
+/// the authoritative base frame, never an internal ordinary replacement.
+const fn should_sync_restored_ordinary_base(java: bool, closed_base: bool, openings: u32) -> bool {
+    java && !closed_base && openings == 0
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_base_projection_waits_for_the_final_java_restore() {
+    let openings = AtomicU32::new(0);
+    assert!(should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    assert!(!should_sync_restored_ordinary_base(false, false, 0));
+    assert!(!should_sync_restored_ordinary_base(true, true, 0));
+    // Nested ordinary page openings only publish their own next view.
+    openings.fetch_add(1, Ordering::AcqRel);
+    let first = OrdinaryScreenOpening(&openings);
+    openings.fetch_add(1, Ordering::AcqRel);
+    let second = OrdinaryScreenOpening(&openings);
+    assert!(!should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    drop(second);
+    assert!(!should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    drop(first);
+    assert!(should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+}
+
 #[cfg(test)]
 #[test]
 fn worn_cargo_reservations_do_not_survive_wire_reuse_or_respawn() {
@@ -9185,6 +9226,20 @@ impl Player {
             // Resume the ordinary base global cursor only with its own frame.
             base.get_behaviour_mut().cursor_sync_suspended = false;
             base.sync_state();
+        } else if should_sync_restored_ordinary_base(
+            self.as_java().is_some(),
+            Arc::ptr_eq(&player_screen_handler, current),
+            self.ordinary_screen_openings.load(Ordering::Acquire),
+        ) {
+            // A native Java use can predict armor or offhand changes before
+            // a mod opens its own ordinary screen. Its real inventory never
+            // changed, so incremental slot tracking cannot clear that ghost.
+            // Publish only the restored authoritative base menu; internal
+            // page replacements already fence the next ordinary opening.
+            player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sync_state();
         }
         true
     }
