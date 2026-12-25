@@ -221,6 +221,7 @@ impl GenerationSchedule {
     }
 
     fn downgrade_chunk(&self, pos: ChunkPos, holder: &mut ChunkHolder) {
+        let _admission = self.snapshot_epochs.begin_eviction(pos);
         // A downgraded holder can be saved without becoming public again. World saves
         // can no longer reach its live inventories once it leaves the public map.
         if let Some(snapshot) = self.before_chunk_unload.get() {
@@ -1310,6 +1311,9 @@ impl GenerationSchedule {
             self.graph.drop_edge_chain(holder.occupied_by);
             holder.occupied_by = EdgeKey::null();
 
+            let _admission = holder
+                .public
+                .then(|| self.snapshot_epochs.begin_eviction(pos));
             if holder.public
                 && let Some(Chunk::Level(chunk)) = &holder.chunk
                 && let Some(snapshot) = self.before_chunk_unload.get()

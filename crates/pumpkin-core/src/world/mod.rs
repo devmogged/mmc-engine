@@ -1485,7 +1485,7 @@ impl World {
         let weak = Arc::downgrade(&world);
         world.level.before_chunk_unload(move |chunk| {
             if let Some(world) = weak.upgrade() {
-                world.snapshot_block_entities(chunk);
+                world.snapshot_block_entities_inner(chunk, true);
             }
         });
         world
@@ -2224,6 +2224,10 @@ impl World {
 
     /// Copies live block entities into the pending NBT alongside the saved block states.
     fn snapshot_block_entities(&self, chunk: &ChunkData) {
+        self.snapshot_block_entities_inner(chunk, false);
+    }
+
+    fn snapshot_block_entities_inner(&self, chunk: &ChunkData, before_eviction: bool) {
         let _mutation = self.block_mutation();
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let Some(block_entities) = self
@@ -2235,6 +2239,19 @@ impl World {
         };
 
         for block_entity in block_entities {
+            if before_eviction
+                && let Some(bed) = block_entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::bed::BedBlockEntity>()
+                && let Some(cells) = self.block_entities.get(&chunk_pos)
+                && cells
+                    .get(&bed.position)
+                    .is_some_and(|current| Arc::ptr_eq(current, &block_entity))
+                && bed.release_ordered_before_eviction(chunk)
+            {
+                self.bump_block_change_gen(&bed.position);
+                chunk.mark_dirty(true);
+            }
             self.persist_current_block_entity(chunk, &block_entity);
         }
     }
@@ -10861,6 +10878,63 @@ impl World {
             flags,
             false,
         ))
+    }
+
+    /// Keep the live identity stable while we change the physical half. Both ordinary and
+    /// opted-in owners supersede their predecessor inside the exact same chunk-section CAS.
+    /// Match the existing map-to-cell order used by restore; release the map before callbacks.
+    pub(crate) fn set_bed_half_if(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected_object: Option<&Weak<dyn BlockEntity>>,
+        starting_ordered_use: bool,
+        next: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId, Option<&crate::block::entities::bed::BedBlockEntity>) -> bool,
+    ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
+        if !self.is_in_build_limit(*pos) {
+            return None;
+        }
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        // read_chunk_sync borrows its loaded-map shard for the callback. Acquire it
+        // first, as in normal block-entity restoration, never from within the object map.
+        let previous = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let cells = self.block_entities.entry(chunk_pos).or_default();
+            let live = cells.get(pos);
+            if expected_object.is_some_and(|expected| {
+                live.is_none_or(|entity| !expected.ptr_eq(&Arc::downgrade(entity)))
+            }) {
+                return None;
+            }
+            let bed = live.and_then(|entity| {
+                entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::bed::BedBlockEntity>()
+            });
+            let previous = chunk.set_block_absolute_y_if(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+                next,
+                |current| {
+                    // This check must be inside the physical CAS after taking the live-object
+                    // map, not just after read_chunk_sync: otherwise the snapshot can finish
+                    // between the admission check and a queued writer obtaining those guards.
+                    (!starting_ordered_use || !self.level.chunk_eviction_in_progress(&chunk_pos))
+                        && ordinary_cell_write_allowed(current, next)
+                        && condition(current, bed)
+                },
+            )?;
+            if previous != next {
+                self.bump_block_change_gen(pos);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true)
+                }
+            }
+            Some(previous)
+        })??;
+        Some(self.on_block_state_set(pos, previous, next, flags, false))
     }
 
     fn enter_chunk_lookup_cache(&self) -> ChunkLookupCacheGuard {

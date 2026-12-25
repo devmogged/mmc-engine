@@ -32,6 +32,7 @@ pub(super) struct ActiveBed {
 type OrderedPermit = fn(&dyn EntityBase) -> bool;
 
 struct OrderedHalves {
+    token: Arc<()>,
     permit: OrderedPermit,
     head_object: Weak<dyn BlockEntity>,
     foot_object: Weak<dyn BlockEntity>,
@@ -49,6 +50,15 @@ fn same_bed_object(world: &World, pos: BlockPos, object: &Weak<dyn BlockEntity>)
         .is_some_and(|present| object.ptr_eq(&Arc::downgrade(&present)))
 }
 
+fn holds_ordered_object(object: &Weak<dyn BlockEntity>, token: &Arc<()>) -> bool {
+    object.upgrade().is_some_and(|object| {
+        object
+            .as_any()
+            .downcast_ref::<BedBlockEntity>()
+            .is_some_and(|bed| bed.holds_ordered(token))
+    })
+}
+
 /// An ordinary bed mirrors the occupied bit to the other half during shape updates.
 /// This claim writes each half after its own identity check, so skip only that mirror
 /// and notify every other neighboring cell in the usual shape order.
@@ -56,15 +66,19 @@ fn set_ordered_half_if(
     world: &Arc<World>,
     pos: BlockPos,
     other: BlockPos,
+    object: &Weak<dyn BlockEntity>,
+    starting_ordered_use: bool,
     next: BlockStateId,
     expected: impl Fn(BlockStateId) -> bool,
 ) -> Option<BlockStateId> {
     let listen = BlockFlags::NOTIFY_LISTENERS;
-    let previous = world.set_block_state_if(
+    let previous = world.set_bed_half_if(
         &pos,
+        Some(object),
+        starting_ordered_use,
         next,
         listen | BlockFlags::UPDATE_KNOWN_SHAPE,
-        expected,
+        |state, _bed| expected(state),
     )?;
     for direction in BlockDirection::abstract_block_update_order() {
         let neighbor = pos.offset(direction.to_offset());
@@ -96,12 +110,17 @@ impl OrderedHalves {
         let foot_obj = world
             .get_block_entity(&foot)
             .filter(|value| value.as_any().is::<BedBlockEntity>())?;
+        let head_bed = head_obj.as_any().downcast_ref::<BedBlockEntity>()?;
+        let foot_bed = foot_obj.as_any().downcast_ref::<BedBlockEntity>()?;
+        let head_epoch = head_bed.ordered_epoch();
+        let foot_epoch = foot_bed.ordered_epoch();
         let block = Block::from_state_id(head_state);
         let mut head = WhiteBedLikeProperties::from_state_id(head_state);
         let mut other = WhiteBedLikeProperties::from_state_id(foot_state);
         head.occupied = true;
         other.occupied = true;
         let claim = Arc::new(Self {
+            token: Arc::new(()),
             permit,
             head_object: Arc::downgrade(&head_obj),
             foot_object: Arc::downgrade(&foot_obj),
@@ -111,17 +130,41 @@ impl OrderedHalves {
         });
         // Only start if both original free halves are still present. Undo the exact
         // head if the foot changed without touching the new occupant or loading chunks.
-        set_ordered_half_if(world, bed_pos, foot, claim.head_state, |current| {
-            current == head_state && same_bed_object(world, bed_pos, &claim.head_object)
-        })?;
-        if set_ordered_half_if(world, foot, bed_pos, claim.foot_state, |current| {
-            current == foot_state && same_bed_object(world, foot, &claim.foot_object)
-        })
+        set_ordered_half_if(
+            world,
+            bed_pos,
+            foot,
+            &claim.head_object,
+            true,
+            claim.head_state,
+            |current| {
+                current == head_state
+                    && head_bed.mark_ordered(head_epoch, &claim.token, claim.head_state, head_state)
+            },
+        )?;
+        if set_ordered_half_if(
+            world,
+            foot,
+            bed_pos,
+            &claim.foot_object,
+            true,
+            claim.foot_state,
+            |current| {
+                current == foot_state
+                    && foot_bed.mark_ordered(foot_epoch, &claim.token, claim.foot_state, foot_state)
+            },
+        )
         .is_none()
         {
-            let _ = set_ordered_half_if(world, bed_pos, foot, head_state, |current| {
-                current == claim.head_state && same_bed_object(world, bed_pos, &claim.head_object)
-            });
+            let _ = set_ordered_half_if(
+                world,
+                bed_pos,
+                foot,
+                &claim.head_object,
+                false,
+                head_state,
+                |current| current == claim.head_state && head_bed.release_ordered(&claim.token),
+            );
             return None;
         }
         Some(claim)
@@ -323,8 +366,18 @@ impl MobEntity {
                     &world,
                     pos,
                     other,
+                    original,
+                    false,
                     props.to_state_id(Block::from_state_id(expected)),
-                    |current| current == expected && same_bed_object(&world, pos, original),
+                    |current| {
+                        current == expected
+                            && original.upgrade().is_some_and(|object| {
+                                object
+                                    .as_any()
+                                    .downcast_ref::<BedBlockEntity>()
+                                    .is_some_and(|bed| bed.release_ordered(&claim.token))
+                            })
+                    },
                 );
             }
         }
@@ -400,7 +453,9 @@ impl MobEntity {
             return world.get_block_state_id_if_loaded(&bed_pos) == Some(claim.head_state)
                 && world.get_block_state_id_if_loaded(&claim.foot_pos) == Some(claim.foot_state)
                 && same_bed_object(&world, bed_pos, &claim.head_object)
-                && same_bed_object(&world, claim.foot_pos, &claim.foot_object);
+                && same_bed_object(&world, claim.foot_pos, &claim.foot_object)
+                && holds_ordered_object(&claim.head_object, &claim.token)
+                && holds_ordered_object(&claim.foot_object, &claim.token);
         }
         let Some(state_id) = world.get_block_state_id_if_loaded(&bed_pos) else {
             return false;
