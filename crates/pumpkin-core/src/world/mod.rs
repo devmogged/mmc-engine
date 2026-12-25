@@ -873,9 +873,11 @@ pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
 /// A host-created passive native marker containing exactly one named owned payload.
 pub const DURABLE_OWNED_MARKER_KEY: &str = "PumpkinOwnedMarkerPublicationKey";
 
-/// Only a fresh passive native marker with bounded, named saved geometry is
-/// eligible for replay. The Host authenticates the namespace and constructs the
-/// entire native record; never treat supplied generic entity NBT as an output.
+/// Tests whether a fresh, bounded passive native marker is eligible for replay.
+///
+/// The Host authenticates the namespace and constructs the entire native record
+/// containing named saved geometry; never treat supplied generic entity NBT as
+/// an output.
 #[must_use]
 pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
     let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else {
