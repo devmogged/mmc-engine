@@ -298,13 +298,10 @@ impl dyn EntityBase + '_ {
 
     #[must_use]
     pub fn do_teams_allow_damage(&self, other: &dyn EntityBase) -> bool {
-        let Some(team) = self.get_team_name() else {
+        let Some((team, allow_friendly_fire)) = self.get_team_friendly_fire() else {
             return true;
         };
-        other.get_team_name().as_ref() != Some(&team)
-            || self
-                .get_team()
-                .is_some_and(|team| team.is_allow_friendly_fire())
+        allow_friendly_fire || other.get_team_name().as_ref() != Some(&team)
     }
 }
 
@@ -619,6 +616,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -626,9 +629,55 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        scoreboard.get_entity_team(key).cloned()
+    }
+
+    fn get_team_collision_info(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision_info();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_collision_info(key)
+    }
+
+    fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_friendly_fire();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_friendly_fire(key)
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -642,6 +691,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -650,7 +705,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return None;
         }
         scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
+            .get_entity_team(key)
             .map(|team| team.name.clone())
     }
 
@@ -3267,6 +3322,7 @@ impl Entity {
                 let chunk_pos = self.chunk_pos.load();
                 if sx != chunk_pos.x || sz != chunk_pos.y {
                     self.chunk_pos.store(Vector2::new(sx, sz));
+                    world.entity_tracker.on_entity_chunk_changed(self.entity_id);
                 }
             }
         }

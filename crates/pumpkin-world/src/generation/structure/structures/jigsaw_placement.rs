@@ -565,6 +565,7 @@ impl JigsawPlacement {
             dimension_padding,
             liquid_settings,
             pool_alias_lookup,
+            |_, _| true,
             |_| true,
         )
     }
@@ -583,6 +584,7 @@ impl JigsawPlacement {
         dimension_padding: DimensionPadding,
         liquid_settings: LiquidSettings,
         pool_alias_lookup: &PoolAliasLookup,
+        mut can_column_match_biome: impl FnMut(i32, i32) -> bool,
         is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         if max_distance_from_center.horizontal > MAX_TOTAL_STRUCTURE_RANGE {
@@ -639,6 +641,10 @@ impl JigsawPlacement {
 
         let center_x = i32::midpoint(box_.max.x, box_.min.x);
         let center_z = i32::midpoint(box_.max.z, box_.min.z);
+
+        if project_start_to_heightmap && !can_column_match_biome(center_x, center_z) {
+            return None;
+        }
 
         let bottom_y = if project_start_to_heightmap {
             position.0.y

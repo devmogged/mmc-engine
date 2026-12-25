@@ -21,13 +21,19 @@ use crate::{
 
 pub struct BuriedTreasureGenerator;
 
-impl StructureGenerator for BuriedTreasureGenerator {
-    fn get_structure_position(
+impl BuriedTreasureGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
-        context: StructureGeneratorContext<'_>,
+        context: &StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let x = (context.chunk_x << 4) + 9;
         let z = (context.chunk_z << 4) + 9;
+        let start_pos = BlockPos::new(x, 90, z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
 
         let bounding_box = BlockBox::new(x, 90, z, x, 90, z);
 
@@ -37,9 +43,18 @@ impl StructureGenerator for BuriedTreasureGenerator {
         }));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(x, 90, z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for BuriedTreasureGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(&context, |_| true)
     }
 }
 

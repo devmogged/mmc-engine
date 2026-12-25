@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::registry::credit_ordinary_use;
 use crate::item::registry::{self, ItemRegistry, PreUseRayResult, should_try_block_placement};
 use pumpkin_data::{
     block_properties::BlockProperties, data_component_impl::EquippableImpl, tag::Taggable,
@@ -142,7 +143,7 @@ impl JavaClient {
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
         if secondary.is_none() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
+            credit_ordinary_use(player, item.item.id);
         }
 
         let entity = &player.get_entity();

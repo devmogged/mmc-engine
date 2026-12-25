@@ -2952,11 +2952,9 @@ fn is_spawn_position_ok_cache_at(
 
             let is_valid_spawn_below = valid_spawn_floor(down, placement_type);
 
-            if is_valid_spawn_below {
-                valid_spawn_cell(state, placement_type) && valid_spawn_cell(up, placement_type)
-            } else {
-                false
-            }
+            is_valid_spawn_below
+                && valid_spawn_cell(state, placement_type)
+                && valid_spawn_cell(up, placement_type)
         }
         SpawnLocation::Unrestricted => true,
     }
