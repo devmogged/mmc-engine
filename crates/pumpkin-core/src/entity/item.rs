@@ -717,7 +717,7 @@ impl ItemEntity {
             if velo.y < 0.06 {
                 velo.y += 5.0e-4;
             }
-        } else {
+        } else if !entity.has_no_gravity() {
             velo.y -= <Self as EntityBase>::get_gravity(self);
         }
 
@@ -937,14 +937,10 @@ impl ItemEntity {
         // comes from the block effects, so it must not be applied a second time.
         // If the item did not move since `entity.tick()` and was not already in fluid,
         // its bounding box occupies the exact same dry blocks.
-        let in_fluid = if moved
+        let in_fluid = (moved
             || entity.touching_water.load(Ordering::Relaxed)
-            || entity.touching_lava.load(Ordering::Relaxed)
-        {
-            !entity.update_fluid_interaction(caller).is_empty()
-        } else {
-            false
-        };
+            || entity.touching_lava.load(Ordering::Relaxed))
+            && !entity.update_fluid_interaction(caller).is_empty();
 
         if in_fluid || entity.velocity.load().sub(&original_velo).length_squared() > 0.01 {
             entity.velocity_dirty.store(true, Ordering::SeqCst);
@@ -1490,8 +1486,6 @@ impl EntityBase for ItemEntity {
         };
 
         if inserted || player.is_creative() {
-            player.inventory_changed.store(true, Ordering::Relaxed);
-
             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when
             // only part fit, so the rest is counted again on the next touch. Here only the removed part counts.
             // A creative stack that fit nowhere is voided, so `count_after` is already 0.

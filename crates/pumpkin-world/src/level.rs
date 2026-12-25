@@ -6,10 +6,10 @@ use crate::world_info::data_files::read_world_gen_settings;
 use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
-        format::anvil::SingleChunkDataSerializer,
+        format::{TerrainInfo, anvil::SingleChunkDataSerializer},
         io::{
             Dirtiable, FileIO, LoadedData,
-            file_manager::{ChunkFileManager, LevelFileIO},
+            file_manager::{ChunkFileManager, LevelFileIO, RegionRead},
         },
         palette::has_random_ticking_fluid,
     },
@@ -154,6 +154,9 @@ impl WorldGenInit {
     }
 }
 
+/// `FlatLevelSource.getSeaLevel()` in Java 26.3: flat worlds ignore their noise settings.
+pub const FLAT_SEA_LEVEL: i32 = -63;
+
 pub struct Level {
     pub seed: Seed,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
@@ -167,6 +170,7 @@ pub struct Level {
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    pub(crate) loaded_chunk_deltas: Arc<SegQueue<LoadedChunkChange>>,
     pub loaded_chunks_gen: Arc<AtomicU64>,
     pub(crate) snapshot_epochs: Arc<SnapshotEpochs>,
     pub(crate) block_io_lock: IOLock,
@@ -192,6 +196,8 @@ pub struct Level {
     world_gen_init: Mutex<Option<WorldGenInit>>,
     pub dimension: Dimension,
     pub noise_settings: &'static NoiseSettings,
+    /// The generator's sea level: the noise settings' value, or Java's `FlatLevelSource` -63.
+    pub sea_level: i32,
     pub dimension_type_id: i32,
 
     /// Handles runtime lighting updates
@@ -462,6 +468,11 @@ impl Level {
             world_gen_init: Mutex::new(Some(world_gen_init)),
             dimension,
             noise_settings,
+            sea_level: if is_flat {
+                FLAT_SEA_LEVEL
+            } else {
+                noise_settings.sea_level
+            },
             dimension_type_id,
             level_folder,
             lighting_config: level_config.lighting,
@@ -473,6 +484,7 @@ impl Level {
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_chunk_deltas: Arc::new(SegQueue::new()),
             loaded_chunks_gen: Arc::new(AtomicU64::new(0)),
             snapshot_epochs: Arc::default(),
             block_io_lock: Arc::new((Mutex::default(), tokio::sync::Notify::new())),
@@ -924,6 +936,44 @@ impl Level {
 
         for i in ticking_sections {
             let y_base = min_y + (i as i32 * 16);
+            if let crate::chunk::palette::PalettedContainer::Homogeneous(block_state_id) =
+                sections[i]
+            {
+                let tick_block =
+                    block_state_id != BlockStateId::AIR && has_random_ticks(block_state_id);
+                let tick_fluid =
+                    block_state_id != BlockStateId::AIR && has_random_ticking_fluid(block_state_id);
+                if !(tick_block || tick_fluid) {
+                    for _ in 0..samples_per_section {
+                        *lcg = lcg.wrapping_mul(3).wrapping_add(1_013_904_223);
+                    }
+                    continue;
+                }
+                let custom_block = tick_block && !block_state_id.is_vanilla();
+                let vanilla_tick_block = tick_block && !custom_block;
+                sections[i].sample_random_ticks(
+                    lcg,
+                    samples_per_section,
+                    |x_off, y_in, z_off, _| {
+                        let position = BlockPos::new(
+                            chunk_x_base + x_off as i32,
+                            y_base + y_in as i32,
+                            chunk_z_base + z_off as i32,
+                        );
+                        if custom_block {
+                            ticks.content_random_ticks.push((position, block_state_id));
+                        }
+                        if vanilla_tick_block || tick_fluid {
+                            ticks.random_ticks.push(RandomTickSample {
+                                position,
+                                tick_block: vanilla_tick_block,
+                                tick_fluid,
+                            });
+                        }
+                    },
+                );
+                continue;
+            }
             sections[i].sample_random_ticks(
                 lcg,
                 samples_per_section,
@@ -998,7 +1048,7 @@ impl Level {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             random_ticks: if samples_per_section > 0 {
-                Vec::with_capacity(active_chunks.len() * 3)
+                Vec::with_capacity((active_chunks.len() / 16).max(64))
             } else {
                 Vec::new()
             },
@@ -1062,10 +1112,10 @@ impl Level {
                 .iter()
                 .map(|p| *p)
                 .collect();
-            if scheduled_chunk_pos.len() >= 128 {
+            if scheduled_chunk_pos.len() >= 2_048 {
                 use rayon::prelude::{ParallelIterator, ParallelSlice};
                 let batches: Vec<_> = scheduled_chunk_pos
-                    .par_chunks(64)
+                    .par_chunks(256)
                     .map(|slice| {
                         let mut local_block = Vec::new();
                         let mut local_fluid = Vec::new();
@@ -1196,6 +1246,8 @@ impl Level {
         {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
+            self.loaded_chunk_deltas
+                .push(LoadedChunkChange::Loaded(pos));
             self.loaded_chunks_gen.fetch_add(1, Ordering::Release);
         }
         if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
@@ -1238,16 +1290,36 @@ impl Level {
         &self,
         region: Vector2<i32>,
     ) -> [Option<Option<pumpkin_data::chunk::ChunkStatus>>; 1024] {
+        self.region_snapshot(region, RegionRead::Status)
+            .await
+            .map(|slot| slot.map(|chunk| chunk.map(|info| info.status)))
+    }
+
+    /// As for `region_chunk_statuses`, including save metadata and whether
+    /// a loaded or queued chunk superseded the underlying record.
+    pub async fn region_chunk_info(
+        &self,
+        region: Vector2<i32>,
+    ) -> [Option<Option<TerrainInfo>>; 1024] {
+        self.region_snapshot(region, RegionRead::Metadata).await
+    }
+
+    async fn region_snapshot(
+        &self,
+        region: Vector2<i32>,
+        read: RegionRead,
+    ) -> [Option<Option<TerrainInfo>>; 1024] {
         use crate::chunk::io::region_chunk_index;
         let mut statuses = self
             .chunk_saver
-            .region_chunk_statuses(&self.level_folder, region)
+            .region_chunk_info(&self.level_folder, region, read)
             .await;
         for z in 0..32 {
             for x in 0..32 {
                 let pos = Vector2::new(region.x * 32 + x, region.y * 32 + z);
                 if let Some(chunk) = self.loaded_chunks.get(&pos) {
-                    statuses[region_chunk_index(pos)] = Some(Some(chunk.status));
+                    statuses[region_chunk_index(pos)] =
+                        Some(Some(TerrainInfo::in_memory(chunk.status)));
                 }
             }
         }
@@ -1335,6 +1407,10 @@ impl Level {
 
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
+    }
+
+    pub fn drain_loaded_chunk_deltas(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
+        std::iter::from_fn(|| self.loaded_chunk_deltas.pop())
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
@@ -1597,11 +1673,31 @@ impl Level {
         .unwrap_or(Block::VOID_AIR.default_state.id)
     }
 
+    /// Record the game's clock once per terrain save batch. PUMP has no
+    /// `LastUpdate` field. Keep its binary format and hot write path unchanged.
+    fn set_save_time<'a>(&self, chunks: impl Iterator<Item = &'a SyncChunk>) {
+        if matches!(self.chunk_saver.as_ref(), LevelFileIO::Pump(_)) {
+            return;
+        }
+        let portal = self.world_portal.load_full();
+        let Some(tick) = portal.as_ref().as_ref().and_then(|world| world.game_time()) else {
+            return;
+        };
+        for chunk in chunks {
+            chunk
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put_long("LastUpdate", tick);
+        }
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
         }
 
+        self.set_save_time(chunks_to_write.iter().map(|(_, chunk)| chunk));
         let chunk_saver = self.chunk_saver.clone();
         let level_folder = self.level_folder.clone();
 
@@ -1718,6 +1814,7 @@ impl Level {
         pos: Vector2<i32>,
         chunk: SyncChunk,
     ) -> Result<(), crate::chunk::ChunkWritingError> {
+        self.set_save_time(std::iter::once(&chunk));
         self.chunk_saver
             .save_chunk_durable(&self.level_folder, pos, chunk)
             .await
@@ -1929,13 +2026,18 @@ impl Level {
                 chunk.z,
                 chunk.section.min_y,
                 (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                crate::chunk::caches_spawn_bounds,
+                |key| {
+                    !matches!(key, pumpkin_data::structures::StructureKeys::Custom(_))
+                        && crate::chunk::caches_spawn_bounds(key)
+                },
             );
-            crate::chunk::ChunkStructureBounds::from_collectors(
+            let mut bounds = crate::chunk::ChunkStructureBounds::from_vanilla_collectors(
                 chunk.x,
                 chunk.z,
                 references.iter().map(|(k, col)| (*k, col.as_ref())),
-            )
+            );
+            chunk.extend_saved_custom_spawn_bounds(&mut bounds);
+            bounds.into_boxed_slice()
         });
         f(bounds)
     }

@@ -144,6 +144,9 @@ impl BlockEntity for BarrelBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        if self.inventory_access.load(Ordering::Acquire) == 2 {
+            return;
+        }
         // Serialize viewer transitions with immediate inventory closes. A
         // tick must never finish its OPEN callback after a CLOSE callback.
         let mut viewer_world = self
@@ -222,6 +225,37 @@ impl BlockEntity for BarrelBlockEntity {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl BarrelBlockEntity {
+    // Caller holds the world cell and BE-tick fences and proved this is the
+    // only live indexed inventory. Protect the actual slots while reading the
+    // complete image and retiring otherwise-stale inventory access.
+    pub(crate) fn try_reserve_mounted_capture(&self, expected: &NbtCompound) -> Option<u8> {
+        let slots = self.items.try_write().ok()?;
+        if self.viewers.get_viewer_count() != 0 || self.has_loot_table() {
+            return None;
+        }
+        let mut exact = NbtCompound::new();
+        self.write_identity(&mut exact);
+        if let Some(items) = slots.as_deref() {
+            sync_write_items_to_nbt(items, &mut exact);
+        }
+        if exact.get("Items").is_none() {
+            exact.put_list("Items", Vec::new());
+        }
+        self.metadata.write_nbt(&mut exact);
+        if &exact != expected || exact.get("lock").is_some() {
+            return None;
+        }
+        let access = self.inventory_access.load(Ordering::Acquire);
+        if access > 1 {
+            return None;
+        }
+        self.inventory_access
+            .compare_exchange(access, 2, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
     }
 }
 

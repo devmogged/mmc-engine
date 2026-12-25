@@ -1,7 +1,7 @@
 //! Tag memberships that datapacks add on top of the generated vanilla tags, including the ones in
 //! each mod's `data/`. Tag checks in [`crate::tag::Taggable`] consult them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -19,6 +19,8 @@ type BlockTags = HashMap<String, Vec<u16>>;
 
 const TAG_BLOOM_WORDS: usize = 32;
 const TAG_BLOOM_MASK: usize = TAG_BLOOM_WORDS * 64 - 1;
+const STATIC_CACHE_SIZE: usize = 128;
+const STATIC_CACHE_MASK: usize = STATIC_CACHE_SIZE - 1;
 
 #[inline]
 fn tag_bloom_bits(tag: &str) -> (usize, u64, usize, u64) {
@@ -30,8 +32,63 @@ fn tag_bloom_bits(tag: &str) -> (usize, u64, usize, u64) {
     (b1 >> 6, 1u64 << (b1 & 63), b2 >> 6, 1u64 << (b2 & 63))
 }
 
+enum TagIdSet {
+    Small(Box<[u16]>),
+    Bitset { base_word: u16, words: Box<[u64]> },
+}
+
+impl TagIdSet {
+    fn from_sorted_dedup(ids: Vec<u16>) -> Self {
+        let Some(&first) = ids.first() else {
+            return Self::Small(Box::new([]));
+        };
+        let last = *ids.last().unwrap_or(&first);
+        let base_word = first >> 6;
+        let max_word = last >> 6;
+        let num_words = usize::from(max_word - base_word) + 1;
+        if ids.len() <= 8 && num_words > 4 {
+            return Self::Small(ids.into_boxed_slice());
+        }
+        let mut words = vec![0u64; num_words].into_boxed_slice();
+        for id in ids {
+            words[usize::from((id >> 6) - base_word)] |= 1u64 << (id & 63);
+        }
+        Self::Bitset { base_word, words }
+    }
+
+    #[inline]
+    fn contains(&self, id: u16) -> bool {
+        match self {
+            Self::Small(ids) => ids.contains(&id),
+            Self::Bitset { base_word, words } => {
+                let idx = usize::from((id >> 6).wrapping_sub(*base_word));
+                idx < words.len() && (words[idx] & (1u64 << (id & 63))) != 0
+            }
+        }
+    }
+
+    fn to_vec(&self) -> Vec<u16> {
+        match self {
+            Self::Small(ids) => ids.to_vec(),
+            Self::Bitset { base_word, words } => {
+                let mut out = Vec::new();
+                for (i, &word) in words.iter().enumerate() {
+                    let mut w = word;
+                    let base_id = (base_word + i as u16) << 6;
+                    while w != 0 {
+                        let bit = w.trailing_zeros() as u16;
+                        out.push(base_id | bit);
+                        w &= w - 1;
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
 struct KeyTagIndex {
-    tags: FxHashMap<Box<str>, Box<[u16]>>,
+    tags: FxHashMap<Box<str>, TagIdSet>,
     /// Bit `id` is set iff `id` appears in at least one tag for this `RegistryKey`.
     id_bits: Box<[u64]>,
     /// 2048-bit Bloom filter over tag names in `tags`.
@@ -49,9 +106,7 @@ impl KeyTagIndex {
         if (self.tag_bloom[w1] & m1) == 0 || (self.tag_bloom[w2] & m2) == 0 {
             return false;
         }
-        self.tags
-            .get(tag)
-            .is_some_and(|ids| ids.binary_search(&id).is_ok())
+        self.tags.get(tag).is_some_and(|ids| ids.contains(id))
     }
 }
 
@@ -63,25 +118,125 @@ struct Overlay {
     block_tags: FxHashMap<Box<str>, Box<[u16]>>,
 }
 
+#[derive(Copy, Clone)]
+struct StaticTagCacheEntry {
+    tag_ptr: usize,
+    set_ptr: *const TagIdSet,
+    tag_len: u32,
+    kind_and_key: u16,
+}
+
+impl StaticTagCacheEntry {
+    const EMPTY: Self = Self {
+        tag_ptr: 0,
+        set_ptr: std::ptr::null(),
+        tag_len: 0,
+        kind_and_key: 0,
+    };
+}
+
+struct TlsOverlayCache {
+    epoch: Cell<u64>,
+    overlay_ptr: Cell<*const Overlay>,
+    overlay_arc: RefCell<Option<Arc<Overlay>>>,
+    static_cache: UnsafeCell<[StaticTagCacheEntry; STATIC_CACHE_SIZE]>,
+}
+
+impl TlsOverlayCache {
+    const fn new() -> Self {
+        Self {
+            epoch: Cell::new(u64::MAX),
+            overlay_ptr: Cell::new(std::ptr::null()),
+            overlay_arc: RefCell::new(None),
+            static_cache: UnsafeCell::new([StaticTagCacheEntry::EMPTY; STATIC_CACHE_SIZE]),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn refresh(&self, epoch: u64) {
+        // Clear cached pointers into the previous Overlay before dropping its Arc.
+        // SAFETY: `TlsOverlayCache` is thread-local and `refresh` is non-reentrant.
+        unsafe { *self.static_cache.get() = [StaticTagCacheEntry::EMPTY; STATIC_CACHE_SIZE] };
+        let next = EXTRA.load_full();
+        self.overlay_ptr
+            .set(next.as_deref().map_or(std::ptr::null(), std::ptr::from_ref));
+        *self.overlay_arc.borrow_mut() = next;
+        self.epoch.set(epoch);
+    }
+}
+
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static ADDED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
 static REMOVED_KEY_MASK: AtomicU32 = AtomicU32::new(0);
 static EXTRA: LazyLock<ArcSwapOption<Overlay>> = LazyLock::new(ArcSwapOption::empty);
 
 thread_local! {
-    static TLS_OVERLAY: RefCell<(u64, Option<Arc<Overlay>>)> = const { RefCell::new((u64::MAX, None)) };
+    static TLS_OVERLAY: TlsOverlayCache = const { TlsOverlayCache::new() };
 }
 
 #[inline]
 fn with_overlay<R>(f: impl FnOnce(Option<&Overlay>) -> R) -> R {
     let epoch = EPOCH.load(Ordering::Acquire);
-    TLS_OVERLAY.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.0 != epoch {
-            slot.1 = EXTRA.load_full();
-            slot.0 = epoch;
+    TLS_OVERLAY.with(|tls| {
+        if tls.epoch.get() != epoch {
+            tls.refresh(epoch);
         }
-        f(slot.1.as_deref())
+        let ptr = tls.overlay_ptr.get();
+        // SAFETY: `ptr` is either null or points to the immutable `Overlay` kept alive
+        // by `tls.overlay_arc` for the duration of `f` (internal callers never re-enter).
+        let overlay = if ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { &*ptr })
+        };
+        f(overlay)
+    })
+}
+
+#[inline]
+fn lookup_static(key: RegistryKey, id: u16, tag: &'static str, removed: bool) -> bool {
+    let epoch = EPOCH.load(Ordering::Acquire);
+    TLS_OVERLAY.with(|tls| {
+        if tls.epoch.get() != epoch {
+            tls.refresh(epoch);
+        }
+        let overlay_ptr = tls.overlay_ptr.get();
+        if overlay_ptr.is_null() {
+            return false;
+        }
+        let tag_ptr = tag.as_ptr() as usize;
+        let tag_len = tag.len() as u32;
+        let kind_and_key = (u16::from(removed) << 8) | (key as u16);
+        let slot = ((tag_ptr.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 57) as usize
+            ^ usize::from(kind_and_key))
+            & STATIC_CACHE_MASK;
+        // SAFETY: `tls` is thread-local and `lookup_static` is non-reentrant; `overlay_ptr`
+        // and any cached `set_ptr` point into the immutable `Overlay` held by `tls.overlay_arc`.
+        let cache = unsafe { &mut *tls.static_cache.get() };
+        let entry = &mut cache[slot];
+        if entry.tag_ptr == tag_ptr
+            && entry.tag_len == tag_len
+            && entry.kind_and_key == kind_and_key
+        {
+            let set_ptr = entry.set_ptr;
+            return !set_ptr.is_null() && unsafe { (*set_ptr).contains(id) };
+        }
+        let overlay = unsafe { &*overlay_ptr };
+        let index = if removed {
+            &overlay.removed_by_key[key as usize]
+        } else {
+            &overlay.added_by_key[key as usize]
+        };
+        let set_ptr = index
+            .tags
+            .get(tag)
+            .map_or(std::ptr::null(), std::ptr::from_ref);
+        entry.tag_ptr = tag_ptr;
+        entry.tag_len = tag_len;
+        entry.kind_and_key = kind_and_key;
+        entry.set_ptr = set_ptr;
+        !set_ptr.is_null() && unsafe { (*set_ptr).contains(id) }
     })
 }
 static ITEM_TAGS: LazyLock<ArcSwapOption<FxHashMap<Box<str>, Box<[u16]>>>> =
@@ -269,29 +424,29 @@ fn invert_memberships(
         if !bucket.is_empty() {
             mask |= 1u32 << (idx as u32);
         }
-        let mut map: FxHashMap<Box<str>, Box<[u16]>> =
+        let mut map: FxHashMap<Box<str>, TagIdSet> =
             FxHashMap::with_capacity_and_hasher(bucket.len(), Default::default());
         let mut max_id: Option<u16> = None;
         let mut tag_bloom = [0u64; TAG_BLOOM_WORDS];
+        let mut all_ids: Vec<u16> = Vec::new();
         for (tag, mut ids) in bucket {
             ids.sort_unstable();
             ids.dedup();
             if let Some(&last) = ids.last() {
                 max_id = Some(max_id.map_or(last, |m| m.max(last)));
             }
+            all_ids.extend_from_slice(&ids);
             let (w1, m1, w2, m2) = tag_bloom_bits(&tag);
             tag_bloom[w1] |= m1;
             tag_bloom[w2] |= m2;
-            map.insert(tag.into_boxed_str(), ids.into_boxed_slice());
+            map.insert(tag.into_boxed_str(), TagIdSet::from_sorted_dedup(ids));
         }
         let mut id_bits = match max_id {
             Some(m) => vec![0u64; (usize::from(m) >> 6) + 1].into_boxed_slice(),
             None => Box::new([]),
         };
-        for ids in map.values() {
-            for &id in ids {
-                id_bits[(id as usize) >> 6] |= 1u64 << (id & 63);
-            }
+        for id in all_ids {
+            id_bits[(id as usize) >> 6] |= 1u64 << (id & 63);
         }
         out.push(KeyTagIndex {
             tags: map,
@@ -337,6 +492,16 @@ pub fn is_removed(key: RegistryKey, id: u16, tag: &str) -> bool {
     })
 }
 
+/// Fast path of [`is_removed`] for compile-time static tag names (`&'static Tag`).
+#[inline]
+#[must_use]
+pub fn is_removed_static(key: RegistryKey, id: u16, tag: &'static str) -> bool {
+    if (REMOVED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
+        return false;
+    }
+    lookup_static(key, id, tag, true)
+}
+
 /// Whether a datapack added entry `id` of `key` to `tag` (`namespace:path`).
 #[inline]
 #[must_use]
@@ -345,6 +510,29 @@ pub fn contains(key: RegistryKey, id: u16, tag: &str) -> bool {
         return false;
     }
     with_overlay(|overlay| overlay.is_some_and(|o| o.added_by_key[key as usize].contains(id, tag)))
+}
+
+/// Fast path of [`contains`] for compile-time static tag names (`&'static Tag`).
+#[inline]
+#[must_use]
+pub fn contains_static(key: RegistryKey, id: u16, tag: &'static str) -> bool {
+    if (ADDED_KEY_MASK.load(Ordering::Acquire) & key_bit(key)) == 0 {
+        return false;
+    }
+    lookup_static(key, id, tag, false)
+}
+
+/// Whether an ordinary roll can acquire this enchantment on a plain Book.
+/// This does not restrict eligible equipment, existing stored enchantments,
+/// explicit enchantment commands or anvil transfers.
+#[inline]
+#[must_use]
+pub fn allows_book_acquisition(enchantment: u16) -> bool {
+    !contains_static(
+        RegistryKey::Enchantment,
+        enchantment,
+        "moddedmc:enchanting/no_plain_book_acquisition",
+    )
 }
 
 /// The entries of `key` that datapacks added to `tag` (`namespace:path`), in ID order.
@@ -375,6 +563,9 @@ pub fn block_tag_ids(tag: &str) -> Option<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static OVERLAY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_items() {
@@ -397,6 +588,9 @@ mod tests {
 
     #[test]
     fn overlay_additions_removals_members_and_epoch_advance() {
+        let _guard = OVERLAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = epoch();
         let mut added = HashMap::new();
         added.insert(
@@ -429,6 +623,9 @@ mod tests {
 
     #[test]
     fn overlay_index_and_epoch_refresh_are_exact() {
+        let _guard = OVERLAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut added = HashMap::new();
         added.insert(
             (RegistryKey::Block, 7),
@@ -466,5 +663,64 @@ mod tests {
         // Reset clean
         set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
         assert!(!contains(RegistryKey::Block, 99, "mod:reloaded"));
+    }
+    #[test]
+    fn static_cache_tracks_bitset_and_invalidates_on_epoch() {
+        let _guard = OVERLAY_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut added = HashMap::new();
+        // Dense + sparse IDs to exercise both Bitset and Small variants.
+        for id in [1u16, 2, 63, 64, 65, 128, 255, 512, 1024, 4096] {
+            added.insert((RegistryKey::Block, id), vec!["minecraft:logs".to_owned()]);
+        }
+        added.insert(
+            (RegistryKey::Block, 9000),
+            vec!["mod:sparse_only".to_owned()],
+        );
+        let mut removed = HashMap::new();
+        removed.insert(
+            (RegistryKey::Block, 12),
+            vec!["minecraft:leaves".to_owned()],
+        );
+        set_with_removals(added, HashMap::new(), removed);
+
+        // Repeated calls hit the TLS static cache.
+        for _ in 0..3 {
+            assert!(contains_static(RegistryKey::Block, 1, "minecraft:logs"));
+            assert!(contains_static(RegistryKey::Block, 4096, "minecraft:logs"));
+            assert!(!contains_static(RegistryKey::Block, 3, "minecraft:logs"));
+            assert!(!contains_static(RegistryKey::Block, 9000, "minecraft:logs"));
+            assert!(contains_static(RegistryKey::Block, 9000, "mod:sparse_only"));
+            assert!(!contains_static(RegistryKey::Block, 1, "mod:absent_tag"));
+            assert!(is_removed_static(
+                RegistryKey::Block,
+                12,
+                "minecraft:leaves"
+            ));
+            assert!(!is_removed_static(
+                RegistryKey::Block,
+                13,
+                "minecraft:leaves"
+            ));
+        }
+        assert_eq!(
+            members(RegistryKey::Block, "minecraft:logs"),
+            vec![1, 2, 63, 64, 65, 128, 255, 512, 1024, 4096]
+        );
+
+        // Epoch update must invalidate cached pointers and reflect new overlay.
+        let mut added2 = HashMap::new();
+        added2.insert((RegistryKey::Block, 3), vec!["minecraft:logs".to_owned()]);
+        set_with_removals(added2, HashMap::new(), HashMap::new());
+        assert!(!contains_static(RegistryKey::Block, 1, "minecraft:logs"));
+        assert!(contains_static(RegistryKey::Block, 3, "minecraft:logs"));
+        assert!(!is_removed_static(
+            RegistryKey::Block,
+            12,
+            "minecraft:leaves"
+        ));
+
+        set_with_removals(HashMap::new(), HashMap::new(), HashMap::new());
     }
 }

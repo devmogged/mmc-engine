@@ -312,6 +312,16 @@ pub trait FlowingFluid: Send + Sync {
     ) {
         let state_id = new_props.to_state_id(fluid);
         let current_state_id = world.get_block_state_id(pos);
+        match pumpkin_data::content::retained_inlet(current_state_id, fluid) {
+            pumpkin_data::content::RetainedInlet::Ordinary => (),
+            pumpkin_data::content::RetainedInlet::Refused => return,
+            pumpkin_data::content::RetainedInlet::Fill(wet) => {
+                fill_retained_inlet(world, pos, fluid, current_state_id, wet, || {
+                    self.get_flow_speed(world)
+                });
+                return;
+            }
+        }
         let mut expected = current_state_id;
         if fluid.id >= Fluid::VANILLA_COUNT
             && !physics::can_be_replaced(
@@ -382,19 +392,12 @@ pub trait FlowingFluid: Send + Sync {
             }
         }
 
-        let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
-            *pos,
-            *pos,
-            if fluid.id < Fluid::VANILLA_COUNT {
-                &Block::WATER
-            } else {
-                state_id.to_block()
-            },
-        );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let flowing = if fluid.id < Fluid::VANILLA_COUNT {
+            &Block::WATER
+        } else {
+            state_id.to_block()
+        };
+        if !flow_event_allows(world, pos, flowing) {
             return;
         }
 
@@ -523,6 +526,38 @@ pub trait FlowingFluid: Send + Sync {
             self.spread_to(world, fluid, &side_pos, props);
         }
     }
+}
+
+fn fill_retained_inlet(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    fluid: &'static Fluid,
+    current_state_id: BlockStateId,
+    wet: BlockStateId,
+    delay: impl FnOnce() -> u8,
+) {
+    if flow_event_allows(world, pos, wet.to_block())
+        && world
+            .set_block_state_if(pos, wet, BlockFlags::NOTIFY_ALL, |id| {
+                id == current_state_id
+            })
+            .is_some()
+        && !world.is_fluid_tick_scheduled(pos, fluid)
+    {
+        world.schedule_fluid_tick(fluid, *pos, delay(), TickPriority::Normal);
+    }
+}
+
+fn flow_event_allows(world: &World, pos: &BlockPos, result: &'static Block) -> bool {
+    let Some(server) = world.server.upgrade() else {
+        return true;
+    };
+    let event =
+        crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(*pos, *pos, result);
+    !server
+        .plugin_manager
+        .fire_blocking(&server, event)
+        .cancelled
 }
 
 fn write_flow_state(

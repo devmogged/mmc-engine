@@ -20,9 +20,34 @@ use super::{
     trade_loader,
 };
 
-/// An immutable pack-relative resource view (`pack.mcmeta`, `data/<ns>/...`) that avoids
-/// extracting thousands of loose files onto the filesystem.
+/// Namespaced inputs captured once for one built-in datapack load.
+/// The engine does not resolve or read these provider inputs itself.
+#[derive(Default)]
+pub struct DatapackLoadMemo(HashMap<String, Option<Arc<[u8]>>>);
+
+impl DatapackLoadMemo {
+    /// Capture the first immutable bytes (or miss) for this provider-agreed key.
+    pub fn capture_bytes(
+        &mut self,
+        key: &str,
+        read: impl FnOnce() -> Option<Arc<[u8]>>,
+    ) -> Option<Arc<[u8]>> {
+        self.0.entry(key.to_owned()).or_insert_with(read).clone()
+    }
+}
+
+/// An immutable pack-relative resource view.
+///
+/// This avoids extracting files such as `pack.mcmeta` and `data/<ns>/...`.
+/// A registered source may supply a fresh immutable view for each load.
 pub trait DatapackArchive: Send + Sync {
+    /// Pin the immutable archive to parse and retain for this load and subsequent reads.
+    /// Return None for static sources. A refreshing source must not mutate previously
+    /// returned snapshots; on refresh failure it can return the last valid snapshot.
+    fn snapshot_for_load(&self, _: &mut DatapackLoadMemo) -> Option<Arc<dyn DatapackArchive>> {
+        None
+    }
+
     /// Returns all pack-relative file paths using `/` separators (e.g. `data/mod/recipe/foo.json`).
     fn paths(&self) -> Vec<String>;
 

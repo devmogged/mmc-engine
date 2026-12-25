@@ -66,17 +66,20 @@ fn matches_custom_conditions(conditions: &Value, payload: &Value) -> bool {
 }
 
 pub(crate) fn criterion_entity_type(entity: &dyn crate::entity::EntityBase) -> String {
-    crate::entity::ai::goal::breed::embedded_kind(entity).unwrap_or_else(|| {
-        format!(
-            "minecraft:{}",
-            entity.get_entity().entity_type.resource_name
-        )
-    })
+    entity
+        .named_entity_type()
+        .map(str::to_owned)
+        .or_else(|| crate::entity::ai::goal::breed::embedded_kind(entity))
+        .unwrap_or_else(|| {
+            format!(
+                "minecraft:{}",
+                entity.get_entity().entity_type.resource_name
+            )
+        })
 }
 
 #[derive(Debug, Clone)]
 pub enum AdvancementTrigger {
-    InventoryChanged,
     PlayerKilledEntity {
         entity_type_resource: String,
     },
@@ -263,6 +266,15 @@ impl Player {
         true
     }
 
+    /// Evaluates the registered block identity on the existing inside-block pass.
+    /// Vanilla block names are bare; registered content keeps its namespace.
+    pub(in crate::entity) fn trigger_entered_block(&self, block_id: &str) {
+        self.trigger_criterion_event("minecraft:enter_block", |conditions| {
+            matches!(conditions, CriterionConditions::EnterBlock(pred)
+                if pred.matches(pumpkin_data::tag::RegistryKey::Block, block_id))
+        });
+    }
+
     /// Evaluates any active criteria listeners for the given trigger type against the provided predicate.
     pub fn trigger_criterion_event(
         &self,
@@ -275,7 +287,7 @@ impl Player {
         Self::dispatch_criterion_event(advancements, trigger_type, predicate_matcher);
     }
 
-    fn dispatch_criterion_event(
+    pub(super) fn dispatch_criterion_event(
         mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
@@ -326,6 +338,21 @@ impl Player {
         }
     }
 
+    /// Publish an exact recipe ID without inferring an ingredient image or
+    /// player-specific loot predicate from an already committed result.
+    pub fn trigger_recipe_crafted_id_only(&self, recipe_id: &str) {
+        self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
+            CriterionConditions::RecipeCrafted(predicate) => {
+                predicate.matches_id_only_crafting(recipe_id)
+            }
+            CriterionConditions::Custom { conditions, .. } => {
+                predicate::RecipePredicate::from_value(conditions)
+                    .matches_id_only_crafting(recipe_id)
+            }
+            _ => false,
+        });
+    }
+
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
     pub fn trigger_effects_changed(&self, source: Option<&dyn crate::entity::EntityBase>) {
         let effects = self.get_active_effects();
@@ -373,50 +400,6 @@ impl Player {
             return;
         }
         match trigger {
-            AdvancementTrigger::InventoryChanged => {
-                let mut inventory_items: Vec<predicate::InventoryItemSnapshot<'_>> = Vec::new();
-                let mut slots_full = 0;
-                let mut slots_empty = 0;
-                let mut slots_occupied = 0;
-
-                if let Ok(main_inv) = self.inventory.main_inventory.try_read() {
-                    for stack in main_inv.iter() {
-                        if stack.is_empty() {
-                            slots_empty += 1;
-                        } else {
-                            slots_occupied += 1;
-                            if stack.item_count >= 64 {
-                                slots_full += 1;
-                            }
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
-                        }
-                    }
-                }
-                if let Ok(equipment) = self.inventory.entity_equipment.try_lock() {
-                    for stack in equipment.equipment.values() {
-                        if !stack.is_empty() {
-                            inventory_items.push((
-                                stack.item.registry_key,
-                                u32::from(stack.item_count),
-                                &[],
-                            ));
-                        }
-                    }
-                }
-
-                self.trigger_criterion_event("minecraft:inventory_changed", |cond| match cond {
-                    CriterionConditions::InventoryChanged(pred) => {
-                        pred.matches(&inventory_items, slots_full, slots_empty, slots_occupied)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
-            }
-
             AdvancementTrigger::Location => {
                 let pos = self.position();
                 let block_pos = BlockPos::new(
@@ -451,8 +434,11 @@ impl Player {
                             .map(|stack| stack.item.registry_key.to_string())
                     });
 
+                // Resolve the loaded piece list lazily, at most once for this player's
+                // event. Normal location criteria do not read any structure data.
+                let pieces = std::cell::OnceCell::new();
                 self.trigger_criterion_event("minecraft:location", |cond| match cond {
-                    CriterionConditions::Location(pred) => pred.matches(
+                    CriterionConditions::Location(pred) => pred.matches_here(
                         (pos.x, pos.y, pos.z),
                         Some(biome),
                         Some(dimension),
@@ -461,6 +447,21 @@ impl Player {
                         None,
                         stepping_block,
                         feet_item.as_deref(),
+                        |wanted| {
+                            pieces
+                                .get_or_init(|| {
+                                    let chunk = world
+                                        .level
+                                        .loaded_chunks
+                                        .get(&block_pos.chunk_position())
+                                        .map(|entry| entry.value().clone());
+                                    chunk.map_or_else(Vec::new, |chunk| {
+                                        chunk.structures_at_block(&block_pos)
+                                    })
+                                })
+                                .iter()
+                                .any(|id| wanted.matches_structure_id(id))
+                        },
                     ),
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
@@ -524,13 +525,7 @@ impl Player {
             }
 
             AdvancementTrigger::EnterBlock { block_id } => {
-                self.trigger_criterion_event("minecraft:enter_block", |cond| match cond {
-                    CriterionConditions::EnterBlock(pred) => {
-                        pred.matches(pumpkin_data::tag::RegistryKey::Block, &block_id)
-                    }
-                    CriterionConditions::Custom { .. } => true,
-                    _ => false,
-                });
+                self.trigger_entered_block(&block_id);
             }
 
             AdvancementTrigger::FishedItem { item_id } => {

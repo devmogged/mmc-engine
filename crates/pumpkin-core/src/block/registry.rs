@@ -591,6 +591,21 @@ pub(crate) fn player_block_placement_committed_hook() -> Option<PlayerBlockPlace
     PLAYER_BLOCK_PLACEMENT_COMMITTED.get().copied()
 }
 
+pub type PlayerBlockMiningCommittedHook =
+    fn(&Arc<World>, &Arc<Player>, BlockPos, BlockStateId, &ItemStack);
+static PLAYER_BLOCK_MINING_COMMITTED: std::sync::OnceLock<PlayerBlockMiningCommittedHook> =
+    std::sync::OnceLock::new();
+
+/// Observe the primary cell of a committed player mining action outside world mutation,
+/// with the removed state and the held item before the break.
+pub fn install_player_block_mining_committed_hook(hook: PlayerBlockMiningCommittedHook) -> bool {
+    PLAYER_BLOCK_MINING_COMMITTED.set(hook).is_ok()
+}
+
+pub(crate) fn player_block_mining_committed_hook() -> Option<PlayerBlockMiningCommittedHook> {
+    PLAYER_BLOCK_MINING_COMMITTED.get().copied()
+}
+
 /// Authorizes the player's native block placement (true) or destruction (false).
 /// The callback must only inspect the live world and player.
 pub type PlayerBlockPermissionHook = fn(&World, &Player, BlockPos, BlockStateId, bool) -> bool;
@@ -1638,7 +1653,7 @@ impl BlockRegistry {
         let collision = placed_block != &Block::SCAFFOLDING
             && (new_state.is_vanilla()
                 || pumpkin_data::content::state(new_state.as_u32())
-                    .and_then(|state| state.scaffolding.as_ref())
+                    .and_then(|state| state.scaffolding)
                     .is_none_or(|props| props.bottom));
         for shape in state
             .get_block_collision_shapes_at(&final_block_pos)

@@ -51,3 +51,34 @@ impl ClientPacket for CRegistryData<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+
+    #[test]
+    fn raw_chat_payload_does_not_shift_next_registry_key() {
+        let id = "minecraft:chat_type".to_owned();
+        let entries = [
+            RegistryEntryData {
+                entry_id: "minecraft:raw".to_owned(),
+                data: Some(vec![10, 0].into_boxed_slice()),
+            },
+            RegistryEntryData {
+                entry_id: "minecraft:chat".to_owned(),
+                data: None,
+            },
+        ];
+        let mut actual = Vec::new();
+        assert!(
+            CRegistryData::new(&id, &entries)
+                .write_packet_data(&mut actual, &CURRENT_MC_VERSION)
+                .is_ok()
+        );
+        assert_eq!(
+            actual.as_slice(),
+            b"\x13minecraft:chat_type\x02\x0dminecraft:raw\x01\x0a\x00\x0eminecraft:chat\x00"
+        );
+    }
+}

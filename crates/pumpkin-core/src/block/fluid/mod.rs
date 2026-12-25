@@ -3,6 +3,7 @@ pub mod lava;
 pub mod pathfinder;
 pub mod physics;
 pub(crate) mod registered;
+pub mod resident_reactions;
 pub mod water;
 
 // Re-export for backward compatibility

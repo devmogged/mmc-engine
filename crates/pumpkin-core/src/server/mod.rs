@@ -237,6 +237,9 @@ pub struct Server {
     /// Optional custom payload negotiation before the Java resource-pack offer.
     pub java_configuration_extension:
         std::sync::OnceLock<crate::net::java::pending::JavaConfigurationExtension>,
+    /// Optional transfer for clients which negotiated the capability and accepted the active pack.
+    pub java_configuration_pack_transfer:
+        std::sync::OnceLock<crate::net::java::pending::JavaConfigurationPackTransfer>,
 }
 
 type WorldRecoveryHook = fn(&Server) -> bool;
@@ -451,11 +454,24 @@ impl Server {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(compute_threads)
                 .thread_name(|i| format!("Compute-{i}"))
+                .start_handler(|_| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        unsafe extern "C" {
+                            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                        }
+                        // SAFETY: `setpriority(PRIO_PROCESS=0, who=0, prio=10)` lowers only the current worker thread niceness.
+                        unsafe {
+                            let _ = setpriority(0, 0, 10);
+                        }
+                    }
+                })
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
 
         let scoreboard = crate::world::scoreboard::Scoreboard::load_saved(&world_path)?;
+        let map_manager = MapManager::for_world(&world_path);
         let server = Self {
             basic_config,
             advanced_config,
@@ -472,7 +488,11 @@ impl Server {
             #[cfg(feature = "gametest")]
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-            map_id: level_info.load().map_id.into(),
+            map_id: level_info
+                .load()
+                .map_id
+                .max(map_manager.next_id_floor())
+                .into(),
             worlds: ArcSwap::from_pointee(vec![]),
             scoreboard: Arc::new(std::sync::Mutex::new(scoreboard)),
             dimension_transfers: crossbeam::queue::SegQueue::new(),
@@ -485,7 +505,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            map_manager: MapManager::new(),
+            map_manager,
             defaultgamemode,
             player_data_storage,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -513,6 +533,7 @@ impl Server {
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             java_configuration_extension: std::sync::OnceLock::new(),
+            java_configuration_pack_transfer: std::sync::OnceLock::new(),
             level_info,
             management_hub,
             available_update: std::sync::OnceLock::new(),
@@ -1104,6 +1125,7 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .save(&self.basic_config.get_world_path())?;
+        self.map_manager.save_dirty()?;
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -1114,12 +1136,25 @@ impl Server {
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
 
+        let players = self.get_all_players();
+        let mut effect_tags = None;
+        for player in &players {
+            if let Some(client) = player.client.java()
+                && client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
+            {
+                let sets = effect_tags
+                    .get_or_insert_with(|| self.datapack_manager.network_mob_effect_tags());
+                let _ = client.try_send_packet(
+                    &pumpkin_protocol::java::client::play::CUpdateTagsPlay::mob_effects(sets),
+                );
+            }
+        }
+        // A load function may grant an item that references a newly declared tag.
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
             .datapack_manager
             .execute_function(server, &source, "#minecraft:load");
 
-        let players = self.get_all_players();
         for player in &players {
             player.reload_recipe_inputs(self);
         }
@@ -1892,14 +1927,17 @@ impl Server {
     }
 
     /// Generates a new map id.
-    pub fn next_map_id(&self) -> i32 {
-        let id = self.map_id.fetch_add(1, Ordering::SeqCst);
+    pub fn next_map_id(&self) -> Option<i32> {
+        let id = self
+            .map_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+            .ok()?;
         self.level_info.rcu(|level_info| {
             let mut new_level_info = (**level_info).clone();
             new_level_info.map_id = self.map_id.load(Ordering::SeqCst);
             new_level_info
         });
-        id
+        Some(id)
     }
 
     pub const fn get_branding(&self) -> CPluginMessage<'_> {

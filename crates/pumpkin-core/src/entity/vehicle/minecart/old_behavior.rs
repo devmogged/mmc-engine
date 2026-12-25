@@ -91,7 +91,11 @@ impl AbstractMinecart {
         let (_, rail) = self.current_rail(&world);
         self.on_rails.store(rail.is_some(), Ordering::Relaxed);
         if let Some(rail) = rail {
+            let from = rail.native_axis.map(|_| entity.pos.load());
             self.move_along_track_old(caller, &world, rail);
+            if let Some(from) = from {
+                self.native_rail_pass(&world, rail, from);
+            }
             // The rail from before the move (MC-117477).
             if rail.block == &Block::ACTIVATOR_RAIL {
                 self.activate(PoweredRailLikeProperties::from_state_id(rail.state).powered);
@@ -289,7 +293,7 @@ impl AbstractMinecart {
             return;
         }
 
-        let own_team = caller.get_team();
+        let own_team = caller.get_team_collision_info();
         for other in world.get_all_at_box(&hitbox) {
             if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref()) {
                 continue;

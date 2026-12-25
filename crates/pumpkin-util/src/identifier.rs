@@ -348,6 +348,14 @@ impl Identifier {
     }
 }
 
+impl std::str::FromStr for Identifier {
+    type Err = IdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 impl TryFrom<&str> for Identifier {
     type Error = IdentifierError;
 
@@ -397,5 +405,26 @@ impl FlatTryFrom<String> for Identifier {
             |_| DataResult::new_error(format!("Not a valid resource location: {value}")),
             DataResult::new_success,
         )
+    }
+}
+
+#[cfg(test)]
+mod from_str_compat_tests {
+    use super::Identifier;
+
+    #[test]
+    fn existing_identifier_parser_is_preserved() {
+        let valid = "minecraft:stone";
+        assert_eq!(
+            valid.parse::<Identifier>().ok().map(|id| id.to_string()),
+            Some(valid.to_owned())
+        );
+        assert_eq!(
+            Identifier::try_from(valid).ok().map(|id| id.to_string()),
+            Some(valid.to_owned())
+        );
+        let invalid = "not an id";
+        assert!(invalid.parse::<Identifier>().is_err());
+        assert!(Identifier::try_from(invalid).is_err());
     }
 }

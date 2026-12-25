@@ -2,8 +2,10 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 pub mod connectionless_actor;
+pub mod melee_admission;
 pub mod mining_overflow;
 mod recipe_sync;
+pub mod secondary_inventory;
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
@@ -15,7 +17,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -123,6 +127,19 @@ thread_local! {
 /// Observe successful Java recipe result takes after the screen lock is released.
 pub fn install_recipe_taken_hook(hook: RecipeTakenHook) -> bool {
     RECIPE_TAKEN_HOOK.set(hook).is_ok()
+}
+
+/// A paid native result handler claims one actual packet under the active menu identity.
+type PaidCraftingTakeHook =
+    fn(&Player, &Arc<Mutex<dyn ScreenHandler>>, u8, i32, &SlotActionType, i32) -> bool;
+static PAID_CRAFTING_TAKE_HOOK: OnceLock<PaidCraftingTakeHook> = OnceLock::new();
+
+/// An opted-in recipe takes over its real result gesture before native extraction.
+///
+/// A claimed refusal never falls through to the vanilla slot mutation, and the
+/// hook is always called outside the screen lock. Ordinary recipes are untouched.
+pub fn install_paid_crafting_take_hook(hook: PaidCraftingTakeHook) -> bool {
+    PAID_CRAFTING_TAKE_HOOK.set(hook).is_ok()
 }
 
 type RecipePermissionHook = fn(&Player, &[ItemStack], &ItemStack) -> bool;
@@ -388,8 +405,8 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
-    ScreenHandlerListener, SharedScreenHandler,
+    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener,
+    SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_nbt::compound::NbtCompound;
@@ -732,6 +749,7 @@ struct ReadyChunkBatch {
     retries: u8,
 }
 
+#[expect(clippy::too_many_arguments)]
 fn spawn_chunk_batch_encode(
     player: &Player,
     server: &Server,
@@ -739,6 +757,7 @@ fn spawn_chunk_batch_encode(
     batch: crate::net::chunk_sender::PreparedBatch,
     cancelled: Vec<Vector2<i32>>,
     compact: bool,
+    compact_v5: bool,
     retries: u8,
 ) {
     let ready_slot = Arc::clone(&player.ready_chunk_batch);
@@ -757,7 +776,9 @@ fn spawn_chunk_batch_encode(
             .map(|c| c.chunk.revision.load(Ordering::Acquire))
             .collect();
         let encoded = if compact {
-            ReadyEncodedBatch::Compact(crate::net::ChunkSender::encode_batch_compact(&batch))
+            ReadyEncodedBatch::Compact(crate::net::ChunkSender::encode_batch_compact(
+                &batch, compact_v5,
+            ))
         } else {
             let mut local_cache = rustc_hash::FxHashMap::default();
             ReadyEncodedBatch::Standard(crate::net::ChunkSender::encode_batch(
@@ -793,6 +814,8 @@ pub struct Player {
     pub(crate) menu_save_lock: std::sync::Mutex<()>,
     /// Serializes cursor movement between handlers with ordinary snapshots.
     pub(crate) menu_cursor_transition: std::sync::Mutex<()>,
+    pub(crate) paid_crafting_screen: Mutex<Option<Weak<Mutex<dyn ScreenHandler>>>>,
+    pub(crate) paid_crafting_recovery: Mutex<Vec<ItemStack>>,
     pub menu_checkpoint: AtomicCell<(i64, [u8; 32])>,
     /// The player's `EnderChest` inventory.
     pub ender_chest_inventory: Arc<EnderChestInventory>,
@@ -852,6 +875,8 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
+    /// Last complete held-map raster queued to each hand on this connection.
+    map_rasters: [Mutex<Option<(i32, u64)>>; 2],
     pub mining_pos: AtomicCell<BlockPos>,
     /// Face of the block being mined (vanilla `Direction` ordinal), for the mining world events.
     pub mining_face: AtomicU8,
@@ -880,6 +905,7 @@ pub struct Player {
     pub ping: AtomicU32,
     /// The amount of ticks since the player's last attack.
     pub last_attacked_ticks: AtomicU32,
+    swing_animation: Mutex<melee_admission::SwingAnimation>,
     last_multipart_attack: AtomicI32,
     /// The player's last known experience level.
     pub last_sent_xp: AtomicI32,
@@ -925,8 +951,10 @@ pub struct Player {
     pub player_screen_handler: Arc<std::sync::Mutex<PlayerScreenHandler>>,
     pub current_screen_handler: std::sync::Mutex<Arc<std::sync::Mutex<dyn ScreenHandler>>>,
     pub screen_handler_sync_id: AtomicU8,
+    worn_cargo_reservation_epoch: AtomicU64,
+    ordinary_screen_openings: AtomicU32,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
-    pub inventory_changed: Arc<AtomicBool>,
+    inventory_changes: Arc<advancement::inventory::InventoryListener>,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -1037,6 +1065,131 @@ fn decode_skin_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((width, height, rgba))
 }
 
+/// Native container IDs intentionally cycle. A negotiated Worn offer uses
+/// a separate non-repeating server-side lease so a stale ACK cannot survive
+/// a reset or numeric ID reuse on the same live connection.
+fn advance_worn_cargo_epoch(epoch: &AtomicU64) -> Option<u64> {
+    let previous = epoch
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            value.checked_add(1)
+        })
+        .ok()?;
+    let next = previous.checked_add(1)?;
+    (next != u64::MAX).then_some(next)
+}
+
+fn matches_worn_cargo_epoch(epoch: &AtomicU64, expected: u64) -> bool {
+    expected != 0 && expected != u64::MAX && epoch.load(Ordering::Acquire) == expected
+}
+
+/// The real acknowledged installation consumes its native lease once even
+/// if the outbound connection refuses ACCEPT or that view later closes.
+fn claim_worn_cargo_epoch(epoch: &AtomicU64, expected: u64) -> bool {
+    expected != 0
+        && expected.checked_add(1).is_some_and(|next| {
+            epoch
+                .compare_exchange(expected, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        })
+}
+
+fn next_native_screen_sync_id(sync: &AtomicU8) -> u8 {
+    // Keep the same native 1..=100 wire sequence, allocating distinct IDs
+    // even if ordinary and negotiated requests race.
+    let previous = sync
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value % 100 + 1)
+        })
+        .unwrap_or_else(std::convert::identity);
+    previous % 100 + 1
+}
+
+/// Briefly register an ordinary opening under the same transition mutex as
+/// native Worn installation, then release the mutex before any real close,
+/// factory, or plugin callback. An ordinary replacement in progress cannot
+/// be overtaken by a late Worn ACCEPT, even when another ordinary opening
+/// is nested in a close/open listener.
+struct OrdinaryScreenOpening<'a>(&'a AtomicU32);
+
+impl Drop for OrdinaryScreenOpening<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Only successful Java restoration of a different native screen needs
+/// the authoritative base frame, never an internal ordinary replacement.
+const fn should_sync_restored_ordinary_base(java: bool, closed_base: bool, openings: u32) -> bool {
+    java && !closed_base && openings == 0
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_base_projection_waits_for_the_final_java_restore() {
+    let openings = AtomicU32::new(0);
+    assert!(should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    assert!(!should_sync_restored_ordinary_base(false, false, 0));
+    assert!(!should_sync_restored_ordinary_base(true, true, 0));
+    // Nested ordinary page openings only publish their own next view.
+    openings.fetch_add(1, Ordering::AcqRel);
+    let first = OrdinaryScreenOpening(&openings);
+    openings.fetch_add(1, Ordering::AcqRel);
+    let second = OrdinaryScreenOpening(&openings);
+    assert!(!should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    drop(second);
+    assert!(!should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+    drop(first);
+    assert!(should_sync_restored_ordinary_base(
+        true,
+        false,
+        openings.load(Ordering::Acquire)
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn worn_cargo_reservations_do_not_survive_wire_reuse_or_respawn() {
+    let sync = AtomicU8::new(0);
+    let epoch = AtomicU64::new(0);
+    let first = advance_worn_cargo_epoch(&epoch).unwrap();
+    let first_wire = next_native_screen_sync_id(&sync);
+    assert!(matches_worn_cargo_epoch(&epoch, first));
+    for _ in 0..100 {
+        assert!(advance_worn_cargo_epoch(&epoch).is_some());
+        next_native_screen_sync_id(&sync);
+    }
+    assert_eq!(sync.load(Ordering::Relaxed), first_wire);
+    assert!(!matches_worn_cargo_epoch(&epoch, first));
+
+    let fresh = advance_worn_cargo_epoch(&epoch).unwrap();
+    assert!(matches_worn_cargo_epoch(&epoch, fresh));
+    // A respawn retires the old lease without altering ordinary wire IDs.
+    let _ = advance_worn_cargo_epoch(&epoch);
+    assert_eq!(sync.load(Ordering::Relaxed), first_wire);
+    assert!(!matches_worn_cargo_epoch(&epoch, fresh));
+    assert!(!claim_worn_cargo_epoch(&epoch, fresh));
+    let next = advance_worn_cargo_epoch(&epoch).unwrap();
+    assert!(claim_worn_cargo_epoch(&epoch, next));
+    assert!(!claim_worn_cargo_epoch(&epoch, next));
+
+    epoch.store(u64::MAX - 1, Ordering::Release);
+    assert!(advance_worn_cargo_epoch(&epoch).is_none());
+    assert!(advance_worn_cargo_epoch(&epoch).is_none());
+    assert!(!matches_worn_cargo_epoch(&epoch, u64::MAX));
+}
+
 impl Player {
     pub const FULL_SLEEP_TICKS: u8 = 100;
     pub const SLEEP_TIMER_RESET_TICKS: u8 = 110;
@@ -1139,7 +1292,7 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_lines, clippy::items_after_statements)]
+    #[expect(clippy::too_many_lines)]
     fn new_inner(
         client: Arc<ClientPlatform>,
         gameprofile: GameProfile,
@@ -1148,21 +1301,6 @@ impl Player {
         gamemode: GameMode,
         listen_chunks: bool,
     ) -> Self {
-        let inventory_changed = Arc::new(AtomicBool::new(true));
-
-        struct ScreenListener(Arc<AtomicBool>);
-
-        impl ScreenHandlerListener for ScreenListener {
-            fn on_slot_update(
-                &self,
-                _screen_handler: &ScreenHandlerBehaviour,
-                _slot: u8,
-                _stack: ItemStack,
-            ) {
-                self.0.store(true, Ordering::Relaxed);
-            }
-        }
-
         let server = world.server.upgrade().unwrap_or_else(|| {
             tracing::error!("server inactive");
             std::process::exit(1);
@@ -1207,6 +1345,9 @@ impl Player {
             )),
         );
 
+        let inventory_changes = Arc::new(advancement::inventory::InventoryListener::new(
+            inventory.clone(),
+        ));
         let ender_chest_inventory = Arc::new(EnderChestInventory::new());
 
         let player_screen_handler = Arc::new(std::sync::Mutex::new(PlayerScreenHandler::new(
@@ -1268,6 +1409,7 @@ impl Player {
             entered_lava_pos: AtomicCell::new(None),
             entered_nether_position: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
+            map_rasters: std::array::from_fn(|_| Mutex::new(None)),
             start_mining_time: AtomicI32::new(0),
             last_input: AtomicI8::new(0),
             pending_riding_jump: AtomicCell::new(None),
@@ -1305,6 +1447,7 @@ impl Player {
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
+            swing_animation: Mutex::default(),
             last_multipart_attack: AtomicI32::new(i32::MIN),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
@@ -1329,6 +1472,8 @@ impl Player {
             inventory,
             menu_save_lock: std::sync::Mutex::new(()),
             menu_cursor_transition: std::sync::Mutex::new(()),
+            paid_crafting_screen: Mutex::new(None),
+            paid_crafting_recovery: Mutex::new(Vec::new()),
             menu_checkpoint: AtomicCell::new((0, [0; 32])),
             ender_chest_inventory,
             experience_level: AtomicI32::new(0),
@@ -1358,8 +1503,10 @@ impl Player {
             player_screen_handler: player_screen_handler.clone(),
             current_screen_handler: std::sync::Mutex::new(player_screen_handler),
             screen_handler_sync_id: AtomicU8::new(0),
-            screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
-            inventory_changed,
+            worn_cargo_reservation_epoch: AtomicU64::new(0),
+            ordinary_screen_openings: AtomicU32::new(0),
+            screen_handler_listener: inventory_changes.clone(),
+            inventory_changes,
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -1936,11 +2083,13 @@ impl Player {
     }
 
     pub fn attack(&self, victim: &Arc<dyn EntityBase>) {
-        if !self.living_entity.is_auto_spin_attack()
-            && !self.is_spectator()
-            && let Some(hook) = PRE_ATTACK_HOOK.get()
-        {
-            hook(self, victim.as_ref());
+        if !self.living_entity.is_auto_spin_attack() && !self.is_spectator() {
+            if !melee_admission::permits_attack(self, victim.as_ref()) {
+                return;
+            }
+            if let Some(hook) = PRE_ATTACK_HOOK.get() {
+                hook(self, victim.as_ref());
+            }
         }
         self.attack_with_multiplier(victim, 1.0, None);
     }
@@ -2104,6 +2253,12 @@ impl Player {
             primary_damage = crate::item::registry::ItemRegistry::modify_content_melee_damage(
                 item_stack.item,
                 self,
+                victim.as_ref(),
+                primary_damage,
+            );
+        } else if !is_spin_attack && !item_stack.is_empty() {
+            primary_damage = crate::item::registry::vanilla_primary_melee_damage(
+                item_stack.item,
                 victim.as_ref(),
                 primary_damage,
             );
@@ -2432,7 +2587,7 @@ impl Player {
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, true)
+        self.damage_item_stack_internal(stack, amount, true, |_| true)
     }
 
     /// Vanilla `hurtAndBreak` on a held stack: also counts the break and plays it for `hand`.
@@ -2461,7 +2616,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
     ) -> DamageResult {
-        self.damage_item_stack_internal(stack, amount, false)
+        self.damage_item_stack_internal(stack, amount, false, |_| true)
     }
 
     fn damage_item_stack_internal(
@@ -2469,6 +2624,7 @@ impl Player {
         stack: &mut ItemStack,
         amount: i32,
         allow_break: bool,
+        commit: impl FnOnce(&ItemStack) -> bool,
     ) -> DamageResult {
         if matches!(
             self.gamemode.load(),
@@ -2504,6 +2660,11 @@ impl Player {
         } else {
             stack.damage_item_without_breaking(amount)
         };
+        if result != DamageResult::Untouched && !commit(stack) {
+            // A native damage hook can replace the slot. Only a committed wear
+            // gets the durability advancement, break notification, or break effects.
+            return DamageResult::Untouched;
+        }
         if result != DamageResult::Untouched {
             let vehicle_type = self
                 .living_entity
@@ -2533,11 +2694,24 @@ impl Player {
     /// Applies `amount` durability damage to the item in `slot`.
     /// Broadcasts an [`EntityStatus`] break event and syncs the slot if the item is destroyed.
     pub fn damage_item_in_slot(&self, slot: &EquipmentSlot, amount: i32) -> bool {
+        self.damage_item_in_slot_matching(slot, amount, None)
+    }
+
+    pub(super) fn damage_item_in_slot_matching(
+        &self,
+        slot: &EquipmentSlot,
+        amount: i32,
+        expected: Option<&[u8]>,
+    ) -> bool {
         let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
 
         let mut stack = self.inventory.get_slot(slot_index);
+        if expected.is_some_and(|saved| !super::living::same_equipped_stack(&stack, saved)) {
+            return false;
+        }
+        let uid = stack.uid;
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2552,29 +2726,46 @@ impl Player {
             .filter(|container| !container.items.is_empty())
             .and_then(|container| {
                 let saved = pumpkin_nbt::Nbt::from(stack.to_nbt()?).write_canonical();
-                Some((stack.uid, saved, container.items.clone()))
+                Some((saved, container.items.clone()))
             });
-        let result = self.damage_item_stack(&mut stack, amount);
+        let write_slot = |replacement: &ItemStack| {
+            let before = expected.or_else(|| contents.as_ref().map(|(bytes, _)| bytes.as_ref()));
+            before.map_or_else(
+                || {
+                    self.inventory.set_slot(slot_index, replacement.clone());
+                    true
+                },
+                |before| {
+                    self.inventory
+                        .set_slot_if(slot_index, replacement.clone(), |live| {
+                            live.uid == uid && super::living::same_equipped_stack(live, before)
+                        })
+                },
+            )
+        };
+        // Preserve the existing notification/write ordering for ordinary engine callers.
+        // Exact wear compares within the physical slot lock after any plugin veto/mutation,
+        // and publishes its native notifications only after that comparison succeeded.
+        let result = if expected.is_some() {
+            self.damage_item_stack_internal(&mut stack, amount, true, |replacement| {
+                !matches!(
+                    self.gamemode.load(),
+                    GameMode::Creative | GameMode::Spectator
+                ) && self.living_entity.is_alive()
+                    && !self.living_entity.entity.is_removed()
+                    && write_slot(replacement)
+            })
+        } else {
+            self.damage_item_stack(&mut stack, amount)
+        };
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            if let Some((uid, saved, _)) = &contents {
-                if !self
-                    .inventory
-                    .set_slot_if(slot_index, updated_stack.clone(), |live| {
-                        live.uid == *uid
-                            && live.to_nbt().is_some_and(|live| {
-                                pumpkin_nbt::Nbt::from(live).write_canonical() == *saved
-                            })
-                    })
-                {
-                    return false;
-                }
-            } else {
-                self.inventory.set_slot(slot_index, updated_stack.clone());
+            if expected.is_none() && !write_slot(&updated_stack) {
+                return false;
             }
             if result == DamageResult::Broken {
-                if let Some((_, _, contents)) = contents {
+                if let Some((_, contents)) = contents {
                     let world = self.world();
                     let position = self.get_entity().pos.load();
                     for (_, item) in contents {
@@ -2600,6 +2791,13 @@ impl Player {
                 );
             }
 
+            // A native break listener may have equipped a replacement after our
+            // committed wear. Do not publish the old empty slot over that item.
+            let updated_stack = if expected.is_some() {
+                self.inventory.get_slot(slot_index)
+            } else {
+                updated_stack
+            };
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
                 &ItemStackSerializer::from(updated_stack.clone()),
@@ -3914,7 +4112,7 @@ impl Player {
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
-                    p.close_handled_screen();
+                    p.close_handled_screen_for(&current_screen_handler);
                 }
             } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
                 screen_handler.send_content_updates();
@@ -3992,6 +4190,13 @@ impl Player {
                 && current_epoch == ready.batch.epoch_snapshot
                 && !self.chunk_batch_encoding.swap(true, Ordering::AcqRel)
             {
+                let compact_v5 = matches!(
+                    self.client.as_ref(),
+                    ClientPlatform::Java(jc)
+                        if jc.extension_flags
+                            & crate::net::java::compact_chunk_v5::CAPABILITY_V5
+                            != 0
+                );
                 spawn_chunk_batch_encode(
                     self,
                     server,
@@ -3999,6 +4204,7 @@ impl Player {
                     ready.batch,
                     Vec::new(),
                     compact,
+                    compact_v5,
                     ready.retries + 1,
                 );
             } else {
@@ -4083,9 +4289,13 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let compact = java_client.extension_flags
-                        & crate::net::java::compact_chunk::CAPABILITY
+                    let compact_v5 = java_client.extension_flags
+                        & crate::net::java::compact_chunk_v5::CAPABILITY_V5
                         != 0;
+                    let compact = compact_v5
+                        || (java_client.extension_flags
+                            & crate::net::java::compact_chunk::CAPABILITY
+                            != 0);
                     if batch.chunks.is_empty() {
                         if !cancelled.is_empty()
                             && let Ok(mut sender) = self.chunk_sender.try_lock()
@@ -4094,7 +4304,9 @@ impl Player {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                         }
                     } else if !self.chunk_batch_encoding.swap(true, Ordering::AcqRel) {
-                        spawn_chunk_batch_encode(self, server, world, batch, cancelled, compact, 0);
+                        spawn_chunk_batch_encode(
+                            self, server, world, batch, cancelled, compact, compact_v5, 0,
+                        );
                     }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
@@ -4207,7 +4419,10 @@ impl Player {
             self.complete_checkpointed_food_effects();
         }
 
+        let previous_position = self.get_entity().last_pos.load();
         self.living_entity.tick(self, server);
+        let swinging = melee_admission::tick(self);
+        self.tick_body_yaw(previous_position, swinging);
 
         self.breath_manager.tick(self);
 
@@ -5384,6 +5599,58 @@ impl Player {
             .map(|team| team.name.clone())
     }
 
+    pub fn get_team_collision_info(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        let guard = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
+            && !sb.get_teams().is_empty()
+            && let Some(info) = sb.get_entity_team_collision_info(&self.gameprofile.name)
+        {
+            return Some(info);
+        }
+        drop(guard);
+        let world = self.world();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let sb = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sb.get_teams().is_empty() {
+            return None;
+        }
+        sb.get_entity_team_collision_info(&self.gameprofile.name)
+    }
+
+    pub fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        let guard = self
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
+            && !sb.get_teams().is_empty()
+            && let Some(info) = sb.get_entity_team_friendly_fire(&self.gameprofile.name)
+        {
+            return Some(info);
+        }
+        drop(guard);
+        let world = self.world();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let sb = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sb.get_teams().is_empty() {
+            return None;
+        }
+        sb.get_entity_team_friendly_fire(&self.gameprofile.name)
+    }
+
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
         use pumpkin_protocol::java::client::play::CPlayerSpawnPosition;
         self.compass_target.store(Some(pos));
@@ -5781,12 +6048,34 @@ impl Player {
         if event.cancelled {
             return;
         }
+        let changing_world = !Arc::ptr_eq(&previous_world, &event.new_world);
+        // The stock client rebuilds its inventory on a real realm change.
+        // Close the exact private paid owner while still in its old world
+        // and before holding the dimension lock across external listeners.
+        if changing_world
+            && (!self.can_change_world(&previous_world, &event.new_world)
+                || !self.close_worn_before_world_change())
+        {
+            return;
+        }
         let Ok(mut transfer) = self.dimension_transfer.clone().try_lock_owned() else {
             return;
         };
+        // Native WornCargo installation takes this same dimension gate.
+        // A listener or concurrent acknowledged view cannot survive into a
+        // new realm; ordinary windows and same-world retain old behavior.
         if !self.can_change_world(&previous_world, &event.new_world)
-            || !previous_world.detach_player(self)
+            || (changing_world && self.has_worn_cargo_view())
         {
+            return;
+        }
+        if changing_world {
+            // A reservation can race the pre-close while the dimension
+            // gate was not held. Retire any such old-world offer at the
+            // actual departure boundary, before the source is detached.
+            let _ = advance_worn_cargo_epoch(&self.worn_cargo_reservation_epoch);
+        }
+        if !previous_world.detach_player(self) {
             return;
         }
         let chunk_batch_epoch = self.attach_to_world(&event, &mut transfer);
@@ -6107,6 +6396,7 @@ impl Player {
         let entity = self.get_entity();
         entity.set_pos(position);
         entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
         self.send_teleport_correction(position, yaw, pitch);
     }
 
@@ -6637,7 +6927,9 @@ impl Player {
         {
             return false;
         }
-        if !self.get_entity().is_invulnerable_to(&damage_type, cause)
+        if !self
+            .living_entity
+            .is_invulnerable_to_with_armor(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
             self.release_shoulders();
@@ -7249,6 +7541,22 @@ impl Player {
         }
 
         let gamemode = event.new_gamemode;
+        // The negotiated native owner admits ordinary survival/adventure
+        // only. End its real paid view before a creative/spectator client
+        // rebuild and invalidate its pending ACK. Do not hold the menu
+        // transition across any close listener; the admission barrier
+        // fences new Worn offers until this actual mode change is published.
+        let _worn_reset = if matches!(gamemode, GameMode::Creative | GameMode::Spectator) {
+            let Some(reset) = self.begin_ordinary_screen_open() else {
+                return false;
+            };
+            if !self.close_worn_before_world_change() {
+                return false;
+            }
+            Some(reset)
+        } else {
+            None
+        };
         self.gamemode.store(gamemode);
         self.sync_creative_reach();
         // TODO: Fix this when mojang fixes it
@@ -7359,9 +7667,9 @@ impl Player {
         }
 
         if gamemode == GameMode::Creative {
-            let new_state = world.break_block(
+            let new_state = world.mine_player_block(
                 position,
-                Some(self),
+                self,
                 pumpkin_world::world::BlockFlags::NOTIFY_ALL
                     | pumpkin_world::world::BlockFlags::SKIP_DROPS,
             );
@@ -7384,7 +7692,7 @@ impl Player {
                 | pumpkin_world::world::BlockFlags::NOTIFY_ALL
         };
 
-        let new_state = world.break_block(position, Some(self), flags);
+        let new_state = world.mine_player_block(position, self, flags);
         if new_state.is_some() {
             if let Some(server) = &server {
                 server
@@ -7392,19 +7700,22 @@ impl Player {
                     .broken(&world, block, self, position, server, state);
             }
             self.apply_tool_damage_for_block_break(state);
-            if block_drop {
-                self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-            }
-            let item_id = held.item.id;
-            self.increment_stat(statistics::StatisticCategory::Used, item_id as i32, 1);
-            self.increment_stat(
-                statistics::StatisticCategory::Mined,
-                block.id.as_u16() as i32,
-                1,
-            );
+            self.record_survival_mine(block, &held, block_drop);
             return true;
         }
         false
+    }
+
+    pub(crate) fn record_survival_mine(&self, block: &Block, tool: &ItemStack, harvested: bool) {
+        if harvested {
+            self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
+        }
+        self.increment_stat(statistics::StatisticCategory::Used, tool.item.id as i32, 1);
+        self.increment_stat(
+            statistics::StatisticCategory::Mined,
+            block.id.as_u16() as i32,
+            1,
+        );
     }
 
     /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
@@ -7415,7 +7726,16 @@ impl Player {
         block: &Block,
         gamemode: GameMode,
     ) -> bool {
-        let held = self.inventory().held_item();
+        self.cannot_mine_block_with_tool(server, block, gamemode, &self.inventory().held_item())
+    }
+
+    pub(crate) fn cannot_mine_block_with_tool(
+        &self,
+        server: Option<&Server>,
+        block: &Block,
+        gamemode: GameMode,
+        held: &ItemStack,
+    ) -> bool {
         let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
         !can_mine_item
             || gamemode == GameMode::Spectator
@@ -7499,6 +7819,58 @@ impl Player {
                 as f32;
         }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
+            speed /= 5.0;
+        }
+        speed
+    }
+
+    /// Legacy ability mining follows the acting body's environment but keeps the
+    /// controlling player's efficiency, potion effects and Aqua Affinity.
+    #[must_use]
+    pub fn actor_tool_mining_speed(
+        &self,
+        actor: &Entity,
+        tool: &ItemStack,
+        block: &'static Block,
+    ) -> f32 {
+        let mut speed = tool.get_speed(block);
+        let efficiency = self
+            .inventory()
+            .held_item()
+            .get_enchantment_level(&Enchantment::EFFICIENCY);
+        if speed > 1.0 && efficiency > 0 && !tool.is_empty() {
+            speed += efficiency.wrapping_mul(efficiency).wrapping_add(1) as f32;
+        }
+        if self.living_entity.has_effect(&StatusEffect::HASTE)
+            || self.living_entity.has_effect(&StatusEffect::CONDUIT_POWER)
+        {
+            speed *= 1.0 + (self.get_haste_amplifier() + 1) as f32 * 0.2;
+        }
+        if let Some(fatigue) = self.living_entity.get_effect(&StatusEffect::MINING_FATIGUE) {
+            speed *= match fatigue.amplifier {
+                0 => 0.3,
+                1 => 0.09,
+                2 => 0.0027,
+                _ => 0.00081,
+            };
+        }
+        if actor.is_submerged_in_water() {
+            let gear = self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let aqua_affinity = gear
+                .equipment
+                .get(&EquipmentSlot::HEAD)
+                .is_some_and(|helmet| {
+                    helmet.get_enchantment_level(&Enchantment::AQUA_AFFINITY) > 0
+                });
+            if !aqua_affinity {
+                speed /= 5.0;
+            }
+        }
+        if !actor.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
         speed
@@ -7678,6 +8050,7 @@ impl Player {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 let parameters = with
@@ -7813,8 +8186,11 @@ impl Player {
         use pumpkin_data::item::Item;
 
         self.tick_inventory_item_components(server);
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
 
-        for hand in Hand::all() {
+        for (hand, receipt) in Hand::all().into_iter().zip(&self.map_rasters) {
             let stack = self.inventory().get_stack_in_hand(hand);
 
             if stack.item.id == Item::FILLED_MAP.id
@@ -7828,8 +8204,13 @@ impl Player {
                         map_data.update(self);
                     }
 
+                    let revision = (map_id, map_data.raster_revision());
+                    let mut receipt = receipt
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let send_raster = *receipt != Some(revision);
                     let tick_count = self.tick_counter.load(Ordering::Relaxed);
-                    if map_data.dirty || tick_count % 10 == 0 {
+                    if send_raster || tick_count % 10 == 0 {
                         let scale = 1 << map_data.scale;
                         let pos = self.position();
                         let dx = pos.x - map_data.center_x as f64;
@@ -7873,7 +8254,9 @@ impl Player {
                             }
                         }));
 
-                        let data = map_data.dirty.then(|| MapPatch {
+                        icons.extend(map_data.overlay_icons());
+
+                        let data = send_raster.then(|| MapPatch {
                             columns: 128,
                             rows: 128,
                             x: 0,
@@ -7881,15 +8264,20 @@ impl Player {
                             data: &*map_data.colors,
                         });
 
-                        self.try_send_client_packet(&CMapItemData {
+                        let packet = CMapItemData {
                             map_id: VarInt(map_id),
                             scale: map_data.scale,
                             tracking_position: true,
                             locked: map_data.locked,
                             icons: Some(&icons),
                             data,
-                        });
-                        map_data.dirty = false;
+                        };
+                        if let Ok(bytes) = client.serialize_packet(&packet)
+                            && client.try_enqueue_packet_data(bytes)
+                            && send_raster
+                        {
+                            *receipt = Some(revision);
+                        }
                     }
                 }
             }
@@ -8453,17 +8841,38 @@ impl Player {
     }
 
     pub fn increment_screen_handler_sync_id(&self) {
-        let current_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
-        self.screen_handler_sync_id
-            .store(current_id % 100 + 1, Ordering::Relaxed);
+        // An ordinary allocation also retires any unacknowledged private offer.
+        let _ = advance_worn_cargo_epoch(&self.worn_cargo_reservation_epoch);
+        next_native_screen_sync_id(&self.screen_handler_sync_id);
     }
 
     pub fn close_handled_screen(&self) {
+        let active = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.close_handled_screen_for(&active);
+    }
+
+    fn close_handled_screen_for(&self, current: &SharedScreenHandler) {
+        // A negotiated extended player view owns private slots and its
+        // physical grid/cursor recovery. Close that exact instance under
+        // the same transition fence as installation and ordinary saves.
+        if self
+            .close_worn_cargo_for(current, None, true, || {})
+            .is_some()
+        {
+            return;
+        }
         let (sync_id, bedrock_window_type) = {
             let current_handler_guard = self
                 .current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !Arc::ptr_eq(&current_handler_guard, current) {
+                return;
+            }
             let handler = current_handler_guard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8490,30 +8899,223 @@ impl Player {
                 server_initiated_close: true,
             },
         );
-        self.on_handled_screen_closed();
+        self.on_handled_screen_closed_for(current);
     }
 
-    pub fn on_handled_screen_closed(&self) {
-        let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
+    /// Java close carries its real native window ID. Reject an out-of-range
+    /// or stale ID before it can discard the newly acknowledged player view.
+    pub fn on_java_handled_screen_closed(&self, window: i32) {
+        let Ok(sync) = u8::try_from(window) else {
+            return;
+        };
+        let current = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_id()
+            != sync
+        {
+            return;
+        }
+        self.on_handled_screen_closed_for(&current);
+    }
 
+    pub fn on_handled_screen_closed(&self) {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.on_handled_screen_closed_for(&current);
+    }
+
+    fn on_handled_screen_closed_for(&self, current: &SharedScreenHandler) {
+        if self
+            .close_worn_cargo_for(current, None, false, || {})
+            .is_some()
+        {
+            return;
+        }
+        if !Arc::ptr_eq(
+            &self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            current,
+        ) {
+            return;
+        }
         let window_type = {
-            let mut handler = current_screen_handler
+            let mut handler = current
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let wt = handler.window_type();
-            if recipe_sync::custom_input(&*handler).is_some()
-                && let Some(server) = self.world().server.upgrade()
-            {
-                self.queue_recipe_inputs(&server, None);
-            }
-            handler.on_closed(self);
-            wt
+            self.settle_closing_screen(current, &mut *handler)
         };
+        // Retain the existing ordinary inventory-close event order.
+        self.notify_inventory_close(window_type);
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An external close listener might have opened a replacement. Never
+        // reset that unrelated current screen using the old pointer.
+        self.restore_closed_view(current, false);
+    }
 
+    fn has_worn_cargo_view(&self) -> bool {
+        let active = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .worn_cargo_session_token()
+            .is_some()
+    }
+
+    /// Finish only the actual acknowledged private owner while still in its
+    /// old loaded world. The caller invokes this before its dimension gate,
+    /// because a real close listener may itself request a world transition.
+    fn close_worn_before_world_change(&self) -> bool {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .worn_cargo_session_token()
+            .is_none()
+        {
+            return true;
+        }
+        self.close_worn_cargo_for(&current, None, true, || {}) == Some(true)
+            && !self.has_worn_cargo_view()
+    }
+
+    /// The real native respawn path rebuilds the client's ordinary player
+    /// inventory even on a same-world respawn. Retire both a pending offer
+    /// and the exact active private view before that reset, while the caller
+    /// holds the existing respawn gate (but not its world-transition gate).
+    /// A dead owner cannot publish a normal click; closing it keeps the
+    /// already-paid grid and retained cursor in existing core recovery.
+    pub(crate) fn prepare_worn_cargo_respawn(&self) -> bool {
+        let _ = advance_worn_cargo_epoch(&self.worn_cargo_reservation_epoch);
+        self.close_worn_before_world_change()
+    }
+
+    /// A delayed screen action must close only the actual acknowledged
+    /// `WornCargo` token and sync, not an unrelated screen with a reused ID.
+    pub fn close_acknowledged_worn_cargo(
+        &self,
+        token: [u8; 16],
+        sync: u8,
+        announce: impl FnOnce(),
+    ) -> bool {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.close_worn_cargo_for(&current, Some((token, sync)), true, announce)
+            .unwrap_or(false)
+    }
+
+    fn close_worn_cargo_for(
+        &self,
+        current: &SharedScreenHandler,
+        expected: Option<([u8; 16], u8)>,
+        send_close: bool,
+        announce: impl FnOnce(),
+    ) -> Option<bool> {
+        let transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !Arc::ptr_eq(
+            &self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            current,
+        ) {
+            return Some(false);
+        }
+        let mut screen = current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(token) = screen.worn_cargo_session_token() else {
+            return expected.is_some().then_some(false);
+        };
+        let sync = screen.sync_id();
+        if expected.is_some_and(|expected| expected != (token, sync)) {
+            return Some(false);
+        }
+        if send_close {
+            announce();
+            // OWNER_EXIT (when present) precedes the real native close.
+            self.try_send_client_packet(&CCloseContainer::new(sync.into()));
+        }
+        let window_type = self.settle_closing_screen(current, &mut *screen);
+        drop(screen);
+        let restored = self.restore_closed_view(current, true);
+        drop(transition);
+        if restored {
+            // This specific extended view has already returned the actual
+            // cursor/grid to the base. A real close listener is free to
+            // open a new view without reentering its transition lock.
+            self.notify_inventory_close(window_type);
+        }
+        Some(restored)
+    }
+
+    fn settle_closing_screen(
+        &self,
+        current: &SharedScreenHandler,
+        handler: &mut dyn ScreenHandler,
+    ) -> Option<WindowType> {
+        let wt = handler.window_type();
+        if recipe_sync::custom_input(handler).is_some()
+            && let Some(server) = self.world().server.upgrade()
+        {
+            self.queue_recipe_inputs(&server, None);
+        }
+        handler.on_closed(self);
+        // A failed owned-grid close may not drop its paid physical inputs
+        // merely because the GUI is discarded. Move just the active
+        // tracked grid to the player's existing persistent recovery under
+        // the same screen -> save ordering as ordinary snapshots.
+        let tracked = self
+            .paid_crafting_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|screen| Arc::ptr_eq(&screen, current));
+        if tracked {
+            let _save = self
+                .menu_save_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(grid) = handler.take_unsettled_journaled_grid() {
+                let mut recovery = self
+                    .paid_crafting_recovery
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                recovery.extend(grid.into_iter().filter(|stack| !stack.is_empty()));
+            }
+        }
+        wt
+    }
+
+    fn notify_inventory_close(&self, window_type: Option<WindowType>) {
         let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
         if let Some(server) = server
@@ -8526,20 +9128,52 @@ impl Player {
                 );
             server.plugin_manager.fire_blocking(&server, event);
         }
+    }
 
-        let _transition = self
-            .menu_cursor_transition
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
-            self.player_screen_handler.clone();
+    /// The caller holds `menu_cursor_transition`. Move only the same closed
+    /// native instance's actual retained cursor, and never copy cargo.
+    fn restore_closed_view(&self, current: &SharedScreenHandler, worn: bool) -> bool {
+        let player_screen_handler: SharedScreenHandler = self.player_screen_handler.clone();
+        if !Arc::ptr_eq(
+            &self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            current,
+        ) {
+            // An ordinary close listener has already installed another
+            // screen. A transactional old view can still retain its actual
+            // paid cursor when the inventory was full. Leave the replacement
+            // untouched, but preserve that separate old item in recovery.
+            if !Arc::ptr_eq(&player_screen_handler, current) {
+                let closed = current
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut remaining = closed
+                    .get_behaviour()
+                    .cursor_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !remaining.is_empty() {
+                    let _save = self
+                        .menu_save_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    self.paid_crafting_recovery
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(std::mem::replace(&mut *remaining, ItemStack::EMPTY.clone()));
+                }
+            }
+            return false;
+        }
 
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
+        if !Arc::ptr_eq(&player_screen_handler, current) {
             let mut base = player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            base.copy_shared_slots(current_screen_handler.clone());
-            let closed = current_screen_handler
+            base.copy_shared_slots(current.clone());
+            let closed = current
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut remaining = closed
@@ -8554,16 +9188,80 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if base_cursor.is_empty() {
                 *base_cursor = std::mem::replace(&mut *remaining, ItemStack::EMPTY.clone());
+            } else if worn && !remaining.is_empty() {
+                // An exceptional independently retained base cursor must
+                // never discard the other paid item. Recover the extra
+                // physical item through the existing persistent inbox.
+                let _save = self
+                    .menu_save_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.paid_crafting_recovery
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(std::mem::replace(&mut *remaining, ItemStack::EMPTY.clone()));
             }
         }
 
         *self
             .current_screen_handler
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = player_screen_handler.clone();
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+        if worn {
+            // The accepted extended view used a private projection, not
+            // the base's actual Inventory object. Explicitly publish the
+            // real base 46-slot state and retained cursor after native close.
+            let mut tracked = self
+                .paid_crafting_screen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tracked
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|screen| Arc::ptr_eq(&screen, current))
+            {
+                *tracked = None;
+            }
+            drop(tracked);
+            let mut base = player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The real cursor and physical grid have already been returned.
+            // Resume the ordinary base global cursor only with its own frame.
+            base.get_behaviour_mut().cursor_sync_suspended = false;
+            base.sync_state();
+        } else if should_sync_restored_ordinary_base(
+            self.as_java().is_some(),
+            Arc::ptr_eq(&player_screen_handler, current),
+            self.ordinary_screen_openings.load(Ordering::Acquire),
+        ) {
+            // A native Java use can predict armor or offhand changes before
+            // a mod opens its own ordinary screen. Its real inventory never
+            // changed, so incremental slot tracking cannot clear that ghost.
+            // Publish only the restored authoritative base menu; internal
+            // page replacements already fence the next ordinary opening.
+            player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .sync_state();
+        }
+        true
+    }
+
+    fn begin_ordinary_screen_open(&self) -> Option<OrdinaryScreenOpening<'_>> {
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ordinary_screen_openings
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1)
+            })
+            .ok()?;
+        let _ = advance_worn_cargo_epoch(&self.worn_cargo_reservation_epoch);
+        Some(OrdinaryScreenOpening(&self.ordinary_screen_openings))
     }
 
     fn install_screen_handler(&self, screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>) {
@@ -8578,10 +9276,267 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = screen_handler;
     }
 
+    /// Reserve the real wire sync ID and exact current base grid for a
+    /// client-negotiated worn-cargo player inventory. This alone never opens
+    /// a screen, modifies the payer or sends extended native slot contents.
+    pub fn reserve_worn_cargo_view(&self) -> Option<(u8, Vec<ItemStack>, u64)> {
+        if self.as_java().is_none()
+            || self.is_connectionless_actor()
+            || self.is_creative()
+            || self.is_spectator()
+            || !self.living_entity.is_alive()
+            || self.has_unclaimed_paid_crafting()
+        {
+            return None;
+        }
+        // A respawn or living realm transfer cannot overlap this native
+        // reservation. No external listener runs while these gates are held.
+        let _respawn = self.respawn_in_progress.try_lock().ok()?;
+        let _dimension = self.dimension_transfer.try_lock().ok()?;
+        let world = self.world();
+        let server = world.server.upgrade()?;
+        if !server.player_data_storage.durable_menu_available(self)
+            || server.player_data_storage.save_root()
+                != Some(world.level.level_folder.root_folder.as_path())
+        {
+            return None;
+        }
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let base: SharedScreenHandler = self.player_screen_handler.clone();
+        if !Arc::ptr_eq(&active, &base)
+            || self.ordinary_screen_openings.load(Ordering::Acquire) != 0
+        {
+            return None;
+        }
+        let grid = self
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .crafting_grid();
+        if grid.len() != 4 {
+            return None;
+        }
+        let epoch = advance_worn_cargo_epoch(&self.worn_cargo_reservation_epoch)?;
+        let sync = next_native_screen_sync_id(&self.screen_handler_sync_id);
+        if !matches_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, epoch)
+            || self.screen_handler_sync_id.load(Ordering::Relaxed) != sync
+        {
+            return None;
+        }
+        Some((sync, grid, epoch))
+    }
+
+    // Pure pre-admission: read the same physical player, world and native
+    // durable-save authority before the existing external open listener.
+    fn worn_cargo_open_context(
+        &self,
+        sync: u8,
+        reservation_epoch: u64,
+        expected_grid_len: usize,
+    ) -> Option<(Arc<World>, Arc<Server>, Arc<Self>)> {
+        if self.as_java().is_none()
+            || self.is_connectionless_actor()
+            || self.is_creative()
+            || self.is_spectator()
+            || !self.living_entity.is_alive()
+            || self.has_unclaimed_paid_crafting()
+            || sync == 0
+            || expected_grid_len != 4
+            || !matches_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, reservation_epoch)
+        {
+            return None;
+        }
+        let world = self.world();
+        let server = world.server.upgrade()?;
+        if !server.player_data_storage.durable_menu_available(self)
+            || server.player_data_storage.save_root()
+                != Some(world.level.level_folder.root_folder.as_path())
+        {
+            return None;
+        }
+        let player = world
+            .get_player_by_uuid(self.gameprofile.id)
+            .filter(|actual| std::ptr::eq(actual.as_ref(), self))?;
+        Some((world, server, player))
+    }
+
+    fn same_worn_cargo_grid(a: &[ItemStack], b: &[ItemStack]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.are_equal(right))
+    }
+
+    fn migrate_worn_cargo_cursor(base: &dyn ScreenHandler, target: &dyn ScreenHandler) {
+        let mut from = base
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut to = target
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *to = std::mem::replace(&mut *from, ItemStack::EMPTY.clone());
+    }
+
+    /// Install only the actual acknowledged Java-owned 73-slot player view.
+    /// The host's verified pending offer owns its unique token, expected
+    /// physical owner and exact tag-generation lease. No ordinary open
+    /// packet or generic `ChestMenu` is used for this distinct native layout.
+    ///
+    /// Queue the accepted custom descriptor before 73-slot native content.
+    /// Refusal leaves the base grid and cursor exactly untouched.
+    #[must_use]
+    pub fn install_acknowledged_worn_cargo(
+        &self,
+        sync: u8,
+        reservation_epoch: u64,
+        expected_grid: &[ItemStack],
+        screen: SharedScreenHandler,
+        announce: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some((world, server, player)) =
+            self.worn_cargo_open_context(sync, reservation_epoch, expected_grid.len())
+        else {
+            return false;
+        };
+        let event =
+            crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(player);
+        if server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled
+        {
+            return false;
+        }
+        // The real respawn and world-transition paths hold these same
+        // gates. No external listener runs after we acquire them here.
+        let Ok(_respawn) = self.respawn_in_progress.try_lock() else {
+            return false;
+        };
+        let Ok(_dimension) = self.dimension_transfer.try_lock() else {
+            return false;
+        };
+        let _transition = self
+            .menu_cursor_transition
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let base_view: SharedScreenHandler = self.player_screen_handler.clone();
+        if !Arc::ptr_eq(&current, &base_view)
+            || Arc::ptr_eq(&screen, &base_view)
+            || self.ordinary_screen_openings.load(Ordering::Acquire) != 0
+            || self.screen_handler_sync_id.load(Ordering::Relaxed) != sync
+            || !matches_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, reservation_epoch)
+            || self.has_unclaimed_paid_crafting()
+            || !Arc::ptr_eq(&world, &self.world())
+            || !server.player_data_storage.durable_menu_available(self)
+        {
+            return false;
+        }
+        // Same ordered screen -> player-save authority already used by the
+        // ordinary menu transition; actual base and target guards both held.
+        let mut base = self
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target_screen = screen.clone();
+        let mut target = target_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let actual = base.crafting_grid();
+        let Some(projected) = target.journaled_player_grid() else {
+            return false;
+        };
+        if !Self::same_worn_cargo_grid(&actual, expected_grid)
+            || !Self::same_worn_cargo_grid(&projected, expected_grid)
+            || target.sync_id() != sync
+            || target.window_type().is_some()
+            || target.get_behaviour().slots.len() != 73
+            || !target.can_use(self)
+            || !target
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+        {
+            return false;
+        }
+        // The complete active admission has now checked the native lease.
+        // Consume that exact lease once before sending ACCEPT; a racing
+        // invalidation, cancelled connection, or later close cannot reuse it.
+        // No native custody is moved when ACCEPT did not queue.
+        if !claim_worn_cargo_epoch(&self.worn_cargo_reservation_epoch, reservation_epoch)
+            || !announce()
+        {
+            return false;
+        }
+        // The native base lock is held through cursor migration. Its future
+        // ordinary slot updates remain legitimate, but it must not emit the
+        // unscoped cursor packet after the actual 73-slot owner acquires it.
+        base.get_behaviour_mut().cursor_sync_suspended = true;
+        assert!(base.detach_grid_for_worn_cargo(expected_grid));
+        Self::migrate_worn_cargo_cursor(&*base, &*target);
+        drop(base);
+        *self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = screen;
+        self.open_container_pos.store(None);
+        self.bedrock_mount_screen.store(None);
+        self.track_paid_crafting_screen(&target_screen);
+        // ACCEPT is already ahead of the actual first native 73-slot content
+        // on this very same live Java connection.
+        target.add_listener(self.screen_handler_listener.clone());
+        target.update_sync_handler(self.screen_handler_sync_handler.clone());
+        true
+    }
+
+    /// Start tracking the actual grid only for a paid native crafting view.
+    pub fn track_paid_crafting_screen(&self, screen: &Arc<Mutex<dyn ScreenHandler>>) {
+        *self
+            .paid_crafting_screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(screen));
+    }
+
+    /// Finish delivering any previously recovered grid stacks before paying another grid.
+    pub fn has_unclaimed_paid_crafting(&self) -> bool {
+        !self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    fn recover_paid_crafting_ingredients(&self) {
+        let mut recovery = self
+            .paid_crafting_recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        recovery.retain_mut(|stack| {
+            self.inventory.insert_stack_anywhere(stack);
+            !stack.is_empty()
+        });
+    }
+
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
         &self,
         screen_handler: &std::sync::Mutex<T>,
     ) {
+        self.recover_paid_crafting_ingredients();
         let mut screen_handler = screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -8673,6 +9628,7 @@ impl Player {
             return None;
         }
 
+        let _ordinary = self.begin_ordinary_screen_open()?;
         if !self
             .current_screen_handler
             .lock()
@@ -8819,6 +9775,9 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
+        let Some(_ordinary) = self.begin_ordinary_screen_open() else {
+            return false;
+        };
         if !self
             .current_screen_handler
             .lock()
@@ -8881,6 +9840,9 @@ impl Player {
         if self.is_connectionless_actor() {
             return;
         }
+        let Some(_ordinary) = self.begin_ordinary_screen_open() else {
+            return;
+        };
         if !self
             .current_screen_handler
             .lock()
@@ -8924,6 +9886,8 @@ impl Player {
         self.update_last_action_time();
 
         let (
+            observed_view,
+            worn_before,
             sync_id,
             can_use,
             is_slot_valid,
@@ -8937,10 +9901,26 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            let screen_handler = screen_handler_arc
+            let mut screen_handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+            // A negotiated view has an actual private native projection. A
+            // paid gesture must begin at the same physical state and native
+            // revision that the current client and blocking listeners see.
+            let worn_before = if screen_handler.worn_cargo_session_token().is_some()
+                && i32::from(screen_handler.sync_id()) == packet.sync_id.0
+            {
+                let Some(before) =
+                    screen_handler.worn_click_before(self.as_ref(), packet.revision.0)
+                else {
+                    screen_handler.cancel();
+                    return;
+                };
+                Some(before)
+            } else {
+                None
+            };
             let b = screen_handler.get_behaviour();
             let sync_id = b.sync_id;
             let can_use = screen_handler.can_use(self.as_ref());
@@ -8960,6 +9940,8 @@ impl Player {
             let window_type = screen_handler.window_type();
 
             (
+                screen_handler_arc.clone(),
+                worn_before,
                 sync_id,
                 can_use,
                 is_slot_valid,
@@ -9063,15 +10045,17 @@ impl Player {
         }
 
         let cancel_screen = || {
-            let screen_handler_arc = self
+            let active = self
                 .current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancel();
+            if Arc::ptr_eq(&active, &observed_view) {
+                observed_view
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cancel();
+            }
         };
 
         send_cancellable_blocking! {{
@@ -9214,16 +10198,47 @@ impl Player {
             }
         }
 
+        // Real inventory listeners above may have closed or replaced this
+        // native menu. The same recycled sync number is not the same view;
+        // never let an old event's gesture address the replacement owner.
         let screen_handler_arc = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if !Arc::ptr_eq(&screen_handler_arc, &observed_view) {
+            return;
+        }
+        if sync_id == 0
+            && packet.mode == SlotActionType::Pickup
+            && packet.button == SClickSlot::BUTTON_RIGHT
+            && secondary_inventory::handle(self, slot, packet.revision.0)
+        {
+            return;
+        }
+
+        if slot == 0
+            && worn_before.is_none()
+            && let Some(take) = PAID_CRAFTING_TAKE_HOOK.get()
+            && take(
+                self,
+                &screen_handler_arc,
+                sync_id,
+                packet.revision.0,
+                &packet.mode,
+                i32::from(packet.button),
+            )
+        {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if screen_handler.sync_id() != sync_id {
+        if screen_handler.sync_id() != sync_id
+            || !screen_handler.can_use(self.as_ref())
+            || !screen_handler.is_slot_valid(i32::from(slot))
+        {
             return;
         }
         let not_in_sync = packet.revision.0
@@ -9237,13 +10252,31 @@ impl Player {
         if RECIPE_TAKEN_HOOK.get().is_some() {
             let _ = TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
         }
-        screen_handler.on_slot_click(
-            i32::from(slot),
-            i32::from(packet.button),
-            packet.mode.clone(),
-            self.as_ref(),
-        );
+        let accepted = if let Some(before) = worn_before.as_ref() {
+            screen_handler.on_worn_slot_click(
+                i32::from(slot),
+                i32::from(packet.button),
+                packet.mode.clone(),
+                self.as_ref(),
+                before,
+            )
+        } else {
+            screen_handler.on_slot_click(
+                i32::from(slot),
+                i32::from(packet.button),
+                packet.mode.clone(),
+                self.as_ref(),
+            );
+            true
+        };
         let taken = TAKEN_RECIPES.with(std::cell::RefCell::take);
+        if !accepted {
+            // Refused paid gestures never acknowledge the client's proposed
+            // hashes or publish speculative result/inventory notifications.
+            screen_handler.enable_sync();
+            screen_handler.cancel();
+            return;
+        }
 
         for (key, value) in packet.array_of_changed_slots {
             screen_handler.set_received_hash(key as usize, value);
@@ -9333,10 +10366,16 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
-    /// Swing the hand of the player
+    /// Swing the hand of the player.
     pub fn swing_hand(&self, hand: Hand, all: bool) {
-        if self.is_connectionless_actor() {
-            return;
+        let _ = self.try_swing_hand(hand, all);
+    }
+
+    /// Request a native swing, returning false if there is no client or a policy suppresses it.
+    #[must_use]
+    pub fn try_swing_hand(&self, hand: Hand, all: bool) -> bool {
+        if self.is_connectionless_actor() || !melee_admission::begin_swing(self, hand) {
+            return false;
         }
         let world = self.world();
         let entity_id = self.entity_id();
@@ -9359,6 +10398,7 @@ impl Player {
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
         }
+        true
     }
 
     /// Start using an item (e.g. drawing a bow)
@@ -9602,13 +10642,7 @@ impl Player {
     }
 
     pub fn check_inventory_advancements(&self) {
-        if self.inventory_changed.swap(false, Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            p.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
-            );
-        }
+        self.inventory_changes.publish(self);
     }
 }
 
@@ -10133,7 +11167,7 @@ impl EntityBase for Player {
             .breath_manager
             .air_supply
             .load(Ordering::Relaxed)
-            .clamp(0, super::breath::MAX_AIR);
+            .clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR);
         nbt.put_short("Air", air_supply as i16);
         nbt.put_int("AirSupply", air_supply);
         nbt.put_int(
@@ -10235,6 +11269,22 @@ impl EntityBase for Player {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = cursor;
+        }
+        if let Some(compounds) = nbt.get_list(crate::data::player_server::PAID_CRAFTING_RECOVERY)
+            && compounds.len() <= 9
+            && let Some(stacks) = compounds
+                .iter()
+                .map(|tag| match tag {
+                    NbtTag::Compound(compound) => ItemStack::read_item_stack(compound),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            *self
+                .paid_crafting_recovery
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = stacks;
+            self.recover_paid_crafting_ingredients();
         }
         self.ender_chest_inventory.read_nbt_non_mut(nbt);
         self.living_entity
@@ -10361,9 +11411,10 @@ impl EntityBase for Player {
             .map(i32::from)
             .or_else(|| nbt.get_int("AirSupply"))
         {
-            self.breath_manager
-                .air_supply
-                .store(air.clamp(0, super::breath::MAX_AIR), Ordering::Relaxed);
+            self.breath_manager.air_supply.store(
+                air.clamp(-super::breath::DROWNING_INTERVAL, super::breath::MAX_AIR),
+                Ordering::Relaxed,
+            );
         }
         if let Some(tick) = nbt.get_int("DrowningTick") {
             self.breath_manager.drowning_tick.store(
@@ -10777,11 +11828,8 @@ impl LastSeenMessagesValidator {
         let mut last_seen_entries = Vec::new();
 
         for i in 0..self.last_seen_count {
-            let is_acknowledged = if i / 8 < acknowledged.len() {
-                (acknowledged[i / 8] & (1 << (i % 8))) != 0
-            } else {
-                false
-            };
+            let is_acknowledged =
+                i / 8 < acknowledged.len() && (acknowledged[i / 8] & (1 << (i % 8))) != 0;
 
             let message = self.tracked_messages.get(i).cloned().flatten();
             if is_acknowledged {
@@ -10906,6 +11954,14 @@ impl InventoryPlayer for Player {
 
     fn record_durable_menu_drop(&self, item: &ItemStack) {
         self.record_drop_stats(item);
+    }
+
+    fn record_committed_menu_inventory(
+        &self,
+        before: &pumpkin_inventory::native_menu::PlayerSnapshot,
+        after: &pumpkin_inventory::native_menu::PlayerSnapshot,
+    ) {
+        self.inventory_changes.record_committed(before, after);
     }
 
     fn has_infinite_materials(&self) -> bool {
@@ -11526,9 +12582,6 @@ impl InventoryPlayer for Player {
             crate::entity::player::advancement::trigger::AdvancementTrigger::RecipeUnlocked {
                 recipe_id: key.into_owned(),
             },
-        );
-        self.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::InventoryChanged,
         );
     }
 

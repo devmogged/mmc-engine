@@ -17,17 +17,20 @@
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::recipe_index::{GridSnapshot, MatchedVanilla, VANILLA_CRAFTING_INDEX};
 use super::recipe_provider::{GenericRecipe, RecipeProvider};
 use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
 use crate::crafting::crafting_inventory::CraftingInventory;
 use crate::player::player_inventory::PlayerInventory;
 use crate::screen_handler::{
-    InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+    CraftReceipt, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+    SlotClickEffects,
 };
 use crate::slot::{NormalSlot, Slot};
 
@@ -42,11 +45,9 @@ use pumpkin_data::dye_color::DyeColor;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::{
-    CRAFTING_RECIPE_IDS, CraftingRecipeTypes, RECIPES_CRAFTING, RecipeResultStruct,
-    SpecialCraftingRecipe,
+    CRAFTING_RECIPE_IDS, CraftingRecipeTypes, RecipeResultStruct, SpecialCraftingRecipe,
 };
 use pumpkin_data::screen::WindowType;
-use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
@@ -76,6 +77,27 @@ static CRAFTING_FINISHER: OnceLock<CraftingFinisher> = OnceLock::new();
 /// Installs the process-wide finisher for datapack crafting recipes. Only the first call wins.
 pub fn set_crafting_finisher(finisher: CraftingFinisher) -> bool {
     CRAFTING_FINISHER.set(finisher).is_ok()
+}
+
+/// Disposition for an already matched ordinary native crafting recipe.
+pub enum MatchedPaidCraft {
+    Ordinary,
+    Rejected,
+    Paid,
+}
+
+/// An optional post-match paid preview for the exact native player grid.
+///
+/// The callback sees the ordinary assembled result after its real tags, shape
+/// and exclusions matched. Only `Paid` changes its delivery path.
+pub type MatchedPaidCraftingFinisher =
+    fn(&str, &dyn RecipeInputInventory, &mut RecipeResult) -> MatchedPaidCraft;
+
+static MATCHED_PAID_CRAFTING: OnceLock<MatchedPaidCraftingFinisher> = OnceLock::new();
+
+/// Install the process-wide optional shaped-recipe paid finisher.
+pub fn set_matched_paid_crafting_finisher(finisher: MatchedPaidCraftingFinisher) -> bool {
+    MATCHED_PAID_CRAFTING.set(finisher).is_ok()
 }
 
 /// Matches a registered native serializer against the complete positioned grid.
@@ -136,22 +158,37 @@ fn finish_dynamic(
     inventory: &dyn RecipeInputInventory,
     result: &mut RecipeResult,
 ) -> bool {
-    let (
-        Some(finisher),
-        OwnedCraftingRecipe::Shaped {
-            recipe_id: Some(id),
-            ..
-        }
-        | OwnedCraftingRecipe::Shapeless {
-            recipe_id: Some(id),
-            ..
-        }
-        | OwnedCraftingRecipe::Dye {
-            recipe_id: Some(id),
-            ..
-        },
-    ) = (CRAFTING_FINISHER.get(), recipe)
+    let (OwnedCraftingRecipe::Shaped {
+        recipe_id: Some(id),
+        ..
+    }
+    | OwnedCraftingRecipe::Shapeless {
+        recipe_id: Some(id),
+        ..
+    }
+    | OwnedCraftingRecipe::Dye {
+        recipe_id: Some(id),
+        ..
+    }) = recipe
     else {
+        return true;
+    };
+    if matches!(
+        recipe,
+        OwnedCraftingRecipe::Shaped { .. } | OwnedCraftingRecipe::Shapeless { .. }
+    ) && native_paid_preview_allowed(inventory)
+        && let Some(finish) = MATCHED_PAID_CRAFTING.get()
+    {
+        match finish(id, inventory, result) {
+            MatchedPaidCraft::Ordinary => (),
+            MatchedPaidCraft::Rejected => return false,
+            MatchedPaidCraft::Paid => {
+                result.paid_preview = true;
+                return true;
+            }
+        }
+    }
+    let Some(finisher) = CRAFTING_FINISHER.get() else {
         return true;
     };
     let grid: Vec<_> = (0..inventory.size())
@@ -160,20 +197,46 @@ fn finish_dynamic(
     finisher(id, &grid, result)
 }
 
+thread_local! {
+    static NATIVE_PAID_PREVIEW: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct NativePaidPreview(Option<usize>);
+
+impl NativePaidPreview {
+    fn enter(grid: &dyn RecipeInputInventory, player_owned: bool) -> Self {
+        let address = player_owned.then_some(std::ptr::from_ref(grid).addr());
+        Self(NATIVE_PAID_PREVIEW.replace(address))
+    }
+}
+
+impl Drop for NativePaidPreview {
+    fn drop(&mut self) {
+        NATIVE_PAID_PREVIEW.set(self.0);
+    }
+}
+
+/// Paid previews belong only to this live player's exact native grid; a pure
+/// recipe probe or machine inventory must never gain a claimable result.
+pub fn native_paid_preview_allowed(grid: &dyn RecipeInputInventory) -> bool {
+    NATIVE_PAID_PREVIEW.get() == Some(std::ptr::from_ref(grid).addr())
+}
+
 /// The result slot in a crafting screen.
 pub struct ResultSlot {
     /// The crafting inventory (grid) that provides recipe input.
     pub inventory: Arc<dyn RecipeInputInventory>,
     /// Protocol ID for this slot (assigned by screen handler).
     pub id: AtomicU8,
-    /// The cached result item stack.
-    pub result: Arc<Mutex<ItemStack>>,
+    /// The cached result item and whether it must go through paid extraction.
+    result: Mutex<(ItemStack, bool)>,
     /// Provider for dynamic recipes.
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
     /// A menu-local choice is valid only for the exact grid that was presented
     /// when the player selected it. Never persist an ordinal across grid edits.
     selection: Mutex<Option<CraftingChoice>>,
     recipe_owner: Option<Arc<PlayerInventory>>,
+    native_player_grid: bool,
     /// Zero means either no reliable recipe revision or a cache that must be
     /// regenerated. The server's recipe catalog starts with revision one.
     cached_recipe_revision: AtomicU64,
@@ -222,6 +285,7 @@ pub struct RecipeResult {
     pub assembled_stack: Option<ItemStack>,
     pub remaining_items: Option<Vec<Option<ItemStack>>>,
     explicit_remainders: bool,
+    paid_preview: bool,
 }
 
 impl RecipeResult {
@@ -239,6 +303,7 @@ impl RecipeResult {
             assembled_stack: None,
             remaining_items: None,
             explicit_remainders: false,
+            paid_preview: false,
         }
     }
 
@@ -252,6 +317,7 @@ impl RecipeResult {
             assembled_stack: Some(stack),
             remaining_items,
             explicit_remainders: false,
+            paid_preview: false,
         }
     }
 
@@ -262,6 +328,13 @@ impl RecipeResult {
             explicit_remainders: true,
             ..Self::from_stack(stack, Some(remainders))
         }
+    }
+
+    /// A visible hint, not a stack the ordinary native result slot can deliver.
+    #[must_use]
+    pub const fn into_paid_preview(mut self) -> Self {
+        self.paid_preview = true;
+        self
     }
 
     #[must_use]
@@ -1138,6 +1211,7 @@ fn recipe_matches(
                 assembled_stack: None,
                 remaining_items: None,
                 explicit_remainders: false,
+                paid_preview: false,
             })
         }
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingSpecial(special)) => {
@@ -1395,88 +1469,51 @@ fn excluded_match<'a>(
     result
 }
 
-struct CraftingInputShape {
-    width: usize,
-    height: usize,
-    left: usize,
-    top: usize,
-    count: usize,
-}
-
-fn crafting_input_shape(inventory: &dyn RecipeInputInventory) -> Option<CraftingInputShape> {
-    let inventory_width = inventory.get_width();
-    if inventory_width == 0
-        || inventory.size() == 0
-        || !inventory.size().is_multiple_of(inventory_width)
-    {
-        return None;
-    }
-    let mut count = 0;
-    let mut top_x = 9;
-    let mut top_y = 9;
-    let mut bottom_x = 0;
-    let mut bottom_y = 0;
-    for i in 0..inventory.size() {
-        let x = i % inventory_width;
-        let y = i / inventory_width;
-        if !inventory.get_stack(i).is_empty() {
-            top_x = top_x.min(x);
-            top_y = top_y.min(y);
-            bottom_x = bottom_x.max(x);
-            bottom_y = bottom_y.max(y);
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return None;
-    }
-    Some(CraftingInputShape {
-        width: bottom_x + 1 - top_x,
-        height: bottom_y + 1 - top_y,
-        left: top_x,
-        top: top_y,
-        count,
-    })
-}
-
-/// Enumerates every matching recipe in the same order as ordinary crafting.
-/// Returns the number visited; returning `false` from the callback stops early.
-///
-/// For conflicting recipes the caller can build deterministic alternatives
-/// without independently reimplementing recipe matching. The recipe reference
-/// and its assembled result only live for the synchronous callback. Production
-/// callers should enforce a small limit to avoid unbounded output on malicious
-/// datapacks; this primitive deliberately does not deduplicate different recipe
-/// definitions which happen to produce the same stack.
 pub fn for_each_matching_crafting_recipe(
     inventory: &dyn RecipeInputInventory,
     provider: Option<&dyn RecipeProvider>,
     mut on_match: impl FnMut(GenericRecipe<'_>, RecipeResult) -> bool,
 ) -> usize {
-    let Some(shape) = crafting_input_shape(inventory) else {
+    let grid = GridSnapshot::capture(inventory);
+    if grid.count == 0 {
         return 0;
-    };
+    }
     let mut visited = 0;
 
     let blocked = provider.and_then(RecipeProvider::blocked_vanilla_recipes);
-    for (recipe, id) in RECIPES_CRAFTING.iter().zip(CRAFTING_RECIPE_IDS) {
-        if blocked.as_ref().is_some_and(|ids| ids.contains(id)) {
-            continue;
-        }
-        if let Some(result) = recipe_matches(
-            GenericRecipe::Vanilla(recipe),
-            shape.height,
-            shape.width,
-            shape.left,
-            shape.top,
-            shape.count,
-            inventory,
-        ) {
+    let keep_going = VANILLA_CRAFTING_INDEX.for_each_vanilla(
+        &grid,
+        |raw_idx| {
+            blocked.as_ref().is_some_and(|ids| {
+                CRAFTING_RECIPE_IDS
+                    .get(raw_idx)
+                    .is_some_and(|id| ids.contains(*id))
+            })
+        },
+        |recipe| {
+            recipe_matches(
+                GenericRecipe::Vanilla(recipe),
+                grid.input_height,
+                grid.input_width,
+                grid.top_x,
+                grid.top_y,
+                grid.count,
+                inventory,
+            )
+        },
+        |recipe, matched| {
+            let result = match matched {
+                MatchedVanilla::Simple(res) => {
+                    RecipeResult::simple(res.id.to_string(), res.count, res.components)
+                }
+                MatchedVanilla::Delegate(res) => res,
+            };
             visited += 1;
-            if !on_match(GenericRecipe::Vanilla(recipe), result) {
-                return visited;
-            }
-        }
+            on_match(GenericRecipe::Vanilla(recipe), result)
+        },
+    );
+    if !keep_going {
+        return visited;
     }
 
     if let Some(provider) = provider {
@@ -1499,11 +1536,11 @@ pub fn for_each_matching_crafting_recipe(
         let matches = |recipe: &OwnedCraftingRecipe| {
             recipe_matches(
                 GenericRecipe::Dynamic(recipe),
-                shape.height,
-                shape.width,
-                shape.left,
-                shape.top,
-                shape.count,
+                grid.input_height,
+                grid.input_width,
+                grid.top_x,
+                grid.top_y,
+                grid.count,
                 inventory,
             )
             .is_some()
@@ -1512,11 +1549,11 @@ pub fn for_each_matching_crafting_recipe(
             if let DynamicRecipe::Crafting(crafting) = recipe
                 && let Some(mut result) = recipe_matches(
                     GenericRecipe::Dynamic(crafting),
-                    shape.height,
-                    shape.width,
-                    shape.left,
-                    shape.top,
-                    shape.count,
+                    grid.input_height,
+                    grid.input_width,
+                    grid.top_x,
+                    grid.top_y,
+                    grid.count,
                     inventory,
                 )
                 && (crafting.exclusions().is_empty()
@@ -1543,15 +1580,17 @@ impl ResultSlot {
         Self {
             inventory,
             id: AtomicU8::new(0),
-            result: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
+            result: Mutex::new((ItemStack::EMPTY.clone(), false)),
             recipe_provider: provider,
             selection: Mutex::new(None),
             recipe_owner: None,
+            native_player_grid: false,
             cached_recipe_revision: AtomicU64::new(0),
         }
     }
 
-    fn with_recipe_owner(mut self, owner: Option<&Arc<PlayerInventory>>) -> Self {
+    fn for_player_grid(mut self, owner: Option<&Arc<PlayerInventory>>) -> Self {
+        self.native_player_grid = true;
         self.recipe_owner = owner.cloned();
         self
     }
@@ -1577,7 +1616,19 @@ impl ResultSlot {
         self.result
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
             .clone()
+    }
+
+    fn paid_result(&self) -> bool {
+        self.result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+    }
+
+    pub(crate) fn exposes_paid_result(&self) -> bool {
+        self.native_player_grid && !self.current_result().is_empty() && self.paid_result()
     }
 
     pub(crate) fn grid_snapshot(&self) -> Vec<ItemStack> {
@@ -1601,6 +1652,7 @@ impl ResultSlot {
     }
 
     fn recipe_at(&self, ordinal: usize) -> Option<(Option<String>, RecipeResult)> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let mut current = 0;
         let mut selected = None;
         for_each_matching_crafting_recipe(
@@ -1664,7 +1716,7 @@ impl ResultSlot {
         *self
             .result
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (output, recipe.paid_preview);
         self.cached_recipe_revision
             .store(revision_after.unwrap_or(0), Ordering::Release);
         true
@@ -1767,6 +1819,7 @@ impl ResultSlot {
     }
 
     fn find_preferred_recipe(&self, preferred: &str) -> Option<PreferredRecipe> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let mut first = None;
         let mut matched = None;
         let mut ordinal = 0;
@@ -1790,6 +1843,7 @@ impl ResultSlot {
     }
 
     fn match_recipe(&self) -> Option<RecipeResult> {
+        let _preview = NativePaidPreview::enter(&*self.inventory, self.native_player_grid);
         let grid = self.grid_snapshot();
         let selected = {
             let mut choice = self
@@ -1849,24 +1903,24 @@ impl ResultSlot {
         }
     }
 
-    fn refill_output(&self) -> ItemStack {
+    pub(crate) fn refill_output(&self) -> ItemStack {
         let revision_before = self.recipe_revision();
-        let result = self.match_recipe().map_or_else(
-            || ItemStack::EMPTY.clone(),
-            |matched| matched.to_item_stack(),
+        let (result, paid) = self.match_recipe().map_or_else(
+            || (ItemStack::EMPTY.clone(), false),
+            |matched| (matched.to_item_stack(), matched.paid_preview),
         );
         let revision_after = self.recipe_revision();
         // If recipes changed while matching, refuse the output and force a
         // fresh resolution. Never cache a result from a mixed catalog epoch.
-        let result = if revision_before == revision_after {
-            result
+        let (result, paid) = if revision_before == revision_after {
+            (result, paid)
         } else {
-            ItemStack::EMPTY.clone()
+            (ItemStack::EMPTY.clone(), false)
         };
         *self
             .result
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = result.clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (result.clone(), paid);
         self.cached_recipe_revision.store(
             if revision_before == revision_after {
                 revision_after.unwrap_or(0)
@@ -1888,7 +1942,8 @@ impl Slot for ResultSlot {
         let inputs: Vec<_> = (0..self.inventory.size())
             .map(|i| self.inventory.get_stack(i))
             .collect();
-        player.can_take_recipe_result(&inputs, &self.current_result())
+        let result = self.current_result();
+        !self.paid_result() && player.can_take_recipe_result(&inputs, &result)
     }
 
     fn get_inventory(&self) -> Arc<dyn Inventory> {
@@ -1904,13 +1959,41 @@ impl Slot for ResultSlot {
         self.refill_output();
     }
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
-        player.increment_stat(
-            StatisticCategory::Crafted,
-            stack.item.id as i32,
-            stack.item_count as i32,
-        );
-        player.on_recipe_crafted(stack);
+        self.on_take_item_with_effects(player, stack, &mut SlotClickEffects::Immediate);
+    }
+
+    fn on_take_item_with_effects(
+        &self,
+        player: &dyn InventoryPlayer,
+        stack: &ItemStack,
+        effects: &mut SlotClickEffects<'_>,
+    ) {
+        effects.recipe_taken(player, stack);
         let matched_recipe = self.match_recipe();
+        // A partial shift output may be delivered plus its actual remainder
+        // drop. The native full result, not the accepted prefix, is produced.
+        let mut receipt = effects.is_staged().then(|| {
+            // A conserved paid receipt comes from the exact fresh matched
+            // recipe and its remaining-item function, never an earlier cached
+            // slot preview from another grid or catalog.
+            let output = matched_recipe
+                .as_ref()
+                .map_or_else(|| ItemStack::EMPTY.clone(), RecipeResult::to_item_stack);
+            let exact = matched_recipe
+                .as_ref()
+                .is_some_and(|recipe| !recipe.paid_preview)
+                && !output.is_empty()
+                && output.are_items_and_components_equal(stack)
+                && stack.item_count > 0
+                && stack.item_count <= output.item_count;
+            (
+                CraftReceipt {
+                    consumed: Vec::new(),
+                    produced: vec![output],
+                },
+                exact,
+            )
+        });
         for i in 0..self.inventory.size() {
             let ingredient = self.inventory.get_stack(i);
             if ingredient.is_empty() {
@@ -1920,6 +2003,12 @@ impl Slot for ResultSlot {
                 .as_ref()
                 .and_then(|m| m.remaining_item_for_slot(i, &ingredient))
                 .or_else(|| ingredient.crafting_remainder());
+            if let Some((receipt, _)) = receipt.as_mut() {
+                receipt.consumed.push(ingredient.copy_with_count(1));
+                if let Some(remainder) = &remainder {
+                    receipt.produced.push(remainder.clone());
+                }
+            }
             self.inventory.remove_stack_specific(i, 1);
             let Some(remainder) = remainder else {
                 continue;
@@ -1934,10 +2023,16 @@ impl Slot for ResultSlot {
                 self.inventory.set_stack(i, merged);
             } else {
                 let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
-                    player.drop_item(leftover, false);
+                if !effects
+                    .inventory(player)
+                    .insert_stack_anywhere(&mut leftover)
+                {
+                    effects.drop_item(player, leftover, false);
                 }
             }
+        }
+        if let Some((receipt, exact)) = receipt {
+            effects.record_craft(receipt, exact);
         }
         self.mark_dirty();
     }
@@ -1973,7 +2068,12 @@ impl Slot for ResultSlot {
         count
     }
     fn take_stack(&self, _amount: u8) -> ItemStack {
-        self.current_result()
+        let result = self.current_result();
+        if self.paid_result() {
+            ItemStack::EMPTY.clone()
+        } else {
+            result
+        }
     }
 }
 
@@ -2002,7 +2102,7 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
     ) -> Arc<ResultSlot> {
         let owner = recipe_result_cycling_enabled().then_some(player_inventory);
         let result_slot =
-            Arc::new(ResultSlot::new(crafing_inventory.clone(), provider).with_recipe_owner(owner));
+            Arc::new(ResultSlot::new(crafing_inventory.clone(), provider).for_player_grid(owner));
         self.add_slot(result_slot.clone());
         let width = crafing_inventory.get_width();
         let height = crafing_inventory.get_height();
@@ -2050,6 +2150,16 @@ impl CraftingTableScreenHandler {
         self.result_slot
             .as_ref()
             .map_or_else(Vec::new, |slot| slot.grid_snapshot())
+    }
+
+    /// The exact transient inventory behind a currently payable native result.
+    ///
+    /// The action must still hold this screen and compare the full observed grid.
+    pub fn crafting_payment_input(&self) -> Option<Arc<dyn RecipeInputInventory>> {
+        if !self.result_slot.as_ref()?.exposes_paid_result() {
+            return None;
+        }
+        Some(self.crafting_inventory.clone())
     }
 
     #[must_use]

@@ -62,6 +62,7 @@ pub fn retain_juvenile(mob: &dyn Mob, apply: bool) -> bool {
 
 pub struct AgeableData {
     retention: JuvenileRetention,
+    explicit_growth: AtomicI32,
     pub forced_age: AtomicI32,
     pub forced_age_timer: AtomicI32,
     pub age_locked: AtomicBool,
@@ -72,6 +73,7 @@ impl Default for AgeableData {
     fn default() -> Self {
         Self {
             retention: JuvenileRetention::default(),
+            explicit_growth: AtomicI32::new(0),
             forced_age: AtomicI32::new(0),
             forced_age_timer: AtomicI32::new(0),
             age_locked: AtomicBool::new(false),
@@ -151,7 +153,26 @@ pub trait AgeableMob: Mob {
     }
 
     fn get_age(&self) -> i32 {
-        self.get_mob_entity().living_entity.entity.age.load(Relaxed)
+        let growth = self.get_ageable_data().explicit_growth.load(Relaxed);
+        if growth < 0 {
+            growth
+        } else {
+            self.get_mob_entity().living_entity.entity.age.load(Relaxed)
+        }
+    }
+
+    /// Start an explicitly created juvenile. Adult-only species retain the
+    /// countdown without acquiring the vanilla baby body or tracked bit.
+    fn initialize_juvenile(&self, age: i32) -> bool {
+        if !(BABY_START_AGE..0).contains(&age) {
+            return false;
+        }
+        if self.can_be_a_baby() {
+            self.set_age(age);
+        } else {
+            self.get_ageable_data().explicit_growth.store(age, Relaxed);
+        }
+        true
     }
 
     fn set_age(&self, new_age: i32) {
@@ -302,6 +323,12 @@ pub trait AgeableMob: Mob {
                 self.get_ageable_data().forced_age.load(Relaxed),
             );
             nbt.put_bool("AgeLocked", self.is_age_locked());
+        } else {
+            let age = self.get_ageable_data().explicit_growth.load(Relaxed);
+            if age < 0 {
+                nbt.put_int("Age", age);
+                nbt.put_bool("ModdedMCExplicitGrowth", true);
+            }
         }
     }
 
@@ -313,6 +340,15 @@ pub trait AgeableMob: Mob {
                 .forced_age
                 .store(nbt.get_int("ForcedAge").unwrap_or(0), Relaxed);
             self.set_age_locked(nbt.get_bool("AgeLocked").unwrap_or(false));
+        } else {
+            let age = nbt
+                .get_int("Age")
+                .filter(|age| {
+                    (BABY_START_AGE..0).contains(age)
+                        && nbt.get_bool("ModdedMCExplicitGrowth").unwrap_or(false)
+                })
+                .unwrap_or(0);
+            self.get_ageable_data().explicit_growth.store(age, Relaxed);
         }
     }
 
@@ -322,6 +358,12 @@ pub trait AgeableMob: Mob {
 
     fn ageable_ai_step(&self) {
         self.tick_age_lock_particle_timer();
+        let explicit = &self.get_ageable_data().explicit_growth;
+        let age = explicit.load(Relaxed);
+        if age < 0 {
+            explicit.store(age + 1, Relaxed);
+            return;
+        }
         if self.can_age_up() {
             let age = self.get_age() + 1;
             self.set_age(age);

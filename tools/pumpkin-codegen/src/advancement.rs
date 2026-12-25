@@ -44,12 +44,7 @@ pub struct AdvancementDisplay {
 }
 
 fn as_translate(text: &TextComponent) -> TokenStream {
-    let Translate {
-        translate,
-        bedrock_translate: _,
-        with: _,
-    } = text.0.content.as_ref()
-    else {
+    let Translate { translate, .. } = text.0.content.as_ref() else {
         panic!("expected a translatable text component for advancement display")
     };
     quote! { #translate }
@@ -1336,7 +1331,15 @@ fn generate_condition_tokens(trigger: &str, val: &serde_json::Value) -> TokenStr
         }
         "minecraft:recipe_crafted" => {
             let r = val.get("recipes").and_then(|v| v.as_str()).unwrap_or("");
-            quote! { AdvancementCondition::RecipeCrafted(#r) }
+            let constrained = val.get("player").is_some()
+                || val.get("ingredients").is_some_and(|ingredients| {
+                    !matches!(ingredients, serde_json::Value::Array(items) if items.is_empty())
+                });
+            if constrained {
+                quote! { AdvancementCondition::RecipeCraftedWithContext(#r) }
+            } else {
+                quote! { AdvancementCondition::RecipeCrafted(#r) }
+            }
         }
         "minecraft:inventory_changed" => {
             if let Some(arr) = val.get("items").and_then(|i| i.as_array())
@@ -2230,7 +2233,7 @@ pub(crate) fn build() -> TokenStream {
         use crate::item_stack::ItemStack;
         use pumpkin_util::identifier::Identifier;
         use pumpkin_util::text::TextComponent;
-        use pumpkin_util::text::{color::Color, hover::HoverEvent, style::Style};
+        use pumpkin_util::text::{color::Color, hover::HoverEvent};
         use std::borrow::Cow;
         use std::collections::BTreeMap;
         use std::fmt::Display;
@@ -2315,8 +2318,11 @@ pub(crate) fn build() -> TokenStream {
             let pool: &'static str = Box::leak(pool_str.into_boxed_str());
 
             let mut slots: Vec<Option<Advancement>> = vec![None; #capacity];
+            let memberships = take_mob_advancement_memberships();
             for (idx, adv) in &STATIC_ADVANCEMENTS {
-                slots[usize::from(*idx)] = Some(adv.clone());
+                let mut adv = adv.clone();
+                extend_mob_advancement(&mut adv, &memberships);
+                slots[usize::from(*idx)] = Some(adv);
             }
 
             let mut req_strs: Vec<&'static str> = Vec::new();
@@ -2439,10 +2445,12 @@ pub(crate) fn build() -> TokenStream {
             pub fn option_name(&self) -> Option<TextComponent> {
                 match self.display {
                     Some(display) => {
-                        let mut over = display.get_title();
                         let color = Color::Named(display.frame_type.get_color());
-                        *over.0.style = Style::default().color(color);
-                        over = over.add_text("\n").add_child(display.get_description());
+                        let over = display
+                            .get_title()
+                            .color(color)
+                            .add_text("\n")
+                            .add_child(display.get_description());
                         let mut text = display.get_title();
                         text.0.style.hover_event = Some(HoverEvent::show_text(over));
                         Some(text.wrap_in_square_brackets().color(color))

@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+# Keep writing region groups that pre-codec-4 servers can read. Both readers remain available.
+pump-legacy-group-writes = []
 default = ["gametest"]
 gametest = ["pumpkin-data/test_instance"]
 

@@ -8,6 +8,7 @@ use arc_swap::ArcSwap;
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
+use pumpkin_data::chunk_view_lut::MAX_VIEW_DISTANCE;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::client::CSetActorMotion;
@@ -397,6 +398,32 @@ impl TrackedEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(uuid)
+    }
+
+    /// Visits every player currently tracking this entity under a single read lock,
+    /// returning immediately via a relaxed atomic load when there are no viewers.
+    pub fn for_each_viewer(&self, mut f: impl FnMut(Uuid, &Arc<Player>)) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
+        let seen_by = self
+            .seen_by
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*seen_by {
+            SeenBy::Empty => {}
+            SeenBy::One(id, player) => f(*id, player),
+            SeenBy::Small(entries) => {
+                for (id, player) in entries {
+                    f(*id, player);
+                }
+            }
+            SeenBy::Large(map) => {
+                for (id, player) in map.iter() {
+                    f(*id, player);
+                }
+            }
+        }
     }
 
     /// Send an immediate absolute position and rebase subsequent movement deltas.
@@ -1940,8 +1967,116 @@ impl TrackedEntity {
     }
 }
 
+#[derive(Default)]
+struct EntityChunkIndex {
+    by_chunk: FxHashMap<Vector2<i32>, Vec<i32>>,
+    entity_slot: FxHashMap<i32, (Vector2<i32>, usize)>,
+}
+
+impl EntityChunkIndex {
+    fn insert(&mut self, entity_id: i32, chunk: Vector2<i32>) {
+        if let Some(&(old_chunk, _)) = self.entity_slot.get(&entity_id) {
+            if old_chunk == chunk {
+                return;
+            }
+            self.remove(entity_id);
+        }
+        let bucket = self.by_chunk.entry(chunk).or_default();
+        let idx = bucket.len();
+        bucket.push(entity_id);
+        self.entity_slot.insert(entity_id, (chunk, idx));
+    }
+
+    fn move_if_tracked(&mut self, entity_id: i32, new_chunk: Vector2<i32>) {
+        let Some(&(old_chunk, _)) = self.entity_slot.get(&entity_id) else {
+            return;
+        };
+        if old_chunk == new_chunk {
+            return;
+        }
+        self.remove(entity_id);
+        let bucket = self.by_chunk.entry(new_chunk).or_default();
+        let idx = bucket.len();
+        bucket.push(entity_id);
+        self.entity_slot.insert(entity_id, (new_chunk, idx));
+    }
+
+    fn remove(&mut self, entity_id: i32) {
+        let Some((chunk, idx)) = self.entity_slot.remove(&entity_id) else {
+            return;
+        };
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_chunk.entry(chunk) {
+            let bucket = entry.get_mut();
+            bucket.swap_remove(idx);
+            if let Some(&swapped_id) = bucket.get(idx)
+                && let Some(slot) = self.entity_slot.get_mut(&swapped_id)
+            {
+                slot.1 = idx;
+            }
+            if bucket.is_empty() {
+                entry.remove();
+            }
+        }
+    }
+
+    fn collect_chunks(&self, chunks: &[Vector2<i32>], exclude_entity_id: i32) -> Vec<i32> {
+        if chunks.len() == 1 {
+            return self
+                .by_chunk
+                .get(&chunks[0])
+                .map(|bucket| {
+                    bucket
+                        .iter()
+                        .copied()
+                        .filter(|&id| id != exclude_entity_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        let mut seen = FxHashSet::default();
+        let mut ids = Vec::new();
+        for &chunk in chunks {
+            if seen.insert(chunk)
+                && let Some(bucket) = self.by_chunk.get(&chunk)
+            {
+                ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+            }
+        }
+        ids
+    }
+
+    fn collect_watched(&self, watched: Cylindrical, exclude_entity_id: i32) -> Vec<i32> {
+        if self.by_chunk.is_empty() || watched.view_distance.get() == 1 {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        if watched.view_distance.get() <= MAX_VIEW_DISTANCE {
+            let offsets = Cylindrical::get_offsets(watched.view_distance.get());
+            if offsets.len() <= self.by_chunk.len() {
+                for &(dx, dz) in offsets {
+                    if let (Some(cx), Some(cz)) = (
+                        watched.center.x.checked_add(i32::from(dx)),
+                        watched.center.y.checked_add(i32::from(dz)),
+                    ) && let Some(bucket) = self.by_chunk.get(&Vector2::new(cx, cz))
+                    {
+                        ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+                    }
+                }
+                return ids;
+            }
+        }
+        for (&chunk, bucket) in &self.by_chunk {
+            if watched.is_within_distance(chunk.x, chunk.y) {
+                ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+            }
+        }
+        ids
+    }
+}
+
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>, FxBuildHasher>,
+    chunk_index: RwLock<EntityChunkIndex>,
     entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
     snapshot_dirty: AtomicBool,
     snapshot_rebuild_lock: Mutex<()>,
@@ -1962,11 +2097,77 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::with_hasher(FxBuildHasher),
+            chunk_index: RwLock::new(EntityChunkIndex::default()),
             entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
             snapshot_dirty: AtomicBool::new(false),
             snapshot_rebuild_lock: Mutex::new(()),
             active_list: Mutex::new(Vec::new()),
             active_scratch: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Keeps the chunk index in sync when an entity crosses a chunk boundary.
+    pub fn on_entity_chunk_changed(&self, entity_id: i32) {
+        let Some(tracked) = self.get_tracked_entity(entity_id) else {
+            return;
+        };
+        let observed_chunk = tracked.entity.get_entity().chunk_pos.load();
+        {
+            let index = self
+                .chunk_index
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            if index
+                .entity_slot
+                .get(&entity_id)
+                .is_none_or(|&(indexed_chunk, _)| indexed_chunk == observed_chunk)
+            {
+                return;
+            }
+        }
+        let mut index = self
+            .chunk_index
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current_chunk = tracked.entity.get_entity().chunk_pos.load();
+        index.move_if_tracked(entity_id, current_chunk);
+    }
+
+    fn insert_tracked(&self, entity_id: i32, tracked: &Arc<TrackedEntity>) {
+        let replaced = match self.entity_map.entry(entity_id) {
+            dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                let mut index = self
+                    .chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let chunk = tracked.entity.get_entity().chunk_pos.load();
+                index.insert(entity_id, chunk);
+                Some(entry.insert(tracked.clone()))
+            }
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                let mut index = self
+                    .chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let chunk = tracked.entity.get_entity().chunk_pos.load();
+                index.insert(entity_id, chunk);
+                entry.insert(tracked.clone());
+                None
+            }
+        };
+        drop(replaced);
+    }
+
+    fn remove_tracked(&self, entity_id: i32) -> Option<Arc<TrackedEntity>> {
+        match self.entity_map.entry(entity_id) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => {
+                self.chunk_index
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(entity_id);
+                Some(entry.remove())
+            }
+            dashmap::mapref::entry::Entry::Vacant(_) => None,
         }
     }
 
@@ -2089,7 +2290,7 @@ impl EntityTracker {
             update_interval,
             track_deltas,
         ));
-        self.entity_map.insert(entity_id, tracked.clone());
+        self.insert_tracked(entity_id, &tracked);
         self.add_active(&tracked);
         self.snapshot_dirty.store(true, Ordering::Release);
 
@@ -2097,19 +2298,26 @@ impl EntityTracker {
         tracked.update_players(players.as_ref(), world);
     }
 
-    /// Must only be called after the player's own `CLogin` packet has been sent.
+    /// Must only be called after the player's own `CLogin` packet has been sent and while
+    /// the player has no existing pairings in this world.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let entity_id = player_arc.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().update_player(player_arc, world);
+        let watched = player_arc.watched_section.load();
+        let ids = self
+            .chunk_index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collect_watched(watched, entity_id);
+        for id in ids {
+            if let Some(tracked) = self.get_tracked_entity(id) {
+                tracked.update_player(player_arc, world);
             }
         }
     }
 
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
-        if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+        if let Some(tracked) = self.remove_tracked(entity.get_entity().entity_id) {
             self.remove_active(&tracked);
             self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
@@ -2138,13 +2346,15 @@ impl EntityTracker {
         if chunks.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id
-                && chunks.contains(&entry.value().entity.get_entity().chunk_pos.load())
-            {
-                entry.value().update_player(player, world);
+        let ids = self
+            .chunk_index
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collect_chunks(chunks, entity_id);
+        for id in ids {
+            if let Some(tracked) = self.get_tracked_entity(id) {
+                tracked.update_player(player, world);
             }
         }
     }
@@ -2157,7 +2367,7 @@ impl EntityTracker {
             }
         }
 
-        if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+        if let Some(tracked) = self.remove_tracked(entity_id) {
             self.remove_active(&tracked);
             self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
@@ -2172,11 +2382,13 @@ impl EntityTracker {
     }
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
-        if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
+        let entity_id = entity.get_entity().entity_id;
+        if let Some(tracked) = self.get_tracked_entity(entity_id) {
             tracked.set_flag(TRACKED_FLAG_SLEEPING, false, Ordering::Release);
-            self.add_active(tracked.value());
+            self.add_active(&tracked);
             let new_pos = entity.get_entity().packed_section_pos.load(Relaxed);
             tracked.last_section_pos.store(new_pos, Relaxed);
+            self.on_entity_chunk_changed(entity_id);
             let players = world.players.load();
             tracked.update_players(players.as_ref(), world);
         }

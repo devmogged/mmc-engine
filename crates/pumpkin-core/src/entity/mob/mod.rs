@@ -60,28 +60,36 @@ use uuid::Uuid;
 
 /// Independent carrier overrides installed by the content embedder.
 pub mod carrier_behavior {
-    pub const EGG_LAYING: u16 = 1;
-    pub const FLUTTER: u16 = 2;
-    pub const CURL: u16 = 4;
-    pub const TICK: u16 = 8;
-    pub const TRAVEL: u16 = 16;
-    pub const REPLACE_TRAVEL: u16 = 32;
-    pub const HOPPING: u16 = 64;
-    pub const ROOSTING: u16 = 128;
-    pub const SLIME: u16 = 256;
-    pub const MOVE_CONTROL: u16 = 512;
-    pub const BURN_IN_DAYLIGHT: u16 = 1024;
-    pub const NO_DAYLIGHT_BURN: u16 = 2048;
+    pub const EGG_LAYING: u32 = 1;
+    pub const FLUTTER: u32 = 2;
+    pub const CURL: u32 = 4;
+    pub const TICK: u32 = 8;
+    pub const TRAVEL: u32 = 16;
+    pub const REPLACE_TRAVEL: u32 = 32;
+    pub const HOPPING: u32 = 64;
+    pub const ROOSTING: u32 = 128;
+    pub const SLIME: u32 = 256;
+    pub const MOVE_CONTROL: u32 = 512;
+    pub const BURN_IN_DAYLIGHT: u32 = 1024;
+    pub const NO_DAYLIGHT_BURN: u32 = 2048;
     /// Use ordinary move control, attribute gravity and living travel even for flying carriers.
-    pub const GROUND_MOVEMENT: u16 = 4096;
+    pub const GROUND_MOVEMENT: u32 = 4096;
     /// Use `LivingEntity` water travel in place of the carrier's water-specific override.
-    pub const WATER_TRAVEL: u16 = 8192;
+    pub const WATER_TRAVEL: u32 = 8192;
     /// Filter this mob's neighbours before living push and cramming checks.
-    pub const PUSH_FILTER: u16 = 16384;
+    pub const PUSH_FILTER: u32 = 16384;
+    /// Keep native AI ownership when this logical vehicle carries a mob.
+    pub const NON_CONTROLLING_MOB_RIDERS: u32 = 32768;
+    /// Modded mob does not directly modify blocks during its tick (contact triggers still checked).
+    pub const NO_BLOCK_WRITES: u32 = 1 << 16;
+    /// Modded mob stays within a local movement margin per tick (no teleportation or explosions).
+    pub const LOCAL_REACH: u32 = 1 << 17;
+    /// Leave the original Witch carrier's hand to its registered logical actor.
+    pub const WITCH_SELF_DRINK: u32 = 1 << 18;
 }
 
 pub struct EmbeddedMobProfile {
-    pub carrier_overrides: u16,
+    pub carrier_overrides: u32,
     pub experience_reward: Option<EmbeddedMobExperience>,
     /// Fluid families whose source surface the kind stands on, as `Mob.canStandOnFluid`.
     pub standing_fluids: &'static [&'static pumpkin_data::fluid::Fluid],
@@ -373,7 +381,7 @@ pub struct MobEntity {
     cold: std::sync::OnceLock<Box<MobCold>>,
     pending_spawn_reason: AtomicCell<Option<spawn::EntitySpawnReason>>,
     mob_flags: AtomicU8,
-    carrier_overrides: AtomicU16,
+    carrier_overrides: std::sync::atomic::AtomicU32,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats
 const DEFAULT_ATTACK_REACH: f64 = 0.828_285_648_512_600_4;
@@ -630,7 +638,7 @@ impl MobEntity {
             cold: std::sync::OnceLock::new(),
             pending_spawn_reason: AtomicCell::new(None),
             mob_flags: AtomicU8::new(0),
-            carrier_overrides: AtomicU16::new(0),
+            carrier_overrides: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -669,7 +677,7 @@ impl MobEntity {
     }
 
     /// Configure transient carrier overrides when a managed mob joins the world.
-    pub fn set_carrier_overrides(&self, flags: u16) {
+    pub fn set_carrier_overrides(&self, flags: u32) {
         let previous = self.carrier_overrides.swap(flags, Relaxed);
         let ground = carrier_behavior::HOPPING | carrier_behavior::GROUND_MOVEMENT;
         if flags & ground != 0 && previous & ground == 0 {
@@ -686,7 +694,7 @@ impl MobEntity {
         }
     }
 
-    pub fn carrier_behavior_disabled(&self, flag: u16) -> bool {
+    pub fn carrier_behavior_disabled(&self, flag: u32) -> bool {
         self.carrier_overrides.load(Relaxed) & flag != 0
     }
 
@@ -1981,7 +1989,18 @@ impl MobEntity {
             return;
         }
 
-        let despawn_distance = f64::from(entity.entity_type.category.despawn_distance);
+        // Only an embedder's named category opts out of the prior carrier rule.
+        let despawn_category = if crate::world::natural_spawner::embedder_categories().is_empty() {
+            entity.entity_type.category
+        } else {
+            let category = crate::world::natural_spawner::spawn_category(mob);
+            if category.id >= crate::world::natural_spawner::FIRST_EMBEDDER_SPAWN_CATEGORY {
+                category
+            } else {
+                entity.entity_type.category
+            }
+        };
+        let despawn_distance = f64::from(despawn_category.despawn_distance);
         if nearest_dist_sq > despawn_distance * despawn_distance {
             mob.get_entity().remove();
             return;
@@ -2546,6 +2565,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_rider_controller(&self, first: Arc<dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
         (!self.get_mob_entity().is_no_ai()
+            && !embedded_profile(self.get_entity()).is_some_and(|profile| {
+                profile.carrier_overrides & carrier_behavior::NON_CONTROLLING_MOB_RIDERS != 0
+            })
             && first.get_mob().is_some()
             && first.can_control_vehicle())
         .then_some(first)
@@ -2718,8 +2740,20 @@ pub trait Mob: EntityBase + Send + Sync {
             }
         }
 
+        // The callback runs outside the equipment lock. A second shearing
+        // attempt or an equipment change can win while it is in flight.
+        let removed = {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(&slot).are_equal(&stack) {
+                return Some(false);
+            }
+            equipment.put(&slot, ItemStack::EMPTY.clone())
+        };
+        living.send_equipment_changes(&[(slot, ItemStack::EMPTY.clone())]);
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
         world.emit_game_event(GameEvent::Unequip.name(), entity.pos.load());
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
@@ -2728,8 +2762,8 @@ pub trait Mob: EntityBase + Send + Sync {
                 source_entity: Some(player.as_ref()),
             },
         );
-        let item_id = stack.item.registry_key.to_string();
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
+        let item_id = removed.item.registry_key.to_string();
+        entity.spawn_at_location_with_offset(removed, super::average_passenger_attachment(self));
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
                 entity_type: format!("minecraft:{}", entity.entity_type.resource_name),
@@ -2834,6 +2868,18 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn conservative_block_read_radius(&self) -> f64 {
         0.0
+    }
+
+    /// Whether an unaudited (conservative) mob can directly modify blocks during its tick
+    /// (excluding standard block-contact triggers like pressure plates and tripwires).
+    fn conservative_writes_blocks(&self) -> bool {
+        true
+    }
+
+    /// Optional tighter physical body margin for an unaudited (conservative) mob
+    /// whose movement stays local (no teleportation or explosions).
+    fn conservative_body_margin(&self) -> Option<f64> {
+        None
     }
 
     fn fluid_jump_velocity(&self) -> f64 {

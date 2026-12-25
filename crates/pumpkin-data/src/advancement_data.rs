@@ -1,3 +1,7 @@
+mod mob_progress;
+pub use mob_progress::{MobAdvancementMembership, register_mob_advancement_membership};
+pub(crate) use mob_progress::{extend_mob_advancement, take_mob_advancement_memberships};
+
 use crate::item_stack::ItemStack;
 use crate::translation::java::{
     CHAT_TYPE_ADVANCEMENT_CHALLENGE, CHAT_TYPE_ADVANCEMENT_GOAL, CHAT_TYPE_ADVANCEMENT_TASK,
@@ -18,6 +22,9 @@ use std::sync::{Arc, OnceLock};
 pub struct AdvancementDisplay {
     pub title: &'static str,
     pub description: &'static str,
+    // Built-ins need only their static translation keys. Datapacks may also supply
+    // complete visual components; both advancement packets and chat read these.
+    display_text: Option<Box<[TextComponent; 2]>>,
     pub item_icon: ItemStack,
     pub frame_type: FrameType,
     pub background_texture: Option<&'static str>,
@@ -31,12 +38,25 @@ pub struct AdvancementDisplay {
 impl AdvancementDisplay {
     #[allow(deprecated)]
     pub fn get_title(&self) -> TextComponent {
-        TextComponent::translate(self.title, [])
+        self.display_text.as_ref().map_or_else(
+            || TextComponent::translate(self.title, []),
+            |text| text[0].clone(),
+        )
     }
 
     #[allow(deprecated)]
     pub fn get_description(&self) -> TextComponent {
-        TextComponent::translate(self.description, [])
+        self.display_text.as_ref().map_or_else(
+            || TextComponent::translate(self.description, []),
+            |text| text[1].clone(),
+        )
+    }
+
+    /// Retains a datapack's authored labels in addition to the legacy plain key fields.
+    #[must_use]
+    pub fn with_display_text(mut self, title: TextComponent, description: TextComponent) -> Self {
+        self.display_text = Some(Box::new([title, description]));
+        self
     }
 
     pub fn has_background(&self) -> bool {
@@ -58,6 +78,7 @@ impl AdvancementDisplay {
         Self {
             title,
             description,
+            display_text: None,
             frame_type,
             item_icon,
             background_texture,
@@ -286,6 +307,7 @@ pub enum AdvancementCondition {
     InventoryChangedTag(&'static str),
     RecipeUnlocked(&'static str),
     RecipeCrafted(&'static str),
+    RecipeCraftedWithContext(&'static str),
     PlayerGeneratesContainerLoot(&'static str),
     ChangedDimension(&'static ChangedDimensionCondition),
     ConsumeItem(&'static ItemCondition),

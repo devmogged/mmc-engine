@@ -45,6 +45,7 @@ pub struct CreeperEntity {
     pub explosion_radius: AtomicI32,
     pub ignited: AtomicBool,
     pub charged: AtomicBool,
+    charged_head_paid: AtomicBool,
 }
 
 impl CreeperEntity {
@@ -59,6 +60,7 @@ impl CreeperEntity {
             explosion_radius: AtomicI32::new(DEFAULT_EXPLOSION_RADIUS),
             ignited: AtomicBool::new(false),
             charged: AtomicBool::new(false),
+            charged_head_paid: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(entity);
         let mob_weak: Weak<dyn Mob> = {
@@ -92,6 +94,20 @@ impl CreeperEntity {
         mob_arc
     }
 
+    /// A real powered Creeper can pay one inherent head over its whole blast.
+    /// Ineligible deaths and ordinary Creepers never consume the allowance.
+    pub fn claim_explosion_head(&self, victim: &dyn EntityBase) -> Option<ItemStack> {
+        if !self.is_charged() || crate::entity::named_entity::type_name(self.get_entity()).is_some()
+        {
+            return None;
+        }
+        let head = charged_creeper_head(victim)?;
+        self.charged_head_paid
+            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+            .ok()?;
+        Some(head)
+    }
+
     pub fn set_fuse_speed(&self, speed: i32) {
         self.fuse_speed.store(speed, Ordering::Relaxed);
         self.mob_entity
@@ -123,6 +139,32 @@ impl CreeperEntity {
         // TODO: spawn area effect cloud with potion effects
         entity.remove();
     }
+}
+
+/// Inherent custom mob-head payout under a charged Creeper death source.
+///
+/// This does not reroll loot, equipment, or experience. A registered native
+/// actor uses its own logical identity, not the head of its vanilla carrier.
+pub fn charged_creeper_head(victim: &dyn EntityBase) -> Option<ItemStack> {
+    victim.get_mob()?;
+    let entity = victim.get_entity();
+    if crate::entity::named_entity::type_name(entity).is_some() {
+        return None;
+    }
+    Some(ItemStack::new(1, head_for_kind(entity.entity_type)?))
+}
+
+fn head_for_kind(kind: &EntityType) -> Option<&'static Item> {
+    const HEADS: [(&EntityType, &Item); 5] = [
+        (&EntityType::CREEPER, &Item::CREEPER_HEAD),
+        (&EntityType::SKELETON, &Item::SKELETON_SKULL),
+        (&EntityType::WITHER_SKELETON, &Item::WITHER_SKELETON_SKULL),
+        (&EntityType::ZOMBIE, &Item::ZOMBIE_HEAD),
+        (&EntityType::PIGLIN, &Item::PIGLIN_HEAD),
+    ];
+    HEADS
+        .into_iter()
+        .find_map(|(eligible, item)| (eligible == kind).then_some(item))
 }
 
 impl Mob for CreeperEntity {

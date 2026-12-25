@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::item::registry::credit_ordinary_use;
 
 /// Vanilla `ServerPlayerGameMode.handleBlockBreakAction` accepts a finished dig once the
 /// break progress reaches 0.7, so a client finish that arrives a little early still counts.
@@ -88,9 +89,9 @@ impl JavaClient {
                     // TODO: Config
                     if gamemode == GameMode::Creative {
                         // Block break & play sound
-                        let new_state = world.break_block(
+                        let new_state = world.mine_player_block(
                             &position,
-                            Some(player),
+                            player,
                             BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
                         );
                         if new_state.is_some() {
@@ -120,7 +121,7 @@ impl JavaClient {
                             } else {
                                 BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
                             };
-                            let new_state = world.break_block(&position, Some(player), flags);
+                            let new_state = world.mine_player_block(&position, player, flags);
                             if new_state.is_some() {
                                 server.block_registry.broken(
                                     &world,
@@ -135,7 +136,7 @@ impl JavaClient {
                                     player.add_exhaustion(MINE_BLOCK_EXHAUSTION);
                                 }
                                 let item_id = player.inventory().held_item().item.id;
-                                player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
+                                credit_ordinary_use(player, item_id);
                                 player.increment_stat(
                                     StatisticCategory::Mined,
                                     block.id.as_u16() as i32,

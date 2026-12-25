@@ -12,6 +12,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 pub struct CUpdateTagsPlay<'a> {
     pub tags: &'a [pumpkin_data::tag::RegistryKey],
+    effect_update: Option<&'a std::collections::BTreeMap<String, Vec<u16>>>,
 }
 
 impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
@@ -55,7 +56,19 @@ impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
 impl<'a> CUpdateTagsPlay<'a> {
     #[must_use]
     pub const fn new(tags: &'a [RegistryKey]) -> Self {
-        Self { tags }
+        Self {
+            tags,
+            effect_update: None,
+        }
+    }
+
+    /// 26.3's client replaces only the registries named in a play tag update.
+    #[must_use]
+    pub const fn mob_effects(sets: &'a std::collections::BTreeMap<String, Vec<u16>>) -> Self {
+        Self {
+            tags: &[],
+            effect_update: Some(sets),
+        }
     }
 }
 
@@ -65,6 +78,12 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
         mut write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
+        if let Some(sets) = self.effect_update
+            && *version == JavaMinecraftVersion::V_26_3
+        {
+            write.write_var_int(&VarInt(1))?;
+            return crate::java::client::config::write_mob_effect_tags(write, sets);
+        }
         if version < &JavaMinecraftVersion::V_1_13 {
             return Ok(());
         }

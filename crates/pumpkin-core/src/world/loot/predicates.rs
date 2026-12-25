@@ -386,7 +386,7 @@ pub(super) fn json_to_nbt(value: &Value) -> Option<NbtTag> {
         Value::String(value) => NbtTag::String(value.clone().into()),
         Value::Number(value) => {
             if let Some(value) = value.as_i64() {
-                i32::try_from(value).map_or_else(|_| NbtTag::Long(value), NbtTag::Int)
+                i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int)
             } else if value.is_f64() {
                 NbtTag::Double(value.as_f64()?)
             } else {
@@ -519,7 +519,7 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                                 .find(|property| property.key_str() == key)
                                 .map(pumpkin_data::Property::value_str)
                         },
-                        |registered| registered.properties.get(key).map(String::as_str),
+                        |registered| registered.properties.get(key),
                     );
                     actual.is_some_and(|actual| {
                         if let Some(expected) = expected.as_str() {
@@ -679,13 +679,7 @@ fn match_enchantments(tool: &ItemStack, requirements: &Value, stored: bool) -> b
     };
 
     requirements.as_array().map_or_else(
-        || {
-            if requirements.is_object() {
-                check_requirement(requirements)
-            } else {
-                false
-            }
-        },
+        || requirements.is_object() && check_requirement(requirements),
         |req_array| req_array.iter().all(check_requirement),
     )
 }

@@ -271,6 +271,71 @@ impl<'a> MultiNoiseSampler<'a> {
         }
     }
 
+    /// Samples the 5 horizontal climate axes with `depth = 0` when all 5 are Y-invariant.
+    ///
+    /// Returns `None` if any non-depth axis depends on `y` (for example in the Nether).
+    pub fn sample_surface_zero_depth(
+        &mut self,
+        biome_x: i32,
+        biome_z: i32,
+    ) -> Option<NoiseValuePoint> {
+        let temperature_idx = self.temperature;
+        let humidity_idx = self.humidity;
+        let continentalness_idx = self.continentalness;
+        let erosion_idx = self.erosion;
+        let ridges_idx = self.ridges;
+        let proto_stack = &self.base.full_component_stack;
+
+        if ![
+            temperature_idx,
+            humidity_idx,
+            continentalness_idx,
+            erosion_idx,
+            ridges_idx,
+        ]
+        .into_iter()
+        .all(|idx| proto_is_y_invariant(proto_stack, idx))
+        {
+            return None;
+        }
+        let component_stack = self.ensure_stack();
+
+        let pos = Vector3::new(
+            biome_coords::to_block(biome_x),
+            0,
+            biome_coords::to_block(biome_z),
+        );
+        let temperature = ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut component_stack[..=temperature_idx],
+            &pos,
+        );
+        let humidity = ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut component_stack[..=humidity_idx],
+            &pos,
+        );
+        let continentalness = ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut component_stack[..=continentalness_idx],
+            &pos,
+        );
+        let erosion = ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut component_stack[..=erosion_idx],
+            &pos,
+        );
+        let weirdness = ChunkNoiseFunctionComponent::sample_from_stack(
+            &mut component_stack[..=ridges_idx],
+            &pos,
+        );
+
+        Some(NoiseValuePoint {
+            temperature: to_long(temperature),
+            humidity: to_long(humidity),
+            continentalness: to_long(continentalness),
+            erosion: to_long(erosion),
+            depth: 0,
+            weirdness: to_long(weirdness),
+        })
+    }
+
     pub fn sample_erosion(&mut self, block_x: i32, block_y: i32, block_z: i32) -> f32 {
         let pos = Vector3::new(block_x, block_y, block_z);
         let erosion_idx = self.erosion;

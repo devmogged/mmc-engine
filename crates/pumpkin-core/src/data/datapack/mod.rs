@@ -18,7 +18,7 @@ pub mod test_loader;
 pub mod trade_loader;
 pub mod virtual_pack;
 
-pub use virtual_pack::DatapackArchive;
+pub use virtual_pack::{DatapackArchive, DatapackLoadMemo};
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -288,6 +288,28 @@ impl Drop for FunctionChainGuard {
 #[must_use]
 pub fn is_nested_function_call() -> bool {
     FUNCTION_CHAIN_DEPTH.with(Cell::get) > 0
+}
+
+fn effect_tag_contains(
+    tags: &HashMap<String, tag_loader::DynamicTagEntry>,
+    tag: &str,
+    effect: &pumpkin_data::effect::StatusEffect,
+    depth: u8,
+) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    let name = (!tag.contains(':')).then(|| format!("minecraft:{tag}"));
+    let Some(tag) = tags.get(name.as_deref().unwrap_or(tag)) else {
+        return false;
+    };
+    tag.operations().fold(false, |present, (value, remove)| {
+        let matches = value.strip_prefix('#').map_or_else(
+            || crate::entity::effect::resolve_status_effect(value) == Some(effect),
+            |nested| effect_tag_contains(tags, nested, effect, depth + 1),
+        );
+        if matches { !remove } else { present }
+    })
 }
 
 impl Default for DatapackManager {
@@ -673,27 +695,6 @@ impl DatapackManager {
         tag: &str,
         effect: &pumpkin_data::effect::StatusEffect,
     ) -> bool {
-        fn contains(
-            tags: &HashMap<String, tag_loader::DynamicTagEntry>,
-            tag: &str,
-            effect: &pumpkin_data::effect::StatusEffect,
-            depth: u8,
-        ) -> bool {
-            if depth > 32 {
-                return false;
-            }
-            let name = (!tag.contains(':')).then(|| format!("minecraft:{tag}"));
-            let Some(tag) = tags.get(name.as_deref().unwrap_or(tag)) else {
-                return false;
-            };
-            tag.operations().fold(false, |present, (value, remove)| {
-                let matches = value.strip_prefix('#').map_or_else(
-                    || crate::entity::effect::resolve_status_effect(value) == Some(effect),
-                    |nested| contains(tags, nested, effect, depth + 1),
-                );
-                if matches { !remove } else { present }
-            })
-        }
         let tags = self
             .tags
             .read()
@@ -701,7 +702,39 @@ impl DatapackManager {
         let Some(tags) = tags.get("mob_effect") else {
             return false;
         };
-        contains(tags, tag, effect, 0)
+        effect_tag_contains(tags, tag, effect, 0)
+    }
+
+    /// Stock 26.3 only knows the built-in effect registry. Keep empty tag names;
+    /// never send internal IDs for a server-only registered effect.
+    pub(crate) fn network_mob_effect_tags(&self) -> std::collections::BTreeMap<String, Vec<u16>> {
+        use pumpkin_data::effect::StatusEffect;
+        let tags = self
+            .tags
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(tags) = tags.get("mob_effect") else {
+            return std::collections::BTreeMap::new();
+        };
+        let holders: std::collections::BTreeMap<_, _> = tags
+            .values()
+            .flat_map(|tag| &tag.values)
+            .filter_map(|name| {
+                StatusEffect::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+            })
+            .map(|effect| (u16::from(effect.id), effect))
+            .collect();
+        tags.keys()
+            .map(|name| {
+                let ids = holders
+                    .iter()
+                    .filter_map(|(&id, &effect)| {
+                        effect_tag_contains(tags, name, effect, 0).then_some(id)
+                    })
+                    .collect();
+                (name.clone(), ids)
+            })
+            .collect()
     }
 
     #[must_use]
@@ -2364,15 +2397,121 @@ fn merge_tag_entry(
     );
 }
 
+fn pin_builtin_archives(packs: &mut [(String, BuiltinPackSource)]) {
+    let mut memo = DatapackLoadMemo::default();
+    for (_, source) in packs {
+        // The registry lock is already released. Select once before either parsing
+        // path and retain this very same Arc in LoadedDatapack for later reads.
+        if let BuiltinPackSource::Archive(archive) = source
+            && let Some(snapshot) = archive.snapshot_for_load(&mut memo)
+        {
+            *archive = snapshot;
+        }
+    }
+}
+
+#[cfg(test)]
+mod archive_snapshot_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    struct Snapshot(u8);
+
+    impl DatapackArchive for Snapshot {
+        fn paths(&self) -> Vec<String> {
+            vec!["data/fixture/recipe/marked.json".to_owned()]
+        }
+
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            (path == "data/fixture/recipe/marked.json").then_some(vec![self.0])
+        }
+    }
+
+    struct Dynamic(AtomicU8);
+
+    impl DatapackArchive for Dynamic {
+        fn snapshot_for_load(&self, _: &mut DatapackLoadMemo) -> Option<Arc<dyn DatapackArchive>> {
+            Some(Arc::new(Snapshot(self.0.load(Ordering::Relaxed))))
+        }
+
+        fn paths(&self) -> Vec<String> {
+            panic!("parse the pinned snapshot, not the mutable source")
+        }
+
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            panic!("read the pinned snapshot, not the mutable source")
+        }
+    }
+
+    fn archives(packs: &[(String, BuiltinPackSource)]) -> Vec<&Arc<dyn DatapackArchive>> {
+        packs
+            .iter()
+            .map(|(_, source)| match source {
+                BuiltinPackSource::Archive(archive) => archive,
+                BuiltinPackSource::Dir(_) => panic!("expected archive fixture"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shared_inputs_and_misses_are_captured_once_per_load() {
+        let mut memo = DatapackLoadMemo::default();
+        let key = "fixture:shared-config";
+        let miss = "fixture:missing-config";
+        let first = memo.capture_bytes(key, || Some(Arc::from(b"first".as_slice())));
+        assert_eq!(first.as_deref(), Some(b"first".as_slice()));
+        assert!(memo.capture_bytes(miss, || None).is_none());
+        let not_read = || panic!("already captured for this load");
+        let same = memo.capture_bytes(key, not_read);
+        assert!(first.zip(same).is_some_and(|(a, b)| Arc::ptr_eq(&a, &b)));
+        assert!(memo.capture_bytes(miss, not_read).is_none());
+        assert_eq!(
+            DatapackLoadMemo::default()
+                .capture_bytes(key, || Some(Arc::from(b"next".as_slice())))
+                .as_deref(),
+            Some(b"next".as_slice()),
+        );
+    }
+
+    #[test]
+    fn reload_keeps_the_same_archive_for_parse_and_retained_reads() {
+        let rewriting = Arc::new(Dynamic(AtomicU8::new(7)));
+        let unchanged: Arc<dyn DatapackArchive> = Arc::new(Snapshot(42));
+        let registered = [
+            (
+                "dynamic".to_owned(),
+                BuiltinPackSource::Archive(rewriting.clone()),
+            ),
+            (
+                "static".to_owned(),
+                BuiltinPackSource::Archive(unchanged.clone()),
+            ),
+        ];
+        let mut old_generation = registered.clone();
+        pin_builtin_archives(&mut old_generation);
+        let old = archives(&old_generation);
+        assert!(Arc::ptr_eq(old[1], &unchanged));
+        let listed = old[0].read_all();
+        rewriting.0.store(9, Ordering::Relaxed);
+        assert_eq!(old[0].read(&listed[0].0).as_ref(), Some(&listed[0].1));
+        let mut next_generation = registered;
+        pin_builtin_archives(&mut next_generation);
+        let next = archives(&next_generation);
+        assert_eq!(next[0].read(&listed[0].0), Some(vec![9]));
+        assert_eq!(old[0].read(&listed[0].0), Some(vec![7]));
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn load_builtin_datapacks(
     acc: &mut PackContentAccumulators<'_>,
     loaded_packs_vec: &mut Vec<LoadedDatapack>,
 ) {
-    let packs = BUILTIN_DATAPACKS
+    let mut packs = BUILTIN_DATAPACKS
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    pin_builtin_archives(&mut packs);
     if packs.len() <= 1 {
         for (id, source) in packs {
             let (pack_path, archive, description, pack_format, known_packs, counts) = match source {
@@ -3891,6 +4030,46 @@ fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
+
+    #[test]
+    fn client_effect_tags_project_registered_vanilla_holders_and_keep_empty_names() {
+        use pumpkin_data::effect::StatusEffect;
+        let manager = DatapackManager::default();
+        assert!(manager.network_mob_effect_tags().is_empty());
+        {
+            let mut all = manager
+                .tags
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let category = all.entry("mob_effect".into()).or_default();
+            for (name, json) in [
+                (
+                    "camp:base",
+                    r#"{"values":["minecraft:poison","slowness",{"id":"camp:missing","required":false}]}"#,
+                ),
+                (
+                    "camp:parent",
+                    r##"{"values":["#camp:base","minecraft:weakness"],"remove":["minecraft:weakness"]}"##,
+                ),
+                (
+                    "camp:empty",
+                    r#"{"values":[{"id":"camp:none","required":false}]}"#,
+                ),
+            ] {
+                tag_loader::insert_tag_json(name.into(), json, category);
+            }
+        }
+        let sets = manager.network_mob_effect_tags();
+        let mut held = vec![
+            u16::from(StatusEffect::POISON.id),
+            u16::from(StatusEffect::SLOWNESS.id),
+        ];
+        held.sort_unstable();
+        assert_eq!(sets["camp:parent"], held);
+        assert_eq!(sets["camp:base"], held);
+        assert!(sets["camp:empty"].is_empty());
+        assert!(!sets.contains_key("camp:unknown"));
+    }
 
     #[test]
     fn pack_json_bundle_round_trip_and_corrupt_rejection() {

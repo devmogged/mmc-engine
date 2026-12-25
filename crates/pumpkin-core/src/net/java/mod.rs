@@ -59,6 +59,7 @@ pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
 pub(crate) mod compact_chunk;
+pub(crate) mod compact_chunk_v5;
 pub mod handshake;
 pub(crate) mod logical_shapes;
 pub mod login;
@@ -544,6 +545,7 @@ impl JavaClient {
     }
 
     /// Queues the chunks and reports which were sent and why the others were not.
+    #[expect(clippy::too_many_lines)]
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         let player = self.player.load_full();
@@ -566,18 +568,28 @@ impl JavaClient {
 
         let (tx, rx) = oneshot::channel();
         let logical_shapes = self.logical_shapes;
+        let compact_v5 = self.extension_flags & compact_chunk_v5::CAPABILITY_V5 != 0;
         let compact_chunks = self.extension_flags & compact_chunk::CAPABILITY != 0;
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut shapes = Vec::new();
-                if compact_chunks {
-                    match compact_chunk::serialize_compact_chunk_packet(
-                        &chunk,
-                        CURRENT_MC_VERSION,
-                        logical_shapes.then_some(&mut shapes),
-                    ) {
+                if compact_v5 || compact_chunks {
+                    let encoded = if compact_v5 {
+                        compact_chunk_v5::serialize_compact_chunk_packet_v5(
+                            &chunk,
+                            CURRENT_MC_VERSION,
+                            logical_shapes.then_some(&mut shapes),
+                        )
+                    } else {
+                        compact_chunk::serialize_compact_chunk_packet(
+                            &chunk,
+                            CURRENT_MC_VERSION,
+                            logical_shapes.then_some(&mut shapes),
+                        )
+                    };
+                    match encoded {
                         Ok(buf) => serialized.push((pos, Some((Bytes::from(buf), shapes)))),
                         Err(err) => {
                             error!("Failed to write compact chunk data: {err:?}");
@@ -1395,8 +1407,8 @@ impl JavaClient {
                 self.handle_cookie_response(&SPCookieResponse::read(&mut payload, &version)?);
             }
             id if id == SCloseContainer::to_id(version) => {
-                let _ = SCloseContainer::read(&mut payload, &version)?;
-                self.handle_close_container(player);
+                let packet = SCloseContainer::read(&mut payload, &version)?;
+                self.handle_close_container(player, &packet);
             }
             id if id == SChunkBatch::to_id(version) => {
                 self.handle_chunk_batch(player, &SChunkBatch::read(&mut payload, &version)?);

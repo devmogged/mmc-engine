@@ -4,6 +4,7 @@ pub mod command_block;
 pub(crate) mod container;
 mod furnace;
 mod hopper;
+pub mod mounted;
 mod new_behavior;
 mod old_behavior;
 mod rideable;
@@ -37,6 +38,10 @@ use crate::entity::{Entity, EntityBase, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use behavior::MinecartBehavior;
+pub use behavior::{
+    NativeRailAxis, NativeRailHooks, NativeRailPass, install_native_rail_hooks,
+    registered_rail_axis,
+};
 use chest::ChestMinecart;
 use command_block::CommandBlockMinecart;
 use container::MinecartInventory;
@@ -71,6 +76,15 @@ static NATIVE_MINECART_HOOKS: OnceLock<NativeMinecartHooks> = OnceLock::new();
 /// Install the host's native minecart behavior once during startup.
 pub fn install_native_minecart_hooks(hooks: NativeMinecartHooks) -> bool {
     NATIVE_MINECART_HOOKS.set(hooks).is_ok()
+}
+
+/// Narrow server hook before an otherwise admitted ordinary rideable cart is removed by damage.
+pub type NativeCartPreDestroy = fn(&AbstractMinecart) -> bool;
+static NATIVE_CART_PRE_DESTROY: OnceLock<NativeCartPreDestroy> = OnceLock::new();
+
+/// Install the optional marked-cart release handler at host startup.
+pub fn install_native_cart_pre_destroy(hook: NativeCartPreDestroy) -> bool {
+    NATIVE_CART_PRE_DESTROY.set(hook).is_ok()
 }
 
 /// Every `AbstractMinecart` subclass.
@@ -561,6 +575,11 @@ impl AbstractMinecart {
         }
     }
 
+    fn prepare_native_cart_removal(&self) -> bool {
+        !matches!(self.kind, MinecartKind::Rideable(_))
+            || NATIVE_CART_PRE_DESTROY.get().is_none_or(|hook| hook(self))
+    }
+
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
     fn destroy(
         &self,
@@ -584,6 +603,7 @@ impl AbstractMinecart {
         // `destroy(level, dropItem)`
         if !self.vehicle.destroy_event_allows(source)
             || !self.private_break(*damage_type, source, cause)
+            || !self.prepare_native_cart_removal()
         {
             return;
         }
@@ -791,12 +811,11 @@ impl EntityBase for AbstractMinecart {
     /// Vanilla `AbstractMinecart.getBlockSpeedFactor`: rails never slow a cart.
     fn get_block_speed_factor(&self) -> f32 {
         let entity = &self.vehicle.entity;
-        if entity
+        let (block, state) = entity
             .world
             .load()
-            .get_block(&entity.block_pos.load())
-            .has_tag(&tag::Block::MINECRAFT_RAILS)
-        {
+            .get_block_and_state_id(&entity.block_pos.load());
+        if block.has_tag(&tag::Block::MINECRAFT_RAILS) || registered_rail_axis(state).is_some() {
             1.0
         } else {
             entity.get_block_speed_factor()
@@ -922,6 +941,7 @@ impl EntityBase for AbstractMinecart {
         } else if creative_attacker(cause)
             && self.vehicle.destroy_event_allows(source)
             && self.private_break(damage_type, source, cause)
+            && self.prepare_native_cart_removal()
         {
             // A creative player's projectile discards the cart too (MC-21098).
             self.discard();

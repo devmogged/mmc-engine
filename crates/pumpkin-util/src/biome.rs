@@ -140,6 +140,39 @@ impl Weather {
             modified_temperature
         }
     }
+    #[inline]
+    #[expect(clippy::suboptimal_flops)]
+    pub fn compute_temperature_cached(
+        &self,
+        x: f64,
+        y: i32,
+        z: f64,
+        sea_level: i32,
+        temp_noise_cache: &mut Option<f32>,
+        frozen_warm_cache: &mut Option<bool>,
+    ) -> f32 {
+        let modified_temperature = match self.temperature_modifier {
+            TemperatureModifier::None => self.temperature,
+            TemperatureModifier::Frozen => {
+                let is_warm = *frozen_warm_cache.get_or_insert_with(|| {
+                    let threshold = FROZEN_OCEAN_NOISE.sample(x * 0.05, z * 0.05, false) * 7.0
+                        + FOLIAGE_NOISE.sample(x * 0.2, z * 0.2, false);
+                    threshold < 0.3 && FOLIAGE_NOISE.sample(x * 0.09, z * 0.09, false) < 0.8
+                });
+                if is_warm { 0.2f32 } else { self.temperature }
+            }
+        };
+        let offset_sea_level = sea_level + 17;
+        if y > offset_sea_level {
+            let temperature_noise = *temp_noise_cache.get_or_insert_with(|| {
+                (TEMPERATURE_NOISE.sample(x / 8.0, z / 8.0, false) * 8.0) as f32
+            });
+            modified_temperature
+                - (temperature_noise + y as f32 - offset_sea_level as f32) * 0.05f32 / 40.0f32
+        } else {
+            modified_temperature
+        }
+    }
 
     #[must_use]
     pub fn warm_enough_to_rain(&self, x: i32, y: i32, z: i32, sea_level: i32) -> bool {

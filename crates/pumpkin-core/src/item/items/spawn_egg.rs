@@ -7,7 +7,10 @@ use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn, mark_spawn};
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::item::{ItemBehaviour, ItemMetadata};
-use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::{
+    creature_spawn::{CreatureSpawnEvent, CreatureSpawnReason},
+    entity_spawn::EntitySpawnEvent,
+};
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::data_component::DataComponent;
@@ -30,8 +33,9 @@ use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::math::vector3::{Axis, Vector3};
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::permission::PermissionLvl;
 use pumpkin_util::{Difficulty, Hand};
@@ -326,11 +330,17 @@ pub(crate) fn prepare_egg_mob(
     apply_entity_variant(item, mob.as_ref(), user);
 }
 
+/// Classify an item by the runtime's egg registration, not its name or data.
+#[must_use]
+pub fn is_registered_spawn_egg(item: &Item) -> bool {
+    custom_egg_target(item).is_some() || entity_from_egg(item.id).is_some()
+}
+
 /// Resolve an actual egg, without treating arbitrary items carrying `entity_data` as eggs.
 fn runtime_egg_type(stack: &ItemStack) -> Option<&'static EntityType> {
     if stack.is_empty()
         || stack.item_count > stack.get_max_stack_size()
-        || (custom_egg_target(stack.item).is_none() && entity_from_egg(stack.item.id).is_none())
+        || !is_registered_spawn_egg(stack.item)
     {
         return None;
     }
@@ -344,6 +354,58 @@ fn runtime_egg_type(stack: &ItemStack) -> Option<&'static EntityType> {
         return None;
     }
     Some(ty)
+}
+
+/// Stage one real, ownerless creature from its registered egg.
+///
+/// The caller must pay and publish the native creature; staging alone never
+/// adds it to the world. Refuse external spawn hooks rather than announcing
+/// a creature before its corresponding archive debit is final.
+pub fn stage_mounted_spawn_egg(
+    stack: &ItemStack,
+    world: &Arc<World>,
+    block: BlockPos,
+    align: bool,
+    velocity: Vector3<f64>,
+) -> Option<Arc<dyn EntityBase>> {
+    let ty = runtime_egg_type(stack)?;
+    let server = world.server.upgrade()?;
+    if stack.item_count != 1
+        || !ty.saveable
+        || !world.is_in_build_limit(block)
+        || !world.is_loaded(&block)
+        || is_disallowed_in_peaceful(ty, world)
+        || server.plugin_manager.has_handlers::<CreatureSpawnEvent>()
+        || server.plugin_manager.has_handlers::<EntitySpawnEvent>()
+    {
+        return None;
+    }
+    let mut pos = block.to_f64() + Vector3::new(0.5, f64::from(u8::from(align)), 0.5);
+    let mob = create_spawn_target(ty, egg_kind(stack), world, pos)?;
+    let entity = mob.get_entity();
+    if align {
+        // DISPENSER asks for one downward collision offset, never the extended
+        // downward scan used by an egg clicked on the underside of a block.
+        let shapes =
+            world.loaded_block_collisions(BoundingBox::from_block(&block), mob.as_ref(), |_| {
+                false
+            })?;
+        let (fall, _) = entity
+            .bounding_box
+            .load()
+            .collide_along(Axis::Y, &shapes, -1.0);
+        pos.y += fall;
+        if !world.is_in_build_limit(BlockPos::floored_v(pos)) {
+            return None;
+        }
+        entity.set_pos(pos);
+    }
+    entity.set_rotation(wrap_degrees(world.next_gameplay_float() * 360.0), 0.0);
+    prepare_egg_mob(stack, &mob, world, EntitySpawnReason::Dispenser, None);
+    // Create puts the carrier's movement on the creature after applying egg data.
+    entity.set_velocity(velocity);
+    mob.get_living_entity()?;
+    (entity.is_alive()).then_some(mob)
 }
 
 /// Spawn one creature from a borrowed egg at the given block, without an actor or item debit.

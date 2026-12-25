@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::chunk::format::TerrainInfo;
 use futures::future::join_all;
+#[cfg(test)]
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
@@ -889,7 +891,15 @@ where
     }
 }
 
-type RegionStatuses = [Option<Option<ChunkStatus>>; CHUNK_COUNT];
+type RegionInfo = [Option<Option<TerrainInfo>>; CHUNK_COUNT];
+
+#[derive(Clone, Copy)]
+pub(crate) enum RegionRead {
+    /// Preserve the original all-unknown response on file errors.
+    Status,
+    /// Queued terrain still describes the next save if the file is unreadable.
+    Metadata,
+}
 
 impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
     async fn saved_chunk_timestamp(
@@ -925,26 +935,31 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
         .flatten()
     }
 
-    async fn region_chunk_statuses(
+    async fn region_chunk_info(
         &self,
         folder: &LevelFolder,
         region: Vector2<i32>,
-    ) -> RegionStatuses {
+        read: RegionRead,
+    ) -> RegionInfo {
         let path = ChunkData::file_path(folder, &R::file_name(region));
         let entry = self.entry(region, path);
         let _save = entry.save_lock.lock().await;
-        if entry.open().await.is_err() {
-            return [None; CHUNK_COUNT];
-        }
+        let opened = entry.open().await.is_ok();
         let mut statuses = [None; CHUNK_COUNT];
+        if !opened && matches!(read, RegionRead::Status) {
+            return statuses;
+        }
         {
             let pending = entry
                 .pending
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (&index, chunk) in pending.iter() {
-                statuses[index] = Some(Some(chunk.status));
+                statuses[index] = Some(Some(TerrainInfo::in_memory(chunk.status)));
             }
+        }
+        if !opened {
+            return statuses;
         }
         let reader = entry.clone();
         run_blocking(move || {
@@ -954,27 +969,29 @@ impl<R: RegionFile> ChunkFileManager<R, ChunkData> {
             let state = state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (index, status) in statuses.iter_mut().enumerate() {
-                if status.is_some() {
-                    continue;
-                }
-                let pos = Vector2::new(
-                    region.x * 32 + (index % 32) as i32,
-                    region.y * 32 + (index / 32) as i32,
-                );
-                *status = match state.file.read_chunk_exact(index) {
-                    Ok(None) => Some(None),
-                    Ok(Some(raw)) => R::decode_chunk(raw)
-                        .ok()
-                        .and_then(|bytes| ChunkData::stored_status(&bytes, pos))
-                        .map(Some),
-                    Err(_) => None,
-                };
-            }
+            let indices = statuses
+                .iter()
+                .enumerate()
+                .filter_map(|(index, status)| status.is_none().then_some(index))
+                .collect::<Vec<_>>();
+            state
+                .file
+                .visit_decoded_chunks_exact(&indices, |index, payload| {
+                    let pos = Vector2::new(
+                        region.x * 32 + (index % 32) as i32,
+                        region.y * 32 + (index / 32) as i32,
+                    );
+                    statuses[index] = payload.map_or(Some(None), |bytes| {
+                        ChunkData::stored_info(&bytes, pos).map(Some)
+                    });
+                });
             statuses
         })
         .await
-        .unwrap_or([None; CHUNK_COUNT])
+        .unwrap_or(match read {
+            RegionRead::Metadata => statuses,
+            RegionRead::Status => [None; CHUNK_COUNT],
+        })
     }
 }
 
@@ -997,15 +1014,16 @@ impl LevelFileIO<ChunkData> {
         }
     }
 
-    pub(crate) async fn region_chunk_statuses(
+    pub(crate) async fn region_chunk_info(
         &self,
         folder: &LevelFolder,
         region: Vector2<i32>,
-    ) -> RegionStatuses {
+        read: RegionRead,
+    ) -> RegionInfo {
         match self {
-            Self::Linear(io) => io.region_chunk_statuses(folder, region).await,
-            Self::Anvil(io) => io.region_chunk_statuses(folder, region).await,
-            Self::Pump(io) => io.region_chunk_statuses(folder, region).await,
+            Self::Linear(io) => io.region_chunk_info(folder, region, read).await,
+            Self::Anvil(io) => io.region_chunk_info(folder, region, read).await,
+            Self::Pump(io) => io.region_chunk_info(folder, region, read).await,
         }
     }
 }
@@ -1133,5 +1151,120 @@ where
             Self::Anvil(io) => io.delete_chunk(folder, coord).await,
             Self::Pump(io) => io.delete_chunk(folder, coord).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod region_status_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retained_write_survives_failed_open_and_later_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = LevelFolder {
+            root_folder: root.to_path_buf(),
+            dim_folder: root.to_path_buf(),
+            region_folder: root.join("region"),
+            entities_folder: root.join("entities"),
+            poi_folder: root.join("poi"),
+        };
+        let region = Vector2::new(-1, 1);
+        let pos = Vector2::new(-2, 35);
+        let index = region_chunk_index(pos);
+        let path = folder.region_folder.join(PumpFile::file_name(region));
+        // A directory in place of the region file makes open fail even as root.
+        std::fs::create_dir_all(&path).unwrap();
+        let manager = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        chunk.dirty.store(true, Ordering::Relaxed);
+        assert!(
+            manager
+                .save_chunks(&folder, vec![(pos, chunk)])
+                .await
+                .is_err()
+        );
+
+        let metadata = manager
+            .region_chunk_info(&folder, region, RegionRead::Metadata)
+            .await;
+        assert_eq!(
+            metadata[index],
+            Some(Some(TerrainInfo::in_memory(ChunkStatus::Full)))
+        );
+        assert_eq!(metadata.iter().flatten().count(), 1);
+        let legacy = manager
+            .region_chunk_info(&folder, region, RegionRead::Status)
+            .await;
+        assert!(legacy.iter().all(Option::is_none));
+
+        std::fs::remove_dir(&path).unwrap();
+        manager.flush_all().await.unwrap();
+        let reopened = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let disk = reopened
+            .region_chunk_info(&folder, region, RegionRead::Metadata)
+            .await;
+        assert_eq!(
+            disk[index].unwrap().unwrap().source,
+            crate::chunk::format::TerrainSource::Pump
+        );
+        assert_eq!(disk[index].unwrap().unwrap().status, ChunkStatus::Full);
+    }
+
+    #[tokio::test]
+    async fn queued_pump_write_overrides_saved_status_before_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = LevelFolder {
+            root_folder: root.to_path_buf(),
+            dim_folder: root.to_path_buf(),
+            region_folder: root.join("region"),
+            entities_folder: root.join("entities"),
+            poi_folder: root.join("poi"),
+        };
+        let origin = Vector2::new(0, 0);
+        let writer = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let saved = ChunkData::empty_sync(0, 0);
+        saved.dirty.store(true, Ordering::Relaxed);
+        writer
+            .save_chunk_durable(&folder, origin, saved)
+            .await
+            .unwrap();
+
+        let manager = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        assert_eq!(
+            manager
+                .region_chunk_info(&folder, origin, RegionRead::Metadata)
+                .await[0],
+            Some(Some(TerrainInfo {
+                status: ChunkStatus::Full,
+                source: crate::chunk::format::TerrainSource::Pump,
+                current_version: true,
+            }))
+        );
+        let entry = manager.entry(
+            origin,
+            folder.region_folder.join(PumpFile::file_name(origin)),
+        );
+        let held = entry.save_lock.lock().await;
+        let mut pending = ChunkData::empty(0, 0);
+        pending.status = ChunkStatus::Spawn;
+        pending.dirty.store(true, Ordering::Relaxed);
+        let snapshot = manager.region_chunk_info(&folder, origin, RegionRead::Metadata);
+        tokio::pin!(snapshot);
+        assert!(futures::poll!(&mut snapshot).is_pending());
+        let save = manager.save_chunks(&folder, vec![(origin, Arc::new(pending))]);
+        tokio::pin!(save);
+        assert!(futures::poll!(&mut save).is_pending());
+        drop(held);
+
+        // Tokio's FIFO lock lets the already-queued snapshot acquire first.
+        let pending_snapshot = snapshot.await;
+        assert_eq!(
+            pending_snapshot[0],
+            Some(Some(TerrainInfo::in_memory(ChunkStatus::Spawn)))
+        );
+        assert!(pending_snapshot[1..].iter().all(|s| *s == Some(None)));
+        save.await.unwrap();
     }
 }

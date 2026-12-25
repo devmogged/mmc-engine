@@ -1272,6 +1272,24 @@ mod runtime {
             self,
             mut key: impl FnMut(&str) -> Option<StructureKeys>,
         ) -> Result<StructureSet, String> {
+            if self.structures.is_empty() {
+                return Err("structure set has no structures".into());
+            }
+            // The weighted structure order uses a positive signed i32 random
+            // bound, so reject invalid weights before publishing a registry.
+            let mut total_weight: i32 = 0;
+            for entry in &self.structures {
+                if entry.weight == 0 {
+                    return Err(format!(
+                        "structure {} weight must be positive",
+                        entry.structure
+                    ));
+                }
+                total_weight = i32::try_from(entry.weight)
+                    .ok()
+                    .and_then(|weight| total_weight.checked_add(weight))
+                    .ok_or_else(|| "structure set total weight exceeds i32::MAX".to_owned())?;
+            }
             let placement = self.placement;
             let structures = self
                 .structures
@@ -1284,9 +1302,6 @@ mod runtime {
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            if structures.is_empty() {
-                return Err("structure set has no structures".into());
-            }
             let frequency_reduction_method = placement
                 .frequency_reduction_method
                 .as_deref()

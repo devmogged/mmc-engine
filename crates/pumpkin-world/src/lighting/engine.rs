@@ -525,12 +525,7 @@ impl<P: LightProvider> LightPropagator<P> {
                                 continue;
                             };
                             let p_idx = (p_ly << 8) | (p_lz << 4) | p_lx;
-                            let current_light = match light_sec {
-                                LightContainer::Empty(v) | LightContainer::Uniform(v) => *v,
-                                LightContainer::Full(data) => {
-                                    LightContainer::get_nibble_raw(data, p_idx)
-                                }
-                            };
+                            let current_light = light_sec.get_by_index(p_idx);
                             if current_light <= 1 {
                                 continue;
                             }

@@ -48,6 +48,26 @@ enum RemainderOverride {
 
 static VANILLA_OVERRIDES: OnceLock<RwLock<HashMap<u16, VanillaItemOverrides>>> = OnceLock::new();
 
+type ContainerItemRule = fn(&Item) -> bool;
+static NATIVE_CONTAINER_ITEM_RULE: OnceLock<ContainerItemRule> = OnceLock::new();
+
+/// A content host can restrict newly inserted registered items in native
+/// container items. Existing saved contents remain readable and extractable.
+pub fn install_native_container_item_rule(rule: ContainerItemRule) -> bool {
+    NATIVE_CONTAINER_ITEM_RULE.set(rule).is_ok()
+}
+
+/// Apply the shared admission rule used by a Bundle and a Shulker Box, not
+/// ordinary block inventories. Ordinary vanilla contents keep their fast path.
+#[must_use]
+pub fn fits_inside_container_items(item: &Item) -> bool {
+    !item.has_tag(&crate::tag::Item::MINECRAFT_SHULKER_BOXES)
+        && (item.id < Item::VANILLA_COUNT
+            || NATIVE_CONTAINER_ITEM_RULE
+                .get()
+                .is_none_or(|rule| rule(item)))
+}
+
 pub type ItemComponentPatch = Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>;
 
 static VANILLA_COMPONENT_OVERRIDES: OnceLock<Box<[ItemComponentPatch]>> = OnceLock::new();

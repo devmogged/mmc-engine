@@ -72,6 +72,12 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// Whether an explicitly registered item's completed in-hand drinking uses its template's
+    /// potion effects rather than stack-supplied potion contents. Its use statistic is credited on that same finish, not at right-click.
+    fn fixed_potion_at_hand_finish(&self, _item: u16) -> bool {
+        false
+    }
+
     /// Handles a content item use and replaces the default completion when it returns true.
     fn content_use(
         &self,

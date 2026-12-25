@@ -443,12 +443,7 @@ pub(crate) fn return_walk_path_types_scratch(mut map: FxHashMap<Vector3<i32>, Pa
 
 impl NodeEvaluator for WalkNodeEvaluator {
     fn prepare(&mut self, context: PathfindingContext, mob_data: MobData) {
-        if self.base.nodes.capacity() == 0 {
-            self.base.nodes =
-                crate::entity::ai::pathfinder::node_evaluator::take_eval_nodes_scratch();
-        } else {
-            self.base.nodes.clear();
-        }
+        self.base.prepare_nodes();
         self.base.entity_width = mob_data.get_bb_width();
         self.base.entity_height = mob_data.get_bb_height();
         self.base.entity_depth = mob_data.get_bb_width();

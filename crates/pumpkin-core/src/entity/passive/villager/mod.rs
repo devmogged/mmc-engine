@@ -194,7 +194,9 @@ fn enchanted_book_offer_items(
     use rand::{RngExt, seq::IndexedRandom};
     use std::borrow::Cow;
 
-    let candidates = trade_enchantments(&EnchantmentTag::MINECRAFT_TRADEABLE).collect::<Vec<_>>();
+    let candidates = trade_enchantments(&EnchantmentTag::MINECRAFT_TRADEABLE)
+        .filter(|enchantment| tag_overlay::allows_book_acquisition(enchantment.id))
+        .collect::<Vec<_>>();
     let enchantment = *candidates.choose(rng)?;
     let level = rng.random_range(1..=enchantment.max_level);
     let mut emeralds = 2 + rng.random_range(0..5 + level * 10) + 3 * level;
@@ -687,14 +689,11 @@ impl VillagerEntity {
             &generator,
         )?;
         let server = world.server.upgrade()?;
-        let map_id = server.next_map_id();
-        let map = server.map_manager.create_map(
-            map_id,
-            world.dimension.clone(),
-            target.0.x,
-            target.0.z,
-            2,
-        );
+        let map_id = server.next_map_id()?;
+        let map =
+            server
+                .map_manager
+                .create_map(map_id, &world.dimension, target.0.x, target.0.z, 2);
         map.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .decorations

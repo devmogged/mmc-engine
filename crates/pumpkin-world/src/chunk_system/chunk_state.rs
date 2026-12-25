@@ -215,8 +215,11 @@ impl Chunk {
         let biome_min_y = biome_coords::from_block(dimension.min_y);
         let block_sections = (0..total_sections)
             .map(|section_index| {
-                if let Some(uniform) = proto_chunk.flat_block_map.section_uniform(section_index) {
-                    return BlockPalette::Homogeneous(uniform);
+                if let Some(palette) = proto_chunk
+                    .flat_block_map
+                    .section_as_block_palette(section_index)
+                {
+                    return palette;
                 }
                 BlockPalette::from_fn(|x, y, z| {
                     let y = section_index * BlockPalette::SIZE + y;
@@ -329,16 +332,13 @@ impl Chunk {
             Self::Level(_) => panic!("Cannot upgrade a Level chunk"),
         };
 
-        let proto_chunk = *proto_chunk_box;
+        let mut proto_chunk = *proto_chunk_box;
 
-        let sections = Self::build_level_sections(&proto_chunk, dimension);
+        let early_raw = proto_chunk.save_early_raw();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
-
-        // Move the light data instead of cloning it
-        // By taking ownership of proto_chunk, we can move the light data directly
-        // This prevents keeping duplicate lighting data in memory
-        let mut proto_chunk = proto_chunk;
+        let sections = Self::build_level_sections(&proto_chunk, dimension);
         proto_chunk.ensure_light_initialized();
+        let pending_entities = proto_chunk.take_pending_structure_entities();
         let mut light_data = proto_chunk.light;
         for section in light_data
             .sky_light
@@ -356,6 +356,24 @@ impl Chunk {
             Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
         let mut preserved_tags = NbtCompound::new();
+        // As in Java, entities awaiting the spawn stage live in the terrain
+        // chunk. After spawn the queue is empty and entity storage owns them.
+        if !pending_entities.is_empty() {
+            preserved_tags.put_list(
+                "entities",
+                pending_entities
+                    .into_iter()
+                    .map(pumpkin_nbt::tag::NbtTag::Compound)
+                    .collect(),
+            );
+        }
+        if let Some(early_raw) = early_raw {
+            preserved_tags.put_compound(crate::generation::structure::native::raw::TAG, early_raw);
+        }
+        crate::generation::structure::native::prepared::write_decisions(
+            &mut preserved_tags,
+            &proto_chunk.prepared_decisions,
+        );
         let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
             let collectors = || {
                 proto_chunk
@@ -380,15 +398,21 @@ impl Chunk {
                     )
             };
             let encoded_bounds = crate::chunk::encode_structure_bounds(collectors());
-            if !encoded_bounds.is_empty() {
-                preserved_tags.put_list(crate::chunk::STRUCTURE_BOUNDS_TAG, encoded_bounds);
-            }
-            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
+            let mut bounds = crate::chunk::ChunkStructureBounds::from_vanilla_collectors(
                 proto_chunk.x,
                 proto_chunk.z,
                 collectors(),
             );
-            std::sync::OnceLock::from(bounds)
+            if !encoded_bounds.is_empty() {
+                crate::chunk::ChunkStructureBounds::extend_resolved_custom(
+                    &mut bounds,
+                    proto_chunk.x,
+                    proto_chunk.z,
+                    &encoded_bounds,
+                );
+                preserved_tags.put_list(crate::chunk::STRUCTURE_BOUNDS_TAG, encoded_bounds);
+            }
+            std::sync::OnceLock::from(bounds.into_boxed_slice())
         } else {
             std::sync::OnceLock::new()
         };

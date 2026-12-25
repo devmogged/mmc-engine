@@ -6,6 +6,7 @@ use pumpkin_data::{
     damage::DamageType,
     tag::{self, Taggable},
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 pub struct EndCrystalEntity {
@@ -24,7 +25,7 @@ impl EndCrystalEntity {
             entity,
             has_beam_target: AtomicBool::new(false),
             beam_target: AtomicI64::new(0),
-            show_bottom: AtomicBool::new(false),
+            show_bottom: AtomicBool::new(true),
             invulnerable: AtomicBool::new(false),
         }
     }
@@ -75,6 +76,14 @@ impl EndCrystalEntity {
 }
 
 impl EntityBase for EndCrystalEntity {
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_bool("ShowBottom", self.show_bottom());
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.set_show_bottom(nbt.get_bool("ShowBottom").unwrap_or(true));
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
@@ -96,7 +105,7 @@ impl EntityBase for EndCrystalEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.is_invulnerable() {
+        if self.is_invulnerable() || self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
 

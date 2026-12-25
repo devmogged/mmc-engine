@@ -5,6 +5,7 @@ use crate::generation::biome_coords;
 use crate::generation::generator;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::structure::native::prepared::{PieceId, PreparedInput};
 use crate::world::{BlockAccessor, WorldPortalExt};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::biome::Biome;
@@ -23,6 +24,7 @@ pub struct Cache {
     pub size: i32,
     pub chunks: Vec<Chunk>,
     surface_biomes: Option<Box<SurfaceBiomeNeighborhood>>,
+    pub(crate) prepared_floors: Option<rustc_hash::FxHashMap<PieceId, PreparedInput>>,
 }
 
 struct SurfaceBiomePalette {
@@ -272,6 +274,10 @@ impl GenerationCache for Cache {
 
     fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
         Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
+    }
+
+    fn prepared_structure_floor(&self, id: PieceId) -> Option<&PreparedInput> {
+        self.prepared_floors.as_ref()?.get(&id)
     }
 
     fn native_feature_state(&self, pos: &Vector3<i32>) -> Option<BlockStateId> {
@@ -618,6 +624,7 @@ impl Cache {
             size,
             chunks: Vec::with_capacity((size * size) as usize),
             surface_biomes: None,
+            prepared_floors: None,
         }
     }
 
@@ -749,6 +756,7 @@ impl Cache {
                         self.chunks[mid]
                             .get_proto_chunk_mut()
                             .step_to_carvers(noise_gen);
+                        ProtoChunk::prepare_native_structure_reads(self, block_registry, noise_gen);
                     }
                     generator::WorldGenerator::Flat(flat_gen) => {
                         flat_gen.step_to_carvers(self.chunks[mid].get_proto_chunk_mut());
@@ -778,6 +786,7 @@ impl Cache {
                         custom_gen.step_to_features(self, block_registry);
                     }
                 }
+                self.prepared_floors = None;
                 for chunk in &mut self.chunks {
                     if let Chunk::Proto(proto) = chunk {
                         proto.flat_block_map.compact();
@@ -812,10 +821,10 @@ impl Cache {
                 for c in &mut self.chunks {
                     if let Chunk::Proto(proto) = c {
                         for section in &mut proto.light.sky_light {
-                            section.compact();
+                            section.compact_uniform();
                         }
                         for section in &mut proto.light.block_light {
-                            section.compact();
+                            section.compact_uniform();
                         }
                     }
                 }

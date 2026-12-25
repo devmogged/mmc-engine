@@ -32,9 +32,11 @@ use super::{
     post_processing::PostProcessing,
 };
 pub mod anvil;
+mod layered_light;
 pub mod linear;
 pub mod pump;
 pub mod pump_v2;
+mod pump_v3_codec;
 pub(crate) mod zstd;
 
 /// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
@@ -46,6 +48,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     "yPos",
     "zPos",
     "Status",
+    "status",
     "Heightmaps",
     "sections",
     "block_entities",
@@ -324,6 +327,42 @@ where
     })
 }
 
+/// Metadata read without activating or generating a terrain chunk.
+/// Live chunks have no implied save time. PUMP has a versioned binary header,
+/// not the optional NBT fields of a Java terrain record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerrainSource {
+    Memory,
+    Pump,
+    Nbt {
+        has_light_tag: bool,
+        positive_last_update: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerrainInfo {
+    pub status: ChunkStatus,
+    pub source: TerrainSource,
+    pub current_version: bool,
+}
+
+impl TerrainInfo {
+    pub(crate) const fn in_memory(status: ChunkStatus) -> Self {
+        Self {
+            status,
+            source: TerrainSource::Memory,
+            current_version: false,
+        }
+    }
+}
+
+fn nbt_terrain_status(root: &NbtCompound) -> Option<ChunkStatus> {
+    root.get_string("Status")
+        .or_else(|| root.get_string("status"))
+        .and_then(terrain_status)
+}
+
 fn terrain_status(status: &str) -> Option<ChunkStatus> {
     Some(match status.strip_prefix("minecraft:").unwrap_or(status) {
         "empty" => ChunkStatus::Empty,
@@ -531,6 +570,8 @@ fn decode_sections(
         block_sections: RwLock::new(block_palettes.into_boxed_slice()),
         random_tick_sections: RwLock::new(random_tick_sections),
         randomly_ticking_mask,
+        contact_hazard_known: std::sync::atomic::AtomicU64::new(0),
+        contact_hazard_bits: std::sync::atomic::AtomicU64::new(0),
         biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
         min_y,
     };
@@ -629,19 +670,27 @@ impl ChunkData {
         Self::decode(bytes, position, true).map_err(ChunkReadingError::ParsingError)
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[cfg(test)]
     pub(crate) fn stored_status(data: &[u8], pos: Vector2<i32>) -> Option<ChunkStatus> {
+        Self::stored_info(data, pos).map(|info| info.status)
+    }
+
+    pub(crate) fn stored_info(data: &[u8], pos: Vector2<i32>) -> Option<TerrainInfo> {
         if data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
             let mut header = data.get(4..31)?;
-            if header.get_u8() != 1 {
+            if !matches!(header.get_u8(), 1 | 2) {
                 return None;
             }
-            let _data_version = header.get_i32();
+            let data_version = header.get_i32();
             if header.get_i32() != pos.x || header.get_i32() != pos.y {
                 return None;
             }
             let _min_y = header.get_i32();
-            return pump_terrain_status(header.get_u8());
+            return Some(TerrainInfo {
+                status: pump_terrain_status(header.get_u8())?,
+                current_version: data_version >= WORLD_DATA_VERSION,
+                source: TerrainSource::Pump,
+            });
         }
         let mut cursor = std::io::Cursor::new(data);
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
@@ -655,7 +704,16 @@ impl ChunkData {
         if root.get_int("xPos")? != pos.x || root.get_int("zPos")? != pos.y {
             return None;
         }
-        terrain_status(root.get_string("Status")?)
+        Some(TerrainInfo {
+            status: nbt_terrain_status(&root)?,
+            source: TerrainSource::Nbt {
+                has_light_tag: root.get("isLightOn").is_some(),
+                positive_last_update: root.get_long("LastUpdate").is_some_and(|tick| tick > 0),
+            },
+            current_version: root
+                .get_int("DataVersion")
+                .is_some_and(|v| v >= WORLD_DATA_VERSION),
+        })
     }
 
     fn decode(
@@ -717,10 +775,7 @@ impl ChunkData {
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
-        let status = root_tag
-            .get_string("Status")
-            .and_then(terrain_status)
-            .unwrap_or(ChunkStatus::Empty);
+        let status = nbt_terrain_status(&root_tag).unwrap_or(ChunkStatus::Empty);
 
         let post_processing =
             PostProcessing::from_nbt(root_tag.get_list("PostProcessing"), section.count);
@@ -756,9 +811,7 @@ impl ChunkData {
     pub fn internal_to_bytes(&self) -> Bytes {
         use pumpkin_nbt::tag::NbtTag;
 
-        fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
-            light.and_then(LightContainer::full_bytes)
-        }
+        let mut light_scratch = [0u8; LightContainer::ARRAY_SIZE];
 
         let is_light_correct = self
             .light_populated
@@ -885,14 +938,20 @@ impl ChunkData {
             section_comp.put_compound("biomes", b_comp);
 
             // block_light
-            if let Some(light_data) = extract_light_ref(light_lock.block_light.get(i)) {
-                let bytes: Box<[i8]> = light_data.iter().map(|&x| x as i8).collect();
+            if let Some(lc) = light_lock.block_light.get(i)
+                && lc.is_full()
+            {
+                lc.write_nibble_array(&mut light_scratch);
+                let bytes: Box<[i8]> = light_scratch.iter().map(|&x| x as i8).collect();
                 section_comp.put("BlockLight", NbtTag::ByteArray(bytes));
             }
 
             // sky_light
-            if let Some(light_data) = extract_light_ref(light_lock.sky_light.get(i)) {
-                let bytes: Box<[i8]> = light_data.iter().map(|&x| x as i8).collect();
+            if let Some(lc) = light_lock.sky_light.get(i)
+                && lc.is_full()
+            {
+                lc.write_nibble_array(&mut light_scratch);
+                let bytes: Box<[i8]> = light_scratch.iter().map(|&x| x as i8).collect();
                 section_comp.put("SkyLight", NbtTag::ByteArray(bytes));
             }
 
@@ -1084,14 +1143,8 @@ impl ChunkData {
             block_lock[i].write_pump_binary(&mut out);
             biome_lock[i].write_pump_binary(&mut out);
 
-            let bl = light_lock
-                .block_light
-                .get(i)
-                .and_then(LightContainer::full_bytes);
-            let sl = light_lock
-                .sky_light
-                .get(i)
-                .and_then(LightContainer::full_bytes);
+            let bl = light_lock.block_light.get(i).filter(|lc| lc.is_full());
+            let sl = light_lock.sky_light.get(i).filter(|lc| lc.is_full());
             let mut light_flags = 0u8;
             if bl.is_some() {
                 light_flags |= 1;
@@ -1100,11 +1153,14 @@ impl ChunkData {
                 light_flags |= 2;
             }
             out.put_u8(light_flags);
-            if let Some(data) = bl {
-                out.extend_from_slice(data);
+            let mut light_scratch = [0u8; LightContainer::ARRAY_SIZE];
+            if let Some(lc) = bl {
+                lc.write_nibble_array(&mut light_scratch);
+                out.extend_from_slice(&light_scratch);
             }
-            if let Some(data) = sl {
-                out.extend_from_slice(data);
+            if let Some(lc) = sl {
+                lc.write_nibble_array(&mut light_scratch);
+                out.extend_from_slice(&light_scratch);
             }
         }
 
@@ -1312,6 +1368,8 @@ impl ChunkData {
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
+            contact_hazard_known: std::sync::atomic::AtomicU64::new(0),
+            contact_hazard_bits: std::sync::atomic::AtomicU64::new(0),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
         };
@@ -1729,10 +1787,11 @@ pub struct ChunkSectionBlockStates {
 pub enum LightContainer {
     Empty(u8),
     Uniform(u8),
+    Layered(Box<[u8]>),
     Full(Box<[u8; Self::ARRAY_SIZE]>),
 }
 
-const _: () = assert!(std::mem::size_of::<LightContainer>() == 16);
+const _: () = assert!(std::mem::size_of::<LightContainer>() <= 24);
 
 static UNIFORM_LIGHT_BYTES: [[u8; LightContainer::ARRAY_SIZE]; 16] = {
     let mut levels = [[0; LightContainer::ARRAY_SIZE]; 16];
@@ -1765,6 +1824,9 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(&data) {
             return Self::Uniform(level);
         }
+        if let Some(layered) = layered_light::try_encode(&data) {
+            return Self::Layered(layered);
+        }
         match Box::<[u8; Self::ARRAY_SIZE]>::try_from(data) {
             Ok(boxed) => Self::Full(boxed),
             Err(data) => Self::from_bytes(&data),
@@ -1781,14 +1843,16 @@ impl LightContainer {
         if let Some(level) = Self::uniform_level(data) {
             return Self::Uniform(level);
         }
+        if let Some(layered) = layered_light::try_encode(data) {
+            return Self::Layered(layered);
+        }
         let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
         boxed.copy_from_slice(data);
         Self::Full(boxed)
     }
 
     fn uniform_level(data: &[u8]) -> Option<u8> {
-        let byte = data[0];
-        let level = byte & 15;
+        let level = data[0] & 15;
         let uniform = UNIFORM_LIGHT_BYTES[usize::from(level)].as_slice();
         (data == uniform).then_some(level)
     }
@@ -1809,39 +1873,67 @@ impl LightContainer {
         !matches!(self, Self::Empty(_))
     }
 
-    /// Returns the 2048-byte nibble slice for populated (`Uniform` or `Full`) containers,
-    /// or `None` for `Empty`.
-    #[inline]
-    #[must_use]
-    pub fn full_bytes(&self) -> Option<&[u8]> {
+    pub fn write_nibble_array(&self, out: &mut [u8; Self::ARRAY_SIZE]) {
         match self {
-            Self::Empty(_) => None,
-            Self::Uniform(level) => Some(&UNIFORM_LIGHT_BYTES[usize::from(*level)]),
-            Self::Full(data) => Some(data.as_slice()),
+            Self::Empty(level) | Self::Uniform(level) => {
+                out.copy_from_slice(&UNIFORM_LIGHT_BYTES[usize::from(*level)]);
+            }
+            Self::Layered(data) => layered_light::decode(data, out),
+            Self::Full(data) => out.copy_from_slice(data.as_slice()),
         }
     }
 
-    /// Reclaims a heap-allocated `Full` array when all nibbles have returned to a uniform level
-    /// (compacting all-zero back to `Empty(0)` so live light updates emit empty-mask bits).
-    pub fn compact_if_uniform(&mut self) {
-        if let Self::Full(data) = self
-            && let Some(level) = Self::uniform_level(data.as_slice())
-        {
-            if level == 0 {
-                *self = Self::Empty(0);
-            } else {
-                *self = Self::Uniform(level);
+    #[must_use]
+    pub fn to_nibble_vec(&self) -> Vec<u8> {
+        match self {
+            Self::Empty(level) | Self::Uniform(level) => {
+                vec![(*level << 4) | *level; Self::ARRAY_SIZE]
+            }
+            Self::Full(data) => data.to_vec(),
+            Self::Layered(data) => {
+                let mut buf = vec![0u8; Self::ARRAY_SIZE];
+                if let Ok(arr) = <&mut [u8; Self::ARRAY_SIZE]>::try_from(buf.as_mut_slice()) {
+                    layered_light::decode(data, arr);
+                }
+                buf
             }
         }
     }
 
-    /// Returns `true` if every nibble in this section is zero.
+    #[must_use]
+    pub fn has_intermediate_levels(&self) -> bool {
+        match self {
+            Self::Empty(val) | Self::Uniform(val) => *val != 0 && *val != 15,
+            Self::Full(data) => data.iter().any(|&b| b != 0x00 && b != 0xFF),
+            Self::Layered(data) => {
+                let mut buf = [0u8; Self::ARRAY_SIZE];
+                layered_light::decode(data, &mut buf);
+                buf.iter().any(|&b| b != 0x00 && b != 0xFF)
+            }
+        }
+    }
+
+    pub fn compact_if_uniform(&mut self) {
+        if let Self::Full(data) = self {
+            if let Some(level) = Self::uniform_level(data.as_slice()) {
+                *self = if level == 0 {
+                    Self::Empty(0)
+                } else {
+                    Self::Uniform(level)
+                };
+            } else if let Some(layered) = layered_light::try_encode(data.as_slice()) {
+                *self = Self::Layered(layered);
+            }
+        }
+    }
+
     #[inline]
     #[must_use]
     pub fn is_all_zero(&self) -> bool {
         match self {
             Self::Empty(0) | Self::Uniform(0) => true,
             Self::Empty(_) | Self::Uniform(_) => false,
+            Self::Layered(data) => data[..layered_light::HEADER_LEN].iter().all(|&b| b == 0),
             Self::Full(data) => data.iter().all(|&b| b == 0),
         }
     }
@@ -1851,14 +1943,12 @@ impl LightContainer {
         ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
     }
 
-    /// Returns `Some(level)` in O(1) when this container is known to hold a single uniform
-    /// light level (`Empty` or `Uniform`), or `None` for owned buffers.
     #[inline]
     #[must_use]
     pub const fn uniform_value(&self) -> Option<u8> {
         match self {
             Self::Empty(default) | Self::Uniform(default) => Some(*default),
-            Self::Full(_) => None,
+            Self::Layered(_) | Self::Full(_) => None,
         }
     }
 
@@ -1875,11 +1965,29 @@ impl LightContainer {
     }
 
     #[inline]
+    #[must_use]
+    pub fn get_by_index(&self, idx: usize) -> u8 {
+        match self {
+            Self::Empty(default) | Self::Uniform(default) => *default,
+            Self::Layered(data) => layered_light::get_nibble(data, idx),
+            Self::Full(data) => Self::get_nibble_raw(data, idx),
+        }
+    }
+
+    #[inline]
     pub fn as_full_mut(&mut self) -> &mut [u8; Self::ARRAY_SIZE] {
         match self {
             Self::Full(data) => data,
             Self::Empty(default) | Self::Uniform(default) => {
-                let boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
+                *self = Self::Full(Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]));
+                match self {
+                    Self::Full(data) => data,
+                    _ => unreachable!(),
+                }
+            }
+            Self::Layered(data) => {
+                let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+                layered_light::decode(data, &mut boxed);
                 *self = Self::Full(boxed);
                 match self {
                     Self::Full(data) => data,
@@ -1892,39 +2000,27 @@ impl LightContainer {
     #[inline]
     #[must_use]
     pub fn get(&self, x: usize, y: usize, z: usize) -> u8 {
-        match self {
-            Self::Full(data) => {
-                let index = Self::index(x, y, z);
-                let byte_idx = index >> 1;
-                let byte = data[byte_idx];
-                (byte >> (4 * (index & 1))) & 0x0F
-            }
-            Self::Empty(default) | Self::Uniform(default) => *default,
-        }
+        self.get_by_index(Self::index(x, y, z))
     }
 
     #[inline]
     pub fn set(&mut self, x: usize, y: usize, z: usize, value: u8) {
+        let index = Self::index(x, y, z);
         match self {
-            Self::Full(data) => {
-                let index = Self::index(x, y, z);
-                let byte_idx = index >> 1;
-                let shift = 4 * (index & 1);
-                let mask = 0x0F << shift;
-                let byte = data[byte_idx];
-                let updated = (byte & !mask) | (value << shift);
-                if updated != byte {
-                    data[byte_idx] = updated;
+            Self::Full(data) => Self::set_nibble_raw(data, index, value),
+            Self::Layered(data) => {
+                if layered_light::get_nibble(data, index) == (value & 0x0F) {
+                    return;
                 }
+                let mut boxed = Box::new([0u8; Self::ARRAY_SIZE]);
+                layered_light::decode(data, &mut boxed);
+                Self::set_nibble_raw(&mut boxed, index, value);
+                *self = Self::Full(boxed);
             }
             Self::Empty(default) | Self::Uniform(default) => {
-                if value != *default {
+                if (value & 0x0F) != *default {
                     let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
-                    let index = Self::index(x, y, z);
-                    let byte_idx = index >> 1;
-                    let shift = 4 * (index & 1);
-                    let mask = 0x0F << shift;
-                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | (value << shift);
+                    Self::set_nibble_raw(&mut boxed, index, value);
                     *self = Self::Full(boxed);
                 }
             }
@@ -1945,36 +2041,21 @@ impl LightContainer {
             return;
         }
         let target = value & 0x0F;
-        match self {
-            Self::Empty(default) | Self::Uniform(default) => {
-                if target == *default {
-                    return;
-                }
-                let mut boxed = Box::new(UNIFORM_LIGHT_BYTES[usize::from(*default)]);
-                let lx = x & 15;
-                let lz = z & 15;
-                let shift = 4 * (lx & 1);
-                let mask = 0x0F << shift;
-                let val = target << shift;
-                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
-                for _ in y_start..y_end {
-                    boxed[byte_idx] = (boxed[byte_idx] & !mask) | val;
-                    byte_idx += 128;
-                }
-                *self = Self::Full(boxed);
-            }
-            Self::Full(data) => {
-                let lx = x & 15;
-                let lz = z & 15;
-                let shift = 4 * (lx & 1);
-                let mask = 0x0F << shift;
-                let val = target << shift;
-                let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
-                for _ in y_start..y_end {
-                    data[byte_idx] = (data[byte_idx] & !mask) | val;
-                    byte_idx += 128;
-                }
-            }
+        if let Some(default) = self.uniform_value()
+            && target == default
+        {
+            return;
+        }
+        let data = self.as_full_mut();
+        let lx = x & 15;
+        let lz = z & 15;
+        let shift = 4 * (lx & 1);
+        let mask = 0x0F << shift;
+        let val = target << shift;
+        let mut byte_idx = ((y_start << 8) | (lz << 4) | lx) >> 1;
+        for _ in y_start..y_end {
+            data[byte_idx] = (data[byte_idx] & !mask) | val;
+            byte_idx += 128;
         }
     }
 
@@ -1983,13 +2064,24 @@ impl LightContainer {
         *self = Self::new_filled(value);
     }
 
-    /// Collapses uniform owned buffers back to `Uniform(level)` to reclaim heap memory.
     #[inline]
-    pub fn compact(&mut self) {
+    /// Collapses a `Full` section to `Uniform` without paying layered-encoding cost.
+    /// Used between generation stages where neighbor chunks may still mutate light.
+    pub fn compact_uniform(&mut self) {
         if let Self::Full(bytes) = self
             && let Some(level) = Self::uniform_level(bytes.as_slice())
         {
             *self = Self::Uniform(level);
+        }
+    }
+
+    pub fn compact(&mut self) {
+        if let Self::Full(bytes) = self {
+            if let Some(level) = Self::uniform_level(bytes.as_slice()) {
+                *self = Self::Uniform(level);
+            } else if let Some(layered) = layered_light::try_encode(bytes.as_slice()) {
+                *self = Self::Layered(layered);
+            }
         }
     }
 }
@@ -1997,5 +2089,85 @@ impl LightContainer {
 impl Default for LightContainer {
     fn default() -> Self {
         Self::new_empty(15)
+    }
+}
+
+#[cfg(test)]
+mod terrain_info_tests {
+    use super::*;
+
+    fn inspect(root: NbtCompound) -> Option<TerrainInfo> {
+        let data = pumpkin_nbt::Nbt::new(String::new(), root).write_unnamed();
+        ChunkData::stored_info(&data, Vector2::new(-1, 32))
+    }
+
+    #[test]
+    fn saved_fields_are_independent_and_coordinates_are_checked() {
+        let mut root = NbtCompound::new();
+        root.put_int("xPos", -1);
+        root.put_int("zPos", 32);
+        root.put_string("Status", "minecraft:full".into());
+        let mut info = TerrainInfo {
+            status: ChunkStatus::Full,
+            current_version: false,
+            source: TerrainSource::Nbt {
+                has_light_tag: false,
+                positive_last_update: false,
+            },
+        };
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_int("LastUpdate", 17);
+        root.put_int("DataVersion", WORLD_DATA_VERSION - 1);
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_bool("isLightOn", false);
+        info.source = TerrainSource::Nbt {
+            has_light_tag: true,
+            positive_last_update: false,
+        };
+        for tick in [-1, 0] {
+            root.put_long("LastUpdate", tick);
+            assert_eq!(inspect(root.clone()), Some(info));
+        }
+        root.put_long("LastUpdate", 17);
+        info.source = TerrainSource::Nbt {
+            has_light_tag: true,
+            positive_last_update: true,
+        };
+        assert_eq!(inspect(root.clone()), Some(info));
+        info.current_version = true;
+        for version in [WORLD_DATA_VERSION, WORLD_DATA_VERSION + 1] {
+            root.put_int("DataVersion", version);
+            assert_eq!(inspect(root.clone()), Some(info));
+        }
+        root.child_tags.remove("Status");
+        root.put_string("status", "full".into());
+        assert_eq!(inspect(root.clone()), Some(info));
+        root.put_int("xPos", 1);
+        assert_eq!(inspect(root.clone()), None);
+        root.put_int("xPos", -1);
+        root.put_int("zPos", -32);
+        assert_eq!(inspect(root), None);
+    }
+
+    #[test]
+    fn pump_headers_keep_native_provenance_and_both_tick_encodings() {
+        let chunk = ChunkData::empty(-1, 32);
+        let mut bytes = chunk.internal_to_pump_bytes().to_vec();
+        let pos = Vector2::new(-1, 32);
+        for version in [1, 2] {
+            bytes[4] = version;
+            assert_eq!(
+                ChunkData::stored_info(&bytes, pos),
+                Some(TerrainInfo {
+                    status: ChunkStatus::Full,
+                    current_version: true,
+                    source: TerrainSource::Pump,
+                })
+            );
+            assert_eq!(ChunkData::stored_info(&bytes, Vector2::new(0, 32)), None);
+            assert_eq!(ChunkData::stored_info(&bytes[..30], pos), None);
+        }
+        bytes[4] = 3;
+        assert_eq!(ChunkData::stored_info(&bytes, pos), None);
     }
 }

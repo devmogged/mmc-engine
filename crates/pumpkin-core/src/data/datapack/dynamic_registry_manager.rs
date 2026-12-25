@@ -372,11 +372,11 @@ impl DynamicRegistryManager {
                     continue;
                 };
                 for entry in &mut registry.registry_entries {
-                    // The generated base includes Pumpkin's synthetic raw chat type.
-                    // Unlike real vanilla entries, the client's core pack cannot resolve it.
-                    let synthetic_raw_chat = registry.registry_id == "minecraft:chat_type"
-                        && matches!(entry.entry_id.as_str(), "minecraft:raw" | "raw");
-                    if !synthetic_raw_chat
+                    // Pumpkin's raw chat entry is in our base registry, not the
+                    // client's minecraft:core resources. Preserve its wire payload.
+                    let server_raw_chat = registry.registry_id == "minecraft:chat_type"
+                        && matches!(entry.entry_id.as_str(), "raw" | "minecraft:raw");
+                    if !server_raw_chat
                         && entry.data.is_some()
                         && base_reg.get_entry_data(&entry.entry_id) == entry.data.as_deref()
                     {
@@ -511,56 +511,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn known_core_omits_vanilla_but_not_synthetic_or_modified_chat() {
-        const ID: &str = "minecraft:chat_type";
-        fn entry(id: &str, bytes: &[u8]) -> RegistryEntryData {
-            RegistryEntryData {
-                entry_id: id.to_owned(),
-                data: Some(bytes.to_vec().into_boxed_slice()),
+    fn known_core_keeps_raw_chat_definition_and_registry_order() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let find_chat = |registries: Vec<Registry>| {
+            registries
+                .into_iter()
+                .find(|registry| registry.registry_id == "minecraft:chat_type")
+                .expect("chat registry is synced")
+                .registry_entries
+        };
+        let full = find_chat(manager.get_synced_registries_for_known_packs(false));
+        let known = find_chat(manager.get_synced_registries_for_known_packs(true));
+        assert_eq!(full.len(), known.len());
+        let mut saw_raw = false;
+        let mut saw_core = false;
+        for (full, known) in full.iter().zip(&known) {
+            assert_eq!(full.entry_id, known.entry_id);
+            match full.entry_id.as_str() {
+                "raw" | "minecraft:raw" => {
+                    assert!(full.data.as_ref().is_some_and(|bytes| !bytes.is_empty()));
+                    assert_eq!(known.data, full.data);
+                    saw_raw = true;
+                }
+                "chat" | "minecraft:chat" => {
+                    assert!(full.data.is_some());
+                    assert!(known.data.is_none());
+                    saw_core = true;
+                }
+                _ => {}
             }
         }
+        assert!(saw_raw && saw_core);
+    }
 
-        // This isolates the manager's payload selection; no client is simulated.
-        let unchanged = [10, 0];
-        let modified = [10, 1, 0, 1, b'x', 1, 0];
-        for raw_id in ["raw", "minecraft:raw"] {
-            let base_entries = vec![
-                entry("minecraft:chat", &unchanged),
-                entry(raw_id, &unchanged),
-                entry("minecraft:say_command", &unchanged),
-                entry("other:raw", &unchanged),
-            ];
-            let mut current_entries = base_entries.clone();
-            current_entries[2] = entry("minecraft:say_command", &modified);
-            let order = vec![ID.to_owned()];
-            let manager = DynamicRegistryManager {
-                registries: RwLock::new(HashMap::from([(
-                    ID.to_owned(),
-                    Arc::new(DynamicRegistry::new(ID.to_owned(), current_entries)),
-                )])),
-                synced_order: RwLock::new(order.clone()),
-                base_registries: HashMap::from([(
-                    ID.to_owned(),
-                    Arc::new(DynamicRegistry::new(ID.to_owned(), base_entries)),
-                )]),
-                base_synced_order: order,
-                freeze_worldgen_registries: AtomicBool::new(false),
-            };
-            for known_core in [true, false] {
-                let result = manager.get_synced_registries_for_known_packs(known_core);
-                let entries = &result[0].registry_entries;
+    #[test]
+    fn known_core_keeps_raw_chat_override_without_fabricating_missing_data() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let id = "minecraft:chat_type";
+        let base = &manager.base_registries[id];
+        let raw_id = base.get_raw_id("raw").expect("raw entry exists") as usize;
+        let override_bytes = base.get_entry_data("chat").expect("chat entry exists");
+        assert_ne!(base.get_entry_data("raw"), Some(override_bytes));
+        for data in [Some(override_bytes.to_vec().into_boxed_slice()), None] {
+            let mut entries = base.entries.clone();
+            entries[raw_id].data.clone_from(&data);
+            manager.registries.write().unwrap().insert(
+                id.to_owned(),
+                Arc::new(DynamicRegistry::new(id.to_owned(), entries)),
+            );
+            for knows_core in [false, true] {
+                let registries = manager.get_synced_registries_for_known_packs(knows_core);
+                let chat = registries.iter().find(|reg| reg.registry_id == id).unwrap();
                 assert_eq!(
-                    entries[0].data.as_deref(),
-                    (!known_core).then_some(&unchanged[..])
+                    chat.registry_entries[raw_id].entry_id,
+                    base.entries[raw_id].entry_id
                 );
-                assert_eq!(entries[1].entry_id, raw_id);
-                assert_eq!(entries[1].data.as_deref(), Some(&unchanged[..]));
-                assert_eq!(entries[2].data.as_deref(), Some(&modified[..]));
-                assert_eq!(
-                    entries[3].data.as_deref(),
-                    (!known_core).then_some(&unchanged[..])
-                );
+                assert_eq!(chat.registry_entries[raw_id].data, data);
             }
+        }
+    }
+
+    #[test]
+    fn known_core_keeps_changed_chat_and_checks_the_whole_raw_id() {
+        const CHAT: &str = "minecraft:chat_type";
+        let mut manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let base = &manager.base_registries[CHAT];
+        let chat_index = base.get_raw_id("chat").expect("vanilla chat") as usize;
+        let ordinary = base.entries[chat_index].data.clone().expect("chat data");
+        let changed = base.get_entry_data("say_command").expect("say data");
+        assert_ne!(ordinary.as_ref(), changed);
+        let mut entries = base.entries.clone();
+        // A synthetic baseline control with the same path but a different namespace.
+        // Unlike actual datapack additions below, its bytes are known to the fixture.
+        entries.push(RegistryEntryData {
+            entry_id: "other:raw".to_owned(),
+            data: Some(ordinary.clone()),
+        });
+        let changed = Some(changed.to_vec().into_boxed_slice());
+        manager.base_registries.insert(
+            CHAT.to_owned(),
+            Arc::new(DynamicRegistry::new(CHAT.to_owned(), entries.clone())),
+        );
+        entries[chat_index].data.clone_from(&changed);
+        // Identical bytes do not make a new resource ID part of the client pack.
+        entries.push(RegistryEntryData {
+            entry_id: "added:raw".to_owned(),
+            data: Some(ordinary.clone()),
+        });
+        manager.registries.get_mut().unwrap().insert(
+            CHAT.to_owned(),
+            Arc::new(DynamicRegistry::new(CHAT.to_owned(), entries)),
+        );
+        for knows_core in [false, true] {
+            let registries = manager.get_synced_registries_for_known_packs(knows_core);
+            let wire = registries.iter().find(|reg| reg.registry_id == CHAT).unwrap();
+            let data = |id: &str| {
+                wire.registry_entries
+                    .iter()
+                    .find(|entry| entry.entry_id == id)
+                    .expect("entry retained")
+                    .data
+                    .as_deref()
+            };
+            assert_eq!(wire.registry_entries[chat_index].data, changed);
+            assert_eq!(data("other:raw"), (!knows_core).then_some(ordinary.as_ref()));
+            assert_eq!(data("added:raw"), Some(ordinary.as_ref()));
         }
     }
 }

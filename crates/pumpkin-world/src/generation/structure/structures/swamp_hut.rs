@@ -34,13 +34,19 @@ pub(in crate::generation::structure) const DEPTH: i32 = 9;
 #[derive(Deserialize)]
 pub struct SwampHutGenerator;
 
-impl StructureGenerator for SwampHutGenerator {
-    fn get_structure_position(
+impl SwampHutGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let x = start_block_x(context.chunk_x);
         let z = start_block_z(context.chunk_z);
+        let start_pos = BlockPos::new(x, 64, z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
 
         let facing = BlockDirection::get_random_horizontal_direction(&mut context.random);
         let mut shiftable_piece = ShiftableStructurePiece::new(
@@ -63,9 +69,18 @@ impl StructureGenerator for SwampHutGenerator {
         }));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(x, 64, z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for SwampHutGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

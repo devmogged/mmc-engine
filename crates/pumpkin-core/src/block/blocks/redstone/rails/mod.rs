@@ -178,9 +178,14 @@ pub fn rail_shape(block: &Block, state_id: BlockStateId) -> Option<RailShape> {
 /// any `#rails` block, north-south for one that isn't a `BaseRailBlock`.
 #[must_use]
 pub fn rails_tag_shape(block: &Block, state_id: BlockStateId) -> Option<RailShape> {
-    block
-        .has_tag(&tag::Block::MINECRAFT_RAILS)
-        .then(|| rail_shape(block, state_id).unwrap_or(RailShape::NorthSouth))
+    use crate::entity::vehicle::minecart::{NativeRailAxis, registered_rail_axis};
+    registered_rail_axis(state_id)
+        .map(NativeRailAxis::shape)
+        .or_else(|| {
+            block
+                .has_tag(&tag::Block::MINECRAFT_RAILS)
+                .then(|| rail_shape(block, state_id).unwrap_or(RailShape::NorthSouth))
+        })
 }
 
 enum RailProperties {

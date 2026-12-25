@@ -1,7 +1,7 @@
 //! Vanilla `MinecartBehavior`: what the old and the experimental minecart movement share.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 use pumpkin_data::block_properties::{PoweredRailLikeProperties, RailShape};
 use pumpkin_data::entity::{EntityPose, EntityType};
@@ -12,16 +12,17 @@ use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{cos, sin};
+use uuid::Uuid;
 
 use super::new_behavior::{self, NewMinecartBehavior};
 use super::{AbstractMinecart, MinecartKind, is_minecart};
 use crate::block::blocks::redstone::rails::rail_shape;
-use crate::entity::living::is_allowed_by_team_rules;
+use crate::entity::living::is_allowed_by_team_collision_rules;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
-use crate::world::scoreboard::Team;
+use crate::world::scoreboard::TeamCollisionInfo;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
 const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
@@ -81,6 +82,70 @@ pub(super) const fn exits(shape: RailShape) -> (Vector3<i32>, Vector3<i32>) {
     }
 }
 
+/// The two flat straight shapes a registered content rail can use.
+#[derive(Clone, Copy)]
+pub enum NativeRailAxis {
+    X,
+    Z,
+}
+
+impl NativeRailAxis {
+    /// Geometry only: it does not inherit the behavior of a powered/activator rail.
+    #[must_use]
+    pub const fn shape(self) -> RailShape {
+        match self {
+            Self::X => RailShape::EastWest,
+            Self::Z => RailShape::NorthSouth,
+        }
+    }
+
+    fn direction(self, from: Vector3<f64>, to: Vector3<f64>) -> i8 {
+        let delta = match self {
+            Self::X => to.x - from.x,
+            Self::Z => to.z - from.z,
+        };
+        if delta > EPSILON {
+            1
+        } else if delta < -EPSILON {
+            -1
+        } else {
+            0
+        }
+    }
+}
+
+/// Short-lived witness of a native cart using a loaded registered straight rail.
+pub struct NativeRailPass {
+    pub pos: BlockPos,
+    pub state: BlockStateId,
+    pub incarnation: u64,
+    pub cart: Uuid,
+    pub axis: NativeRailAxis,
+    pub direction: i8,
+}
+
+/// Server-only support supplied by the registered content host.
+pub struct NativeRailHooks {
+    pub axis: fn(BlockStateId) -> Option<NativeRailAxis>,
+    /// Observe only while the real cart ticks. Queue any gameplay for a normal later tick.
+    pub pass: fn(&World, &NativeRailPass),
+}
+
+static NATIVE_RAIL_HOOKS: OnceLock<NativeRailHooks> = OnceLock::new();
+
+/// Install the optional registered straight rail hooks during startup.
+pub fn install_native_rail_hooks(hooks: NativeRailHooks) -> bool {
+    NATIVE_RAIL_HOOKS.set(hooks).is_ok()
+}
+
+/// Only inquire about extension states. Vanilla minecarts spend no host call on this path.
+pub fn registered_rail_axis(state: BlockStateId) -> Option<NativeRailAxis> {
+    if state.as_u32() < u32::from(BlockStateId::COUNT) {
+        return None;
+    }
+    (NATIVE_RAIL_HOOKS.get()?.axis)(state)
+}
+
 /// Rail block a cart is on.
 #[derive(Clone, Copy)]
 pub(super) struct Rail {
@@ -88,15 +153,31 @@ pub(super) struct Rail {
     pub block: &'static Block,
     pub state: BlockStateId,
     pub shape: RailShape,
+    pub native_axis: Option<NativeRailAxis>,
 }
 
 impl Rail {
     fn of(pos: BlockPos, block: &'static Block, state: BlockStateId) -> Option<Self> {
-        rail_shape(block, state).map(|shape| Self {
+        if let Some(shape) = rail_shape(block, state) {
+            return Some(Self {
+                pos,
+                block,
+                state,
+                shape,
+                native_axis: None,
+            });
+        }
+        Self::registered(pos, block, state)
+    }
+
+    fn registered(pos: BlockPos, block: &'static Block, state: BlockStateId) -> Option<Self> {
+        let axis = registered_rail_axis(state)?;
+        Some(Self {
             pos,
             block,
             state,
-            shape,
+            shape: axis.shape(),
+            native_axis: Some(axis),
         })
     }
 
@@ -147,11 +228,15 @@ pub fn normalize(vector: Vector3<f64>) -> Vector3<f64> {
 }
 
 /// Vanilla `EntitySelector.pushableBy`.
-pub(super) fn pushable_by(own_id: i32, own_team: Option<&Team>, other: &dyn EntityBase) -> bool {
+pub(super) fn pushable_by(
+    own_id: i32,
+    own_team: Option<&TeamCollisionInfo>,
+    other: &dyn EntityBase,
+) -> bool {
     other.get_entity().entity_id != own_id
         && !other.is_spectator()
         && other.is_pushable()
-        && is_allowed_by_team_rules(own_team, other.get_team().as_ref())
+        && is_allowed_by_team_collision_rules(own_team, other.get_team_collision_info().as_ref())
 }
 
 /// The entities a rideable cart picks up instead of pushing: boats too (MC-113871) and mobs
@@ -181,11 +266,40 @@ impl AbstractMinecart {
         if block.has_tag(&tag::Block::MINECRAFT_RAILS) {
             return (below, Rail::of(below, block, state));
         }
+        if let Some(rail) = Rail::registered(below, block, state) {
+            return (below, Some(rail));
+        }
         if below == current {
             return (current, None);
         }
         let (block, state) = world.get_block_and_state_id(&current);
         (current, Rail::of(current, block, state))
+    }
+
+    /// Emit only an actual accepted rail visit, at most once per native cell/cart tick.
+    pub(super) fn native_rail_pass(&self, world: &World, rail: Rail, from: Vector3<f64>) {
+        let Some(axis) = rail.native_axis else { return };
+        let entity = &self.vehicle.entity;
+        if !entity.is_alive() || !std::ptr::eq(world, &raw const **entity.world.load()) {
+            return;
+        }
+        let Some(incarnation) = world.loaded_content_block_incarnation(&rail.pos, rail.state)
+        else {
+            return;
+        };
+        if let Some(hooks) = NATIVE_RAIL_HOOKS.get() {
+            (hooks.pass)(
+                world,
+                &NativeRailPass {
+                    pos: rail.pos,
+                    state: rail.state,
+                    incarnation,
+                    cart: entity.entity_uuid,
+                    axis,
+                    direction: axis.direction(from, entity.pos.load()),
+                },
+            );
+        }
     }
 
     /// Vanilla `Entity.applyGravity`.

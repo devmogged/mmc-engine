@@ -234,6 +234,15 @@ impl crate::entity::custom_sound::CustomSound for ParrotEntity {
 }
 
 impl Mob for ParrotEntity {
+    fn conservative_writes_blocks(&self) -> bool {
+        false
+    }
+
+    fn conservative_body_margin(&self) -> Option<f64> {
+        use super::tamable::TamableAnimal;
+        (!self.is_tame()).then_some(2.0)
+    }
+
     fn can_fly_to_owner(&self) -> bool {
         true
     }
@@ -242,8 +251,7 @@ impl Mob for ParrotEntity {
         // Unconditional so a cleared flag reaches Bedrock clients as false.
         Some(
             crate::entity::mob::MobMetadata::new()
-                .tamed(self.is_tame())
-                .sitting(self.is_in_sitting_pose())
+                .tamable(self.is_tame(), self.is_in_sitting_pose())
                 .no_ai(self.get_mob_entity().is_no_ai()),
         )
     }
