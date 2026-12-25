@@ -212,11 +212,11 @@ fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
         Ok(packet)
     };
 
-    let health = AtomicCell::new(16.0_f32);
+    let health = AtomicCell::new(16.0f32);
     let metadata = super::synched_entity_data::SynchedEntityData::new();
-    metadata.define(tracked, 16.0_f32);
+    metadata.define(tracked, 16.0f32);
     let mut nbt = NbtCompound::new();
-    for value in [30.0_f32, 23.0, 0.0] {
+    for value in [30.0f32, 23.0, 0.0] {
         nbt.put("Health", NbtTag::Float(value));
         restore_living_health(&health, &metadata, &nbt, || 16.0);
         assert_eq!(health.load().to_bits(), value.to_bits());
@@ -241,14 +241,14 @@ fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
     nbt.put("Health", NbtTag::Float(23.0));
     restore_living_health(&health, &cold, &nbt, || 16.0);
     let packet = expected(23.0)?;
-    assert_eq!(health.load().to_bits(), 23.0_f32.to_bits());
+    assert_eq!(health.load().to_bits(), 23.0f32.to_bits());
     assert_eq!(
         cold.get_non_default_values_for_version(&version).as_deref(),
         Some(packet.as_slice())
     );
     restore_living_health(&health, &cold, &NbtCompound::new(), || 12.5);
     let packet = expected(12.5)?;
-    assert_eq!(health.load().to_bits(), 12.5_f32.to_bits());
+    assert_eq!(health.load().to_bits(), 12.5f32.to_bits());
     assert_eq!(
         cold.get_non_default_values_for_version(&version).as_deref(),
         Some(packet.as_slice())
