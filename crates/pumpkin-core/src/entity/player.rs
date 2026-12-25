@@ -1119,7 +1119,7 @@ impl Drop for OrdinaryScreenOpening<'_> {
 
 /// Only successful Java restoration of a different native screen needs
 /// the authoritative base frame, never an internal ordinary replacement.
-fn should_sync_restored_ordinary_base(java: bool, closed_base: bool, openings: u32) -> bool {
+const fn should_sync_restored_ordinary_base(java: bool, closed_base: bool, openings: u32) -> bool {
     java && !closed_base && openings == 0
 }
 
