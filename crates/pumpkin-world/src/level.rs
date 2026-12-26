@@ -234,6 +234,9 @@ pub struct Level {
     entity_saver: Arc<EntitySaver>,
     // Orders activation, snapshots and ordinary region writes with durable checkpoints.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    // Separate, test-only admission barrier: never lend the real checkpoint gate.
+    #[cfg(any(test, feature = "checkpoint-test-control"))]
+    periodic_entity_flush_admission: tokio::sync::Mutex<()>,
 
     world_gen: ArcSwapOption<WorldGenerator>,
     world_gen_init: Mutex<Option<WorldGenInit>>,
@@ -524,6 +527,8 @@ impl Level {
             chunk_saver,
             entity_saver,
             entity_checkpoint_gate: tokio::sync::Mutex::new(()),
+            #[cfg(any(test, feature = "checkpoint-test-control"))]
+            periodic_entity_flush_admission: tokio::sync::Mutex::new(()),
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
@@ -816,8 +821,19 @@ impl Level {
     /// Writes region files whose saved chunks have waited long enough.
     pub async fn flush_due_regions(&self) {
         self.chunk_saver.flush_due().await;
+        #[cfg(any(test, feature = "checkpoint-test-control"))]
+        let _periodic_admission = self.periodic_entity_flush_admission.lock().await;
         let _gate = self.lock_entity_checkpoint().await;
         self.entity_saver.flush_due().await;
+    }
+
+    /// Wait for any in-flight periodic entity flush and prevent later ones until
+    /// the returned guard is dropped. Does not acquire the entity checkpoint.
+    /// Release before awaiting the scheduler, manual flush or world shutdown.
+    #[cfg(any(test, feature = "checkpoint-test-control"))]
+    #[doc(hidden)]
+    pub async fn pause_periodic_entity_flush_for_test(&self) -> MutexGuard<'_, ()> {
+        self.periodic_entity_flush_admission.lock().await
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -2271,5 +2287,47 @@ mod transient_admission_tests {
         assert!(epochs.eviction_in_progress(departing));
         drop(second);
         assert!(!epochs.eviction_in_progress(departing));
+    }
+}
+
+#[cfg(test)]
+mod periodic_entity_flush_admission_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pause_drains_and_releases_flushes() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            root.path().to_path_buf(),
+            3085,
+            Dimension::OVERWORLD,
+        );
+        let deadline = Duration::from_secs(5);
+        // No scheduler or region entries: the actual terrain flush has no I/O
+        // to await. Holding the real gate makes the admitted entity flush wait.
+        let held = level
+            .try_entity_checkpoint()
+            .ok_or("fresh entity checkpoint is occupied")?;
+        let mut first = std::pin::pin!(level.flush_due_regions());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(level.periodic_entity_flush_admission.try_lock().is_err());
+
+        let mut pause = std::pin::pin!(level.pause_periodic_entity_flush_for_test());
+        assert!(futures::poll!(pause.as_mut()).is_pending());
+        drop(held);
+        timeout(deadline, first).await?;
+        let pause = timeout(deadline, pause).await?;
+        assert!(level.try_entity_checkpoint().is_some());
+
+        // A subsequent flush waits on admission, not the real checkpoint.
+        let mut second = std::pin::pin!(level.flush_due_regions());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        assert!(level.try_entity_checkpoint().is_some());
+        drop(pause);
+        timeout(deadline, second).await?;
+        assert!(level.periodic_entity_flush_admission.try_lock().is_ok());
+        assert!(level.try_entity_checkpoint().is_some());
+        Ok(())
     }
 }
