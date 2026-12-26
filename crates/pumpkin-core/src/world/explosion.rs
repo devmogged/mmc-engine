@@ -49,6 +49,22 @@ pub fn install_explosion_block_filter(hook: ExplosionBlockFilter) -> bool {
     EXPLOSION_BLOCK_FILTER.set(hook).is_ok()
 }
 
+/// Optional read-only terrain-policy decision at the start of a native blast.
+pub type ExplosionStartPermission = fn(&World, Vector3<f64>, Option<&dyn EntityBase>) -> bool;
+static EXPLOSION_START_PERMISSION: std::sync::OnceLock<ExplosionStartPermission> =
+    std::sync::OnceLock::new();
+
+/// Install once at host startup. Without a subscriber, normal plugin and game behavior is unchanged.
+pub fn install_explosion_start_permission(permission: ExplosionStartPermission) -> bool {
+    EXPLOSION_START_PERMISSION.set(permission).is_ok()
+}
+
+pub(super) fn start_permitted(world: &World, blast: &Explosion<'_>) -> bool {
+    EXPLOSION_START_PERMISSION
+        .get()
+        .is_none_or(|permission| permission(world, blast.center(), blast.source()))
+}
+
 /// Snapshot additional block resistance once before each explosion ray march.
 pub type ExplosionResistanceHook = fn(&World, &mut FxHashMap<BlockPos, f32>);
 static EXPLOSION_RESISTANCE: std::sync::OnceLock<ExplosionResistanceHook> =

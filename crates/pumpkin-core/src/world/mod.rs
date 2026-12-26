@@ -8151,7 +8151,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        !event.cancelled
+        !event.cancelled && explosion::start_permitted(self, explosion)
     }
 
     fn send_explosion(&self, explosion: &Explosion<'_>, block_count: u32) {
