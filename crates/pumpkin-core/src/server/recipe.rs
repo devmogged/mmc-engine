@@ -134,6 +134,8 @@ pub struct RecipeManager {
     blocked_vanilla_recipes: RwLock<Option<Arc<HashSet<&'static str>>>>,
     recipe_owners: RwLock<Option<Arc<RecipeOwners>>>,
     has_dynamic_brewing: AtomicBool,
+    has_dynamic_cooking_recipes: AtomicBool,
+    has_blocked_vanilla_recipes: AtomicBool,
     revision: AtomicU64,
     java_inputs: Mutex<Option<(u64, Arc<JavaRecipeInputs>)>>,
     encoded_recipe_book_packets: Mutex<Option<EncodedRecipeBookCache>>,
@@ -153,6 +155,8 @@ impl RecipeManager {
             blocked_vanilla_recipes: RwLock::new(None),
             recipe_owners: RwLock::new(None),
             has_dynamic_brewing: AtomicBool::new(false),
+            has_dynamic_cooking_recipes: AtomicBool::new(false),
+            has_blocked_vanilla_recipes: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             java_inputs: Mutex::new(None),
             encoded_recipe_book_packets: Mutex::new(None),
@@ -277,7 +281,22 @@ impl RecipeManager {
     }
 
     fn cooking_for(&self, item: &Item, kind: &CookingRecipeKind) -> Option<CookingRecipe> {
-        self.find_cooking(item, kind, |_| true)
+        if *item == Item::AIR {
+            return None;
+        }
+        if let Some(dynamic) = self.find_dynamic_cooking(item, kind, |_| true) {
+            return Some(dynamic);
+        }
+        if !self.has_blocked_vanilla_recipes.load(Ordering::Acquire) {
+            let recipe = get_cooking_recipe_with_ingredient(item, kind.clone())?;
+            return Some(CookingRecipe {
+                id: Cow::Borrowed(recipe.recipe_id),
+                result: Item::from_registry_key(recipe.result.id)?,
+                count: recipe.result.count,
+                ticks: recipe.cookingtime,
+            });
+        }
+        self.find_vanilla_cooking(item, kind, |_| true)
     }
 
     pub fn cooking_choices(
@@ -303,20 +322,20 @@ impl RecipeManager {
         self.find_cooking(item, kind, |recipe| recipe.id == preferred)
     }
 
-    fn find_cooking(
+    fn find_dynamic_cooking(
         &self,
         item: &Item,
         kind: &CookingRecipeKind,
-        mut accept: impl FnMut(&CookingRecipe) -> bool,
+        accept: impl FnMut(&CookingRecipe) -> bool,
     ) -> Option<CookingRecipe> {
-        if *item == Item::AIR {
+        if !self.has_dynamic_cooking_recipes.load(Ordering::Acquire) {
             return None;
         }
         let dynamic_guard = self
             .dynamic_recipes
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let dynamic = dynamic_guard
+        dynamic_guard
             .as_deref()
             .unwrap_or(&[])
             .iter()
@@ -337,63 +356,90 @@ impl RecipeManager {
                     ticks: recipe.cooking_time,
                 })
             })
-            .find(&mut accept);
-        drop(dynamic_guard);
-        dynamic.or_else(|| {
-            let blocked = self.blocked_vanilla_recipes();
-            RECIPES_COOKING
-                .iter()
-                .filter_map(|recipe| {
-                    let ((CookingRecipeType::Blasting(recipe), CookingRecipeKind::Blasting)
-                    | (CookingRecipeType::Smelting(recipe), CookingRecipeKind::Smelting)
-                    | (CookingRecipeType::Smoking(recipe), CookingRecipeKind::Smoking)
-                    | (
-                        CookingRecipeType::CampfireCooking(recipe),
-                        CookingRecipeKind::CampfireCooking,
-                    )) = (recipe, kind)
-                    else {
-                        return None;
-                    };
-                    if blocked
-                        .as_ref()
-                        .is_some_and(|ids| ids.contains(recipe.recipe_id))
-                        || !recipe.ingredient.match_item(item)
-                    {
-                        return None;
-                    }
-                    Some(CookingRecipe {
-                        id: Cow::Borrowed(recipe.recipe_id),
-                        result: Item::from_registry_key(recipe.result.id)?,
-                        count: recipe.result.count,
-                        ticks: recipe.cookingtime,
-                    })
+            .find(accept)
+    }
+
+    fn find_vanilla_cooking(
+        &self,
+        item: &Item,
+        kind: &CookingRecipeKind,
+        accept: impl FnMut(&CookingRecipe) -> bool,
+    ) -> Option<CookingRecipe> {
+        let blocked = self
+            .has_blocked_vanilla_recipes
+            .load(Ordering::Acquire)
+            .then(|| self.blocked_vanilla_recipes())
+            .flatten();
+        RECIPES_COOKING
+            .iter()
+            .filter_map(|recipe| {
+                let ((CookingRecipeType::Blasting(recipe), CookingRecipeKind::Blasting)
+                | (CookingRecipeType::Smelting(recipe), CookingRecipeKind::Smelting)
+                | (CookingRecipeType::Smoking(recipe), CookingRecipeKind::Smoking)
+                | (
+                    CookingRecipeType::CampfireCooking(recipe),
+                    CookingRecipeKind::CampfireCooking,
+                )) = (recipe, kind)
+                else {
+                    return None;
+                };
+                if blocked
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(recipe.recipe_id))
+                    || !recipe.ingredient.match_item(item)
+                {
+                    return None;
+                }
+                Some(CookingRecipe {
+                    id: Cow::Borrowed(recipe.recipe_id),
+                    result: Item::from_registry_key(recipe.result.id)?,
+                    count: recipe.result.count,
+                    ticks: recipe.cookingtime,
                 })
-                .find(accept)
-        })
+            })
+            .find(accept)
+    }
+
+    fn find_cooking(
+        &self,
+        item: &Item,
+        kind: &CookingRecipeKind,
+        mut accept: impl FnMut(&CookingRecipe) -> bool,
+    ) -> Option<CookingRecipe> {
+        if *item == Item::AIR {
+            return None;
+        }
+        self.find_dynamic_cooking(item, kind, &mut accept)
+            .or_else(|| self.find_vanilla_cooking(item, kind, accept))
     }
 
     #[must_use]
     pub fn cooking_experience(&self, id: &str) -> Option<f32> {
-        self.dynamic_recipes
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(cooking_definition)
-            .find(|(_, recipe)| recipe.recipe_id.as_ref() == id)
-            .map(|(_, recipe)| recipe.experience)
-            .or_else(|| {
-                if self
-                    .blocked_vanilla_recipes()
-                    .as_ref()
-                    .is_some_and(|ids| ids.contains(id))
-                {
-                    None
-                } else {
-                    get_recipe_experience(id)
-                }
-            })
+        if self.has_dynamic_cooking_recipes.load(Ordering::Acquire) {
+            let dynamic_guard = self
+                .dynamic_recipes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(xp) = dynamic_guard
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(cooking_definition)
+                .find(|(_, recipe)| recipe.recipe_id.as_ref() == id)
+                .map(|(_, recipe)| recipe.experience)
+            {
+                return Some(xp);
+            }
+        }
+        if self.has_blocked_vanilla_recipes.load(Ordering::Acquire)
+            && self
+                .blocked_vanilla_recipes()
+                .as_ref()
+                .is_some_and(|ids| ids.contains(id))
+        {
+            return None;
+        }
+        get_recipe_experience(id)
     }
 
     fn empty_dynamic_recipes() -> Arc<[DynamicRecipe]> {
@@ -403,6 +449,7 @@ impl RecipeManager {
 
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
         let is_brewing = matches!(recipe, DynamicRecipe::Brewing(_));
+        let is_cooking = matches!(recipe, DynamicRecipe::Cooking(_));
         let mut recipes = self
             .dynamic_recipes
             .write()
@@ -420,6 +467,10 @@ impl RecipeManager {
         if is_brewing {
             self.has_dynamic_brewing.store(true, Ordering::Release);
         }
+        if is_cooking {
+            self.has_dynamic_cooking_recipes
+                .store(true, Ordering::Release);
+        }
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -434,9 +485,13 @@ impl RecipeManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut added_brewing = false;
+        let mut added_cooking = false;
         for recipe in new_recipes {
             if matches!(recipe, DynamicRecipe::Brewing(_)) {
                 added_brewing = true;
+            }
+            if matches!(recipe, DynamicRecipe::Cooking(_)) {
+                added_cooking = true;
             }
             Self::invalidate_recipe_owner(&mut owners, &recipe);
             next.push(recipe);
@@ -444,6 +499,10 @@ impl RecipeManager {
         *recipes = (!next.is_empty()).then(|| Arc::from(next));
         if added_brewing {
             self.has_dynamic_brewing.store(true, Ordering::Release);
+        }
+        if added_cooking {
+            self.has_dynamic_cooking_recipes
+                .store(true, Ordering::Release);
         }
         self.revision.fetch_add(1, Ordering::Release);
     }
@@ -470,6 +529,10 @@ impl RecipeManager {
         let has_brewing = new_recipes
             .iter()
             .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(_)));
+        let has_cooking = new_recipes
+            .iter()
+            .any(|recipe| matches!(recipe, DynamicRecipe::Cooking(_)));
+        let has_blocked = !blocked.is_empty();
         let mut recipes = self
             .dynamic_recipes
             .write()
@@ -479,7 +542,7 @@ impl RecipeManager {
             .blocked_vanilla_recipes
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (!blocked.is_empty()).then(|| Arc::new(blocked));
+            has_blocked.then(|| Arc::new(blocked));
         *self
             .recipe_owners
             .write()
@@ -487,6 +550,10 @@ impl RecipeManager {
             (!owners.is_empty()).then(|| Arc::new(owners));
         self.has_dynamic_brewing
             .store(has_brewing, Ordering::Release);
+        self.has_dynamic_cooking_recipes
+            .store(has_cooking, Ordering::Release);
+        self.has_blocked_vanilla_recipes
+            .store(has_blocked, Ordering::Release);
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -576,5 +643,112 @@ impl RecipeProvider for RecipeManager {
 
     fn recipe_revision(&self) -> Option<u64> {
         Some(self.revision.load(Ordering::Acquire))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::recipes::RecipeCategoryTypes;
+    use pumpkin_protocol::codec::recipe::{
+        OwnedBrewingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
+    };
+
+    #[test]
+    fn cooking_fast_paths_track_dynamic_and_blocked_recipes() {
+        const IRON_SMELT_ID: &str = "minecraft:iron_ingot_from_smelting_iron_ore";
+
+        let manager = RecipeManager::new();
+        assert!(!manager.has_dynamic_cooking_recipes.load(Ordering::Acquire));
+        assert!(!manager.has_blocked_vanilla_recipes.load(Ordering::Acquire));
+
+        let vanilla = manager
+            .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+            .expect("vanilla iron ore smelting recipe");
+        assert_eq!(vanilla.id, IRON_SMELT_ID);
+        assert_eq!(vanilla.result.id, Item::IRON_INGOT.id);
+        assert_eq!(manager.cooking_experience(IRON_SMELT_ID), Some(0.7));
+
+        manager.add_recipe(DynamicRecipe::Brewing(OwnedBrewingRecipe {
+            recipe_id: Arc::from("test:brew_only"),
+            input_item: Arc::from("minecraft:potion"),
+            input_potion: None,
+            reagent: Arc::from("minecraft:sugar"),
+            output_item: Arc::from("minecraft:potion"),
+            output_potion: None,
+        }));
+        assert!(!manager.has_dynamic_cooking_recipes.load(Ordering::Acquire));
+        assert_eq!(
+            manager
+                .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+                .map(|r| r.result.id),
+            Some(Item::IRON_INGOT.id)
+        );
+
+        manager.add_recipe(DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(
+            OwnedCookingRecipe {
+                recipe_id: Arc::from("test:custom_iron"),
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                ingredient: OwnedRecipeIngredient::Simple(Arc::from("minecraft:iron_ore")),
+                cooking_time: 40,
+                experience: 2.5,
+                result: OwnedRecipeResult {
+                    item_id: Arc::from("minecraft:gold_ingot"),
+                    count: 2,
+                },
+            },
+        )));
+        assert!(manager.has_dynamic_cooking_recipes.load(Ordering::Acquire));
+
+        let custom = manager
+            .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+            .expect("dynamic smelting override");
+        assert_eq!(custom.id, "test:custom_iron");
+        assert_eq!(custom.result.id, Item::GOLD_INGOT.id);
+        assert_eq!(custom.count, 2);
+        assert_eq!(custom.ticks, 40);
+        assert_eq!(manager.cooking_experience("test:custom_iron"), Some(2.5));
+        assert_eq!(
+            manager
+                .cooking_for(&Item::COBBLESTONE, &CookingRecipeKind::Smelting)
+                .map(|r| r.result.id),
+            Some(Item::STONE.id)
+        );
+
+        manager.clear();
+        assert!(!manager.has_dynamic_cooking_recipes.load(Ordering::Acquire));
+        assert!(!manager.has_blocked_vanilla_recipes.load(Ordering::Acquire));
+        assert_eq!(manager.cooking_experience("test:custom_iron"), None);
+        assert_eq!(
+            manager
+                .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+                .map(|r| r.result.id),
+            Some(Item::IRON_INGOT.id)
+        );
+
+        manager.set_datapack_recipes(Vec::new(), HashSet::from([IRON_SMELT_ID]));
+        assert!(manager.has_blocked_vanilla_recipes.load(Ordering::Acquire));
+        assert!(
+            manager
+                .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+                .is_none()
+        );
+        assert_eq!(manager.cooking_experience(IRON_SMELT_ID), None);
+        assert_eq!(
+            manager
+                .cooking_for(&Item::COBBLESTONE, &CookingRecipeKind::Smelting)
+                .map(|r| r.result.id),
+            Some(Item::STONE.id)
+        );
+
+        manager.clear();
+        assert!(!manager.has_blocked_vanilla_recipes.load(Ordering::Acquire));
+        assert_eq!(
+            manager
+                .cooking_for(&Item::IRON_ORE, &CookingRecipeKind::Smelting)
+                .map(|r| r.result.id),
+            Some(Item::IRON_INGOT.id)
+        );
     }
 }

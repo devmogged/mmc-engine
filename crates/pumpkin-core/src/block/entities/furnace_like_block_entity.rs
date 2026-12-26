@@ -19,6 +19,24 @@ pub(crate) fn is_cooking_block(block: &Block) -> bool {
     ) || crate::block::blocks::furnace::is_registered_furnace(block)
 }
 
+pub(crate) fn can_accept_recipe_output_from_items(
+    items: &[ItemStack; 3],
+    recipe: Option<&CookingRecipe>,
+    max_count: u8,
+) -> bool {
+    let Some(recipe) = recipe else {
+        return false;
+    };
+    if items[0].is_empty() {
+        return false;
+    }
+    let result = ItemStack::new(recipe.count, recipe.result);
+    let output = &items[2];
+    (output.is_empty() || output.are_items_and_components_equal(&result))
+        && u16::from(output.item_count) + u16::from(recipe.count)
+            <= u16::from(max_count.min(result.get_max_stack_size()))
+}
+
 const PREFERRED_RECIPE: &str = "moddedmc:cooking_recipe";
 
 pub fn cooking_machine(
@@ -118,6 +136,29 @@ impl CookingPreference {
     }
 }
 
+// The native fuel provider accepts a positive signed Int. Keep the historical
+// unsigned Short image for old saves and use a precise Int for a longer burn.
+pub(crate) fn read_lit_counter(nbt: &pumpkin_nbt::compound::NbtCompound, name: &str) -> u32 {
+    use pumpkin_nbt::tag::NbtTag;
+    match nbt.get(name) {
+        Some(NbtTag::Short(value)) => u32::from(*value as u16),
+        Some(NbtTag::Int(value)) => (*value).max(0) as u32,
+        _ => 0,
+    }
+}
+
+pub(crate) fn write_lit_counter(
+    nbt: &mut pumpkin_nbt::compound::NbtCompound,
+    name: &str,
+    value: u32,
+) {
+    if let Ok(legacy) = u16::try_from(value) {
+        nbt.put_short(name, legacy as i16);
+    } else {
+        nbt.put_int(name, value.min(i32::MAX as u32) as i32);
+    }
+}
+
 /// Trait for extracting smelting experience from cooking block entities.
 pub trait CookingBlockEntityBase:
     Sync + Send + Inventory + PropertyDelegate + BlockEntity + Clearable
@@ -178,12 +219,14 @@ macro_rules! impl_cooking_block_entity_base {
                 self.cooking_total_time.load(Ordering::Relaxed)
             }
 
+            // Keep the existing narrow WASM/Host query contract. Native
+            // ticking, persistence and properties use the full counters.
             fn get_lit_time_remaining(&self) -> u16 {
-                self.lit_time_remaining.load(Ordering::Relaxed)
+                u16::try_from(self.lit_time_remaining_full()).unwrap_or(u16::MAX)
             }
 
             fn get_lit_total_time(&self) -> u16 {
-                self.lit_total_time.load(Ordering::Relaxed)
+                u16::try_from(self.lit_total_time_full()).unwrap_or(u16::MAX)
             }
 
             fn get_input_item(&self) -> ItemStack {
@@ -219,16 +262,15 @@ macro_rules! impl_cooking_block_entity_base {
             }
 
             fn set_lit_time_remaining(&self, remaining_time: u16) {
-                self.lit_time_remaining
-                    .store(remaining_time, Ordering::Relaxed);
+                self.set_lit_time_remaining_full(u32::from(remaining_time));
             }
 
             fn set_lit_total_time(&self, total_time: u16) {
-                self.lit_total_time.store(total_time, Ordering::Relaxed);
+                self.set_lit_total_time_full(u32::from(total_time));
             }
 
             fn is_burning(&self) -> bool {
-                self.get_lit_time_remaining() > 0
+                self.lit_time_remaining_full() > 0
             }
 
             fn add_recipe_used(&self, recipe: &$crate::server::recipe::CookingRecipe) {
@@ -265,17 +307,15 @@ macro_rules! impl_cooking_block_entity_base {
                 recipe: Option<&$crate::server::recipe::CookingRecipe>,
                 max_count: u8,
             ) -> bool {
-                let Some(recipe) = recipe else { return false };
+                if recipe.is_none() {
+                    return false;
+                }
                 let Ok(items) = self.items.try_read() else {
                     return false;
                 };
-
-                let result = ItemStack::new(recipe.count, recipe.result);
-                let output = &items[2];
-                !items[0].is_empty()
-                    && (output.is_empty() || output.are_items_and_components_equal(&result))
-                    && u16::from(output.item_count) + u16::from(recipe.count)
-                        <= u16::from(max_count.min(result.get_max_stack_size()))
+                $crate::block::entities::furnace_like_block_entity::can_accept_recipe_output_from_items(
+                    &items, recipe, max_count,
+                )
             }
             fn craft_recipe(
                 &self,
@@ -394,6 +434,24 @@ macro_rules! impl_cooking_block_entity_base {
         }
 
         impl $struct_name {
+            fn lit_time_remaining_full(&self) -> u32 {
+                self.lit_time_remaining.load(Ordering::Relaxed)
+            }
+
+            fn lit_total_time_full(&self) -> u32 {
+                self.lit_total_time.load(Ordering::Relaxed)
+            }
+
+            fn set_lit_time_remaining_full(&self, ticks: u32) {
+                self.lit_time_remaining
+                    .store(ticks.min(i32::MAX as u32), Ordering::Relaxed);
+            }
+
+            fn set_lit_total_time_full(&self, ticks: u32) {
+                self.lit_total_time
+                    .store(ticks.min(i32::MAX as u32), Ordering::Relaxed);
+            }
+
             fn apply_cooking_choice(&self, choice: $crate::server::recipe::CookingRecipe, keep_progress: bool) {
                 let mut preference = self.cooking_preference.write();
                 if preference.as_deref() != Some(choice.id.as_ref()) {
@@ -418,8 +476,8 @@ macro_rules! impl_property_delegate_for_cooking {
         impl $crate::block::entities::PropertyDelegate for $struct_name {
             fn get_property(&self, index: i32) -> i32 {
                 match index {
-                    0 => self.get_lit_time_remaining() as i32,
-                    1 => self.get_lit_total_time() as i32,
+                    0 => self.lit_time_remaining_full() as i32,
+                    1 => self.lit_total_time_full() as i32,
                     2 => self.get_cooking_time_spent() as i32,
                     3 => self.get_cooking_total_time() as i32,
                     _ => 0,
@@ -427,12 +485,11 @@ macro_rules! impl_property_delegate_for_cooking {
             }
 
             fn set_property(&self, index: i32, value: i32) {
-                let value = value as u16;
                 match index {
-                    0 => self.set_lit_time_remaining(value),
-                    1 => self.set_lit_total_time(value),
-                    2 => self.set_cooking_time_spent(value),
-                    3 => self.set_cooking_total_time(value),
+                    0 => self.set_lit_time_remaining_full(value.max(0) as u32),
+                    1 => self.set_lit_total_time_full(value.max(0) as u32),
+                    2 => self.set_cooking_time_spent(value as u16),
+                    3 => self.set_cooking_total_time(value as u16),
                     _ => {}
                 }
             }
@@ -709,8 +766,8 @@ macro_rules! impl_block_entity_for_cooking {
             ) {
                 nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
                 nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(nbt, "lit_total_time", self.lit_total_time_full());
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(nbt, "lit_time_remaining", self.lit_time_remaining_full());
                 if let Some(recipes) = recipes
                     && !recipes.is_empty()
                 {
@@ -722,22 +779,33 @@ macro_rules! impl_block_entity_for_cooking {
                 }
             }
 
-            fn cooking_timers(&self) -> [(&'static str, i16); 4] {
-                [
-                    ("cooking_total_time", self.get_cooking_total_time() as i16),
-                    ("cooking_time_spent", self.get_cooking_time_spent() as i16),
-                    ("lit_total_time", self.get_lit_total_time() as i16),
-                    ("lit_time_remaining", self.get_lit_time_remaining() as i16),
-                ]
-            }
-
             pub(crate) fn cooking_timers_changed(
                 &self,
                 saved: &pumpkin_nbt::compound::NbtCompound,
             ) -> bool {
-                self.cooking_timers()
-                    .into_iter()
-                    .any(|(name, value)| saved.get_short(name).unwrap_or(0) != value)
+                use $crate::block::entities::furnace_like_block_entity::read_lit_counter;
+
+                saved.get_short("cooking_total_time").unwrap_or(0) != self.get_cooking_total_time() as i16
+                    || saved.get_short("cooking_time_spent").unwrap_or(0) != self.get_cooking_time_spent() as i16
+                    || read_lit_counter(saved, "lit_total_time") != self.lit_total_time_full()
+                    || read_lit_counter(saved, "lit_time_remaining") != self.lit_time_remaining_full()
+            }
+
+            fn update_lit_block_state(&self, world: &Arc<$crate::world::World>, lit: bool) {
+                let (furnace_block, furnace_block_state) =
+                    world.get_block_and_state(&self.position);
+                if $crate::block::entities::furnace_like_block_entity::is_cooking_block(
+                    furnace_block,
+                ) && let Some(next) = furnace_block.with_property(
+                    furnace_block_state.id,
+                    pumpkin_data::block_properties::Property::Lit(lit),
+                ) {
+                    world.set_block_state(
+                        &self.position,
+                        next,
+                        $crate::world::BlockFlags::NOTIFY_ALL,
+                    );
+                }
             }
         }
 
@@ -749,9 +817,10 @@ macro_rules! impl_block_entity_for_cooking {
                 {
                     return true;
                 }
-                self.items
-                    .try_read()
-                    .map_or(true, |items| !items[0].is_empty() && !items[1].is_empty())
+                let Ok(items) = self.items.try_read() else {
+                    return true;
+                };
+                !items[0].is_empty() && !items[1].is_empty()
             }
 
             #[expect(clippy::too_many_lines)]
@@ -759,172 +828,207 @@ macro_rules! impl_block_entity_for_cooking {
                 &self,
                 world: &Arc<$crate::world::World>,
             ) {
-                let is_burning = self.is_burning();
+                let was_burning = self.is_burning();
                 let mut is_dirty = false;
-                if self.is_burning() {
+                if was_burning {
                     self.lit_time_remaining.fetch_sub(1, Ordering::Relaxed);
                 }
 
-                let (top_item, bottom_item) = if let Ok(items_guard) = self.items.try_read() {
-                    (items_guard[0].clone(), items_guard[1].clone())
-                } else {
+                let Ok(items_guard) = self.items.try_read() else {
                     return;
                 };
 
-                let is_top_items_empty = top_item.is_empty();
+                let is_burning_now = self.is_burning();
+                let top_empty = items_guard[0].is_empty();
+                let bottom_empty = items_guard[1].is_empty();
 
+                if !is_burning_now && (top_empty || bottom_empty) {
+                    drop(items_guard);
+                    if self.get_cooking_time_spent() > 0 {
+                        let _ = self.cooking_time_spent.try_update(
+                            Ordering::Acquire,
+                            Ordering::Acquire,
+                            |v| {
+                                Some(
+                                    v.saturating_sub(2)
+                                        .min(self.cooking_total_time.load(Ordering::Acquire)),
+                                )
+                            },
+                        );
+                    }
+                    if was_burning {
+                        self.update_lit_block_state(world, false);
+                        self.mark_dirty();
+                    }
+                    return;
+                }
+
+                if top_empty {
+                    drop(items_guard);
+                    self.set_cooking_time_spent(0);
+                    return;
+                }
+
+                let top_item = &items_guard[0];
                 let recipe_revision = self.cooking_preference.revision.load(Ordering::Acquire);
                 let preferred = if recipe_revision != 0 {
                     self.cooking_preference.read()
                 } else {
                     None
                 };
-                let furnace_recipe = preferred.as_deref().and_then(Option::as_deref)
-                    .and_then(|id| world.server.upgrade()?.recipe_manager.preferred_cooking(top_item.item, &$recipe_kind, id))
-                    .or_else(|| $crate::server::recipe::cooking_recipe(world, top_item.item, $recipe_kind));
+                let furnace_recipe = preferred
+                    .as_deref()
+                    .and_then(Option::as_deref)
+                    .and_then(|id| {
+                        world
+                            .server
+                            .upgrade()?
+                            .recipe_manager
+                            .preferred_cooking(top_item.item, &$recipe_kind, id)
+                    })
+                    .or_else(|| {
+                        $crate::server::recipe::cooking_recipe(world, top_item.item, $recipe_kind)
+                    });
                 drop(preferred);
 
-                let can_accept_output = self
-                    .can_accept_recipe_output(furnace_recipe.as_ref(), self.get_max_count_per_stack());
-
-                let bottom_items_is_empty = bottom_item.is_empty();
-                if self.is_burning() || !bottom_items_is_empty && !is_top_items_empty {
-                    if !self.is_burning() && can_accept_output {
-                        let is_fast = matches!(
-                            $recipe_kind,
-                            CookingRecipeKind::Blasting | CookingRecipeKind::Smoking
-                        );
-                        let adjusted_fuel_ticks = bottom_item.cooking_fuel_ticks(is_fast).unwrap_or(0);
-
-                        let mut burn_ticks = adjusted_fuel_ticks;
-                        let mut burn_cancelled = false;
-                        if let Some(server) = world.server.upgrade() {
-                            let mut burn_event = $crate::plugin::api::events::inventory::furnace_burn::FurnaceBurnEvent::new(
-                                self.position,
-                                bottom_item.item.registry_key.to_string(),
-                                adjusted_fuel_ticks as u32,
-                            );
-                            burn_event = server.plugin_manager.fire_blocking(&server, burn_event);
-                            if burn_event.cancelled {
-                                burn_cancelled = true;
-                            } else {
-                                burn_ticks = burn_event.burn_time as u16;
-                            }
-                        }
-                        if !burn_cancelled {
-                            self.set_lit_time_remaining(burn_ticks);
-                            self.set_lit_total_time(burn_ticks);
-
-                            if self.is_burning() {
-                                is_dirty = true;
-                                if let Ok(mut items_guard) = self.items.try_write() {
-                                    if !items_guard[1].is_empty() {
-                                        let remainder = items_guard[1].crafting_remainder();
-                                        items_guard[1].decrement(1);
-                                        if let Some(remainder_stack) = remainder
-                                        {
-                                            if items_guard[1].is_empty() {
-                                                items_guard[1] = remainder_stack;
-                                            } else {
-                                                let pos = self.position.to_centered_f64();
-                                                let entity = $crate::entity::Entity::new(
-                                                    world.clone(),
-                                                    pos,
-                                                    &pumpkin_data::entity::EntityType::ITEM,
-                                                );
-                                                world.spawn_entity(std::sync::Arc::new(
-                                                    $crate::entity::item::ItemEntity::new(
-                                                        entity,
-                                                        remainder_stack,
-                                                    ),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if self.is_burning() && can_accept_output {
-                        let mut start_cancelled = false;
-                        if self.get_cooking_time_spent() == 0 {
-                            if let Some(recipe) = &furnace_recipe {
-                                self.set_cooking_total_time(recipe.ticks as u16);
-                            }
-                            if let Some(server) = world.server.upgrade() {
-                                let mut start_event = $crate::plugin::api::events::inventory::furnace_start_smelt::FurnaceStartSmeltEvent::new(
-                                    self.position,
-                                    top_item.item.registry_key.to_string(),
-                                    self.get_cooking_total_time() as u32,
-                                );
-                                start_event = server.plugin_manager.fire_blocking(&server, start_event);
-                                if start_event.cancelled {
-                                    start_cancelled = true;
-                                } else {
-                                    self.set_cooking_total_time(start_event.cooking_time as u16);
-                                }
-                            }
-                        }
-                        if !start_cancelled {
-                            self.cooking_time_spent.fetch_add(1, Ordering::Relaxed);
-
-                            if self.get_cooking_time_spent() == self.get_cooking_total_time() {
-                                self.set_cooking_time_spent(0);
-                                if let Some(cooking_recipe) = furnace_recipe {
-                                    let cooking_total_time = cooking_recipe.ticks;
-                                    self.set_cooking_total_time(cooking_total_time as u16);
-
-                                    let mut smelt_cancelled = false;
-                                    if let Some(server) = world.server.upgrade() {
-                                        let mut smelt_event = $crate::plugin::api::events::inventory::furnace_smelt::FurnaceSmeltEvent::new(
-                                            self.position,
-                                            top_item.item.registry_key.to_string(),
-                                            cooking_recipe.result.identifier().into_owned(),
-                                        );
-                                        smelt_event = server.plugin_manager.fire_blocking(&server, smelt_event);
-                                        if smelt_event.cancelled {
-                                            smelt_cancelled = true;
-                                        }
-                                    }
-                                    if !smelt_cancelled {
-                                        is_dirty |= self.craft_recipe(&cooking_recipe, &top_item, recipe_revision);
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        self.set_cooking_time_spent(0);
-                    }
-                } else if !self.is_burning() && self.get_cooking_time_spent() > 0 {
-                    let _ = self.cooking_time_spent.try_update(
-                        Ordering::Acquire,
-                        Ordering::Acquire,
-                        |v| {
-                            Some(
-                                v.saturating_sub(2)
-                                    .min(self.cooking_total_time.load(Ordering::Acquire)),
-                            )
-                        },
+                let can_accept_output =
+                    $crate::block::entities::furnace_like_block_entity::can_accept_recipe_output_from_items(
+                        &items_guard,
+                        furnace_recipe.as_ref(),
+                        self.get_max_count_per_stack(),
                     );
+                let top_registry_key = top_item.item.registry_key;
+                let fuel_info = (!is_burning_now && can_accept_output).then(|| {
+                    let is_fast = matches!(
+                        $recipe_kind,
+                        CookingRecipeKind::Blasting | CookingRecipeKind::Smoking
+                    );
+                    let bottom_item = &items_guard[1];
+                    let fuel_ticks = bottom_item.cooking_fuel_ticks(is_fast).unwrap_or(0);
+                    (bottom_item.item.registry_key, fuel_ticks)
+                });
+                let cooking_spent = self.get_cooking_time_spent();
+                let top_clone = (can_accept_output
+                    && (cooking_spent == 0
+                        || cooking_spent.wrapping_add(1) == self.get_cooking_total_time()))
+                .then(|| top_item.clone());
+                drop(items_guard);
+
+                if let Some((bottom_registry_key, adjusted_fuel_ticks)) = fuel_info {
+                    let mut burn_ticks = adjusted_fuel_ticks;
+                    let mut burn_cancelled = false;
+                    if let Some(server) = world.server.upgrade() {
+                        let mut burn_event =
+                            $crate::plugin::api::events::inventory::furnace_burn::FurnaceBurnEvent::new(
+                                self.position,
+                                bottom_registry_key.to_string(),
+                                adjusted_fuel_ticks,
+                            );
+                        burn_event = server.plugin_manager.fire_blocking(&server, burn_event);
+                        if burn_event.cancelled {
+                            burn_cancelled = true;
+                        } else {
+                            burn_ticks = burn_event.burn_time;
+                        }
+                    }
+                    if !burn_cancelled {
+                        self.set_lit_time_remaining_full(burn_ticks);
+                        self.set_lit_total_time_full(burn_ticks);
+
+                        if self.is_burning() {
+                            is_dirty = true;
+                            if let Ok(mut items_guard) = self.items.try_write()
+                                && !items_guard[1].is_empty()
+                            {
+                                let remainder = items_guard[1].crafting_remainder();
+                                items_guard[1].decrement(1);
+                                if let Some(remainder_stack) = remainder {
+                                    if items_guard[1].is_empty() {
+                                        items_guard[1] = remainder_stack;
+                                    } else {
+                                        drop(items_guard);
+                                        let pos = self.position.to_centered_f64();
+                                        let entity = $crate::entity::Entity::new(
+                                            world.clone(),
+                                            pos,
+                                            &pumpkin_data::entity::EntityType::ITEM,
+                                        );
+                                        world.spawn_entity(std::sync::Arc::new(
+                                            $crate::entity::item::ItemEntity::new(
+                                                entity,
+                                                remainder_stack,
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                if is_burning != self.is_burning() {
-                    is_dirty = true;
-                    let (furnace_block, furnace_block_state) =
-                        world.get_block_and_state(&self.position);
-                    if $crate::block::entities::furnace_like_block_entity::is_cooking_block(
-                        furnace_block,
-                    ) && let Some(next) = furnace_block.with_property(
-                        furnace_block_state.id,
-                        pumpkin_data::block_properties::Property::Lit(self.is_burning()),
-                    ) {
-                        world.set_block_state(
-                            &self.position,
-                            next,
-                            $crate::world::BlockFlags::NOTIFY_ALL,
-                        );
+                if self.is_burning() && can_accept_output {
+                    let mut start_cancelled = false;
+                    if self.get_cooking_time_spent() == 0 {
+                        if let Some(recipe) = &furnace_recipe {
+                            self.set_cooking_total_time(recipe.ticks as u16);
+                        }
+                        if let Some(server) = world.server.upgrade() {
+                            let mut start_event =
+                                $crate::plugin::api::events::inventory::furnace_start_smelt::FurnaceStartSmeltEvent::new(
+                                    self.position,
+                                    top_registry_key.to_string(),
+                                    u32::from(self.get_cooking_total_time()),
+                                );
+                            start_event =
+                                server.plugin_manager.fire_blocking(&server, start_event);
+                            if start_event.cancelled {
+                                start_cancelled = true;
+                            } else {
+                                self.set_cooking_total_time(start_event.cooking_time as u16);
+                            }
+                        }
                     }
+                    if !start_cancelled {
+                        let spent = self
+                            .cooking_time_spent
+                            .fetch_add(1, Ordering::Relaxed)
+                            .wrapping_add(1);
+
+                        if spent == self.get_cooking_total_time() {
+                            self.set_cooking_time_spent(0);
+                            if let Some(cooking_recipe) = furnace_recipe {
+                                let cooking_total_time = cooking_recipe.ticks;
+                                self.set_cooking_total_time(cooking_total_time as u16);
+
+                                let mut smelt_cancelled = false;
+                                if let Some(server) = world.server.upgrade() {
+                                    let mut smelt_event =
+                                        $crate::plugin::api::events::inventory::furnace_smelt::FurnaceSmeltEvent::new(
+                                            self.position,
+                                            top_registry_key.to_string(),
+                                            cooking_recipe.result.identifier().into_owned(),
+                                        );
+                                    smelt_event =
+                                        server.plugin_manager.fire_blocking(&server, smelt_event);
+                                    if smelt_event.cancelled {
+                                        smelt_cancelled = true;
+                                    }
+                                }
+                                if !smelt_cancelled {
+                                    let input = top_clone.unwrap_or_else(|| self.get_input_item());
+                                    is_dirty |=
+                                        self.craft_recipe(&cooking_recipe, &input, recipe_revision);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    self.set_cooking_time_spent(0);
+                }
+
+                if was_burning != self.is_burning() {
+                    is_dirty = true;
+                    self.update_lit_block_state(world, self.is_burning());
                 }
 
                 if is_dirty {
@@ -952,13 +1056,11 @@ macro_rules! impl_block_entity_for_cooking {
                     nbt.get_short("cooking_time_spent")
                         .map_or(0, |cooking_time_spent| cooking_time_spent as u16),
                 );
-                let lit_total_time = AtomicU16::new(
-                    nbt.get_short("lit_total_time")
-                        .map_or(0, |lit_total_time| lit_total_time as u16),
+                let lit_total_time = AtomicU32::new(
+                    $crate::block::entities::furnace_like_block_entity::read_lit_counter(nbt, "lit_total_time"),
                 );
-                let lit_time_remaining = AtomicU16::new(
-                    nbt.get_short("lit_time_remaining")
-                        .map_or(0, |lit_time_remaining| lit_time_remaining as u16),
+                let lit_time_remaining = AtomicU32::new(
+                    $crate::block::entities::furnace_like_block_entity::read_lit_counter(nbt, "lit_time_remaining"),
                 );
                 // Load RecipesUsed from NBT (vanilla format: map of recipe ID -> craft count)
                 let mut recipes_used_map = HashMap::new();
@@ -1109,9 +1211,10 @@ macro_rules! impl_block_entity_for_cooking {
 
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                for (name, value) in self.cooking_timers() {
-                    nbt.put_short(name, value);
-                }
+                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
+                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(&mut nbt, "lit_total_time", self.lit_total_time_full());
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(&mut nbt, "lit_time_remaining", self.lit_time_remaining_full());
 
                 if let Some(lock) = self.recipes_used.get()
                     && let Ok(recipes) = lock.lock()
@@ -1198,4 +1301,228 @@ pub fn build_furnace_actor(
         .put_short("CookTime", cook_time as i16)
         .put_short("StoredXPInt", stored_xp.clamp(0, i16::MAX as i32) as i16)
         .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Weak};
+
+    use arc_swap::ArcSwap;
+    use pumpkin_config::world::LevelConfig;
+    use pumpkin_data::{
+        Block,
+        block_properties::FurnaceLikeProperties,
+        dimension::Dimension,
+        item::Item,
+        recipes::{
+            CookingRecipeKind, CookingRecipeType, RECIPES_COOKING,
+            get_cooking_recipe_with_ingredient, get_recipe_experience,
+        },
+    };
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::{
+        math::{position::BlockPos, vector2::Vector2},
+        world_seed::Seed,
+    };
+    use pumpkin_world::{chunk::ChunkData, level::Level, world::BlockFlags, world_info::LevelData};
+
+    use super::*;
+    use crate::block::registry::default_registry;
+    use crate::world::World;
+
+    fn fixture_world(folder: &tempfile::TempDir) -> std::io::Result<Arc<World>> {
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD.clone(),
+        )?;
+        let world = World::load(
+            level,
+            Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
+            Dimension::OVERWORLD.clone(),
+            default_registry(),
+            Weak::new(),
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        Ok(world)
+    }
+
+    fn roundtrip_lit_counters<T: CookingBlockEntityBase>() -> Result<(), &'static str> {
+        let position = BlockPos::new(0, 64, 0);
+        let mut legacy = NbtCompound::new();
+        legacy.put_short("lit_total_time", -7936);
+        legacy.put_short("lit_time_remaining", -7937);
+        let furnace = T::from_nbt(&legacy, position);
+        assert_eq!(furnace.get_lit_total_time(), 57_600);
+        assert_eq!(furnace.get_lit_time_remaining(), 57_599);
+
+        for (total, remaining) in [
+            (57_600, 57_599),
+            (65_536, 65_535),
+            (i32::MAX, i32::MAX - 201),
+        ] {
+            furnace.set_property(1, total);
+            furnace.set_property(0, remaining);
+            assert_eq!(furnace.get_property(1), total);
+            assert_eq!(furnace.get_property(0), remaining);
+            assert!(furnace.is_burning());
+            assert_eq!(
+                furnace.get_lit_total_time(),
+                u16::try_from(total).unwrap_or(u16::MAX)
+            );
+
+            let mut saved = NbtCompound::new();
+            furnace.write_nbt(&mut saved);
+            let visible = furnace.chunk_data_nbt().ok_or("missing chunk projection")?;
+            for nbt in [&saved, &visible] {
+                let expected = |value: i32| {
+                    u16::try_from(value)
+                        .map_or(NbtTag::Int(value), |legacy| NbtTag::Short(legacy as i16))
+                };
+                assert_eq!(nbt.get("lit_total_time"), Some(&expected(total)));
+                assert_eq!(nbt.get("lit_time_remaining"), Some(&expected(remaining)));
+            }
+            let restored = T::from_nbt(&saved, position);
+            assert_eq!(restored.get_property(1), total);
+            assert_eq!(restored.get_property(0), remaining);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_lit_counters_preserve_native_and_legacy_save_images() -> Result<(), &'static str> {
+        roundtrip_lit_counters::<FurnaceBlockEntity>()?;
+        roundtrip_lit_counters::<SmokerBlockEntity>()?;
+        roundtrip_lit_counters::<BlastingFurnaceBlockEntity>()?;
+        Ok(())
+    }
+
+    #[test]
+    fn cooking_recipe_index_and_experience_match_linear_scan() {
+        let kinds = [
+            CookingRecipeKind::Blasting,
+            CookingRecipeKind::Smelting,
+            CookingRecipeKind::Smoking,
+            CookingRecipeKind::CampfireCooking,
+        ];
+        for id in 0..Item::VANILLA_COUNT {
+            let Some(item) = Item::from_vanilla_id(id) else {
+                continue;
+            };
+            for kind in &kinds {
+                let expected = RECIPES_COOKING
+                    .iter()
+                    .find_map(|entry| match (entry, kind) {
+                        (CookingRecipeType::Blasting(r), CookingRecipeKind::Blasting)
+                        | (CookingRecipeType::Smelting(r), CookingRecipeKind::Smelting)
+                        | (CookingRecipeType::Smoking(r), CookingRecipeKind::Smoking)
+                        | (
+                            CookingRecipeType::CampfireCooking(r),
+                            CookingRecipeKind::CampfireCooking,
+                        ) => r.ingredient.match_item(item).then_some(r.recipe_id),
+                        _ => None,
+                    });
+                let actual =
+                    get_cooking_recipe_with_ingredient(item, kind.clone()).map(|r| r.recipe_id);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch for {} ({kind:?})",
+                    item.registry_key
+                );
+            }
+        }
+
+        for entry in RECIPES_COOKING {
+            let recipe = match entry {
+                CookingRecipeType::Blasting(r)
+                | CookingRecipeType::Smelting(r)
+                | CookingRecipeType::Smoking(r)
+                | CookingRecipeType::CampfireCooking(r) => r,
+            };
+            let expected = RECIPES_COOKING.iter().find_map(|candidate| {
+                let r = match candidate {
+                    CookingRecipeType::Blasting(r)
+                    | CookingRecipeType::Smelting(r)
+                    | CookingRecipeType::Smoking(r)
+                    | CookingRecipeType::CampfireCooking(r) => r,
+                };
+                (r.recipe_id == recipe.recipe_id).then_some(r.experience)
+            });
+            assert_eq!(get_recipe_experience(recipe.recipe_id), expected);
+        }
+        assert_eq!(get_recipe_experience("minecraft:nonexistent_recipe"), None);
+    }
+
+    #[tokio::test]
+    async fn furnace_tick_cooldown_empty_input_and_smelt_cycle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = fixture_world(&folder)?;
+
+        let unlit_state =
+            FurnaceLikeProperties::default(&Block::FURNACE).to_state_id(&Block::FURNACE);
+        let mut lit_props = FurnaceLikeProperties::default(&Block::FURNACE);
+        lit_props.lit = true;
+        let lit_state = lit_props.to_state_id(&Block::FURNACE);
+
+        // 1. Idle furnace cooldown decrement when fuel is out.
+        let idle_pos = BlockPos::new(1, 64, 1);
+        world.set_block_state(&idle_pos, unlit_state, BlockFlags::empty());
+        let idle = FurnaceBlockEntity::new(idle_pos);
+        idle.set_cooking_total_time(200);
+        idle.set_cooking_time_spent(10);
+        idle.tick(&world);
+        assert_eq!(idle.get_cooking_time_spent(), 8);
+        assert!(!idle.is_burning());
+        assert!(!idle.is_dirty());
+
+        // 2. Burning furnace with empty input resets progress while lit, then clears lit on expiry.
+        let empty_pos = BlockPos::new(2, 64, 1);
+        world.set_block_state(&empty_pos, lit_state, BlockFlags::empty());
+        let empty_burning = FurnaceBlockEntity::new(empty_pos);
+        empty_burning.set_lit_time_remaining(2);
+        empty_burning.set_lit_total_time(200);
+        empty_burning.set_cooking_total_time(200);
+        empty_burning.set_cooking_time_spent(50);
+        empty_burning.tick(&world);
+        assert!(empty_burning.is_burning());
+        assert_eq!(empty_burning.get_cooking_time_spent(), 0);
+        assert!(FurnaceLikeProperties::from_state_id(world.get_block_state(&empty_pos).id).lit);
+
+        empty_burning.tick(&world);
+        assert!(!empty_burning.is_burning());
+        assert!(!FurnaceLikeProperties::from_state_id(world.get_block_state(&empty_pos).id).lit);
+        assert!(empty_burning.is_dirty());
+
+        // 3. Normal smelting cycle from input + fuel to output + XP.
+        let smelt_pos = BlockPos::new(3, 64, 1);
+        world.set_block_state(&smelt_pos, unlit_state, BlockFlags::empty());
+        let smelting = FurnaceBlockEntity::new(smelt_pos);
+        smelting.set_stack(0, ItemStack::new(1, &Item::DIAMOND_ORE));
+        smelting.set_stack(1, ItemStack::new(1, &Item::COAL));
+        smelting.tick(&world);
+        assert!(smelting.is_burning());
+        assert!(smelting.get_fuel_item().is_empty());
+        assert_eq!(smelting.get_cooking_time_spent(), 1);
+        assert!(FurnaceLikeProperties::from_state_id(world.get_block_state(&smelt_pos).id).lit);
+
+        for _ in 0..199 {
+            smelting.tick(&world);
+        }
+        assert!(smelting.get_input_item().is_empty());
+        let output = smelting.get_output_item();
+        assert_eq!(output.item.id, Item::DIAMOND.id);
+        assert_eq!(output.item_count, 1);
+        assert_eq!(smelting.get_cooking_time_spent(), 0);
+        assert_eq!(
+            smelting.extract_experience_from_recipes(&get_recipe_experience),
+            1
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
 }

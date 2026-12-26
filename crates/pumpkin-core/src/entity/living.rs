@@ -77,6 +77,16 @@ use rand::RngExt;
 mod potion_checkpoint;
 pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
 
+/// Observe a real incoming living hit after immunity and fire rules, before mitigation.
+type IncomingDamageObserver =
+    fn(&dyn EntityBase, DamageType, f32, Option<&dyn EntityBase>, Option<&dyn EntityBase>);
+static INCOMING_DAMAGE_OBSERVER: std::sync::OnceLock<IncomingDamageObserver> =
+    std::sync::OnceLock::new();
+
+pub fn install_incoming_damage_observer(observer: IncomingDamageObserver) -> bool {
+    INCOMING_DAMAGE_OBSERVER.set(observer).is_ok()
+}
+
 /// Composition rule for a complete, actually worn armor set in head/chest/legs/feet order.
 /// It must be read-only. No equipment lock is held while invoking it.
 pub type ArmorSetFireImmunityHook = fn(&[ItemStack; 4]) -> bool;
@@ -6208,6 +6218,12 @@ impl LivingEntity {
             }
         }
 
+        // Only harm admitted by the native invulnerability, life and fire gates
+        // reaches a read-only incoming observation, as distinct from an attempted hit.
+        if let Some(observer) = INCOMING_DAMAGE_OBSERVER.get() {
+            observer(caller, damage_type, amount, source, cause);
+        }
+
         // Vanilla `LivingEntity.hurtServer`, through the `Player.stopSleeping` override;
         // villagers wake in `on_damage_with_context`.
         if let Some(player) = caller.get_player()
@@ -6623,8 +6639,11 @@ impl LivingEntity {
             return;
         }
         let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        let adjusted = living_knockback_strength(caller, strength);
+        let adjusted =
+            super::combat::source_knockback_strength(caller, source, cause, strength, adjusted);
         self.entity.apply_knockback(
-            knockback_after_resistance(living_knockback_strength(caller, strength), resistance),
+            knockback_after_resistance(adjusted, resistance),
             x,
             z,
             source.map(EntityBase::get_entity),

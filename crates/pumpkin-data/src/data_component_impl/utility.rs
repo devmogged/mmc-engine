@@ -111,7 +111,7 @@ impl std::hash::Hash for CompostableImpl {
 
 impl CookingFuelImpl {
     #[must_use]
-    pub fn get_burn_ticks(&self, is_fast_cooking: bool) -> u16 {
+    pub fn get_burn_ticks(&self, is_fast_cooking: bool) -> u32 {
         let base_ticks: u32 = match &self.burn_time {
             IntProvider::Inline(v) => (*v).max(0) as u32,
             IntProvider::Id(id) => {
@@ -140,7 +140,7 @@ impl CookingFuelImpl {
         };
 
         let factor = if is_fast_cooking { 2 } else { 1 };
-        (base_ticks / factor) as u16
+        base_ticks / factor
     }
 
     #[must_use]

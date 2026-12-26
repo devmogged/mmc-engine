@@ -8,6 +8,8 @@ license.workspace = true
 [features]
 # Keep writing region groups that pre-codec-4 servers can read. Both readers remain available.
 pump-legacy-group-writes = []
+# Host tests may quiesce only the periodic entity region writer's admission.
+checkpoint-test-control = []
 default = ["gametest"]
 gametest = ["pumpkin-data/test_instance"]
 

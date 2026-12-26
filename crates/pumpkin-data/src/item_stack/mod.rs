@@ -497,9 +497,9 @@ impl ItemStack {
 
     /// Effective cooking duration, or None if the item is not a fuel.
     #[must_use]
-    pub fn cooking_fuel_ticks(&self, is_fast: bool) -> Option<u16> {
+    pub fn cooking_fuel_ticks(&self, is_fast: bool) -> Option<u32> {
         if let Some(ticks) = vanilla_overrides(self.item.id).fuel {
-            return (ticks != 0).then_some(if is_fast { ticks / 2 } else { ticks });
+            return (ticks != 0).then_some(u32::from(if is_fast { ticks / 2 } else { ticks }));
         }
         self.get_data_component::<CookingFuelImpl>()
             .map(|fuel| fuel.get_burn_ticks(is_fast))

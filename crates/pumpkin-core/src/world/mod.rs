@@ -7802,7 +7802,7 @@ impl World {
 
     #[inline]
     pub(crate) fn bump_block_change_gen(&self, pos: &BlockPos) {
-        self.block_change_gen.fetch_add(1, Relaxed);
+        self.block_change_gen.fetch_add(1, Ordering::Release);
         let min_cx = (pos.0.x - 1) >> 4;
         let max_cx = (pos.0.x + 1) >> 4;
         let min_sy = (pos.0.y - 1) >> 4;
@@ -11549,17 +11549,16 @@ impl World {
         &self,
         pos: crate::entity::ai::brain::memory::GlobalPos,
     ) {
-        let mut remove = false;
-        if let Some(mut entry) = self.job_site_claimants.get_mut(&pos) {
-            if *entry <= 1 {
-                remove = true;
-            } else {
-                *entry -= 1;
-            }
-        }
+        let remove = self
+            .job_site_claimants
+            .get_mut(&pos)
+            .is_some_and(|mut entry| {
+                *entry = entry.saturating_sub(1);
+                *entry == 0
+            });
         if remove {
             self.job_site_claimants
-                .remove_if(&pos, |_, count| *count <= 1);
+                .remove_if(&pos, |_, count| *count == 0);
         }
     }
 

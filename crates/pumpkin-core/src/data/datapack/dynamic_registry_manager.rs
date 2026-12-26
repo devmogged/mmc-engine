@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{
     Arc, RwLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
@@ -111,6 +111,7 @@ pub struct DynamicRegistryManager {
     base_registries: HashMap<String, Arc<DynamicRegistry>>,
     base_synced_order: Vec<String>,
     freeze_worldgen_registries: AtomicBool,
+    revision: AtomicU64,
     /// Set on the first runtime registration, under the registry write lock.
     has_runtime_entries: AtomicBool,
     /// Set once any client received the registries. A client only gets them during
@@ -155,11 +156,17 @@ impl DynamicRegistryManager {
             base_registries: registries.clone(),
             base_synced_order: synced_order.clone(),
             freeze_worldgen_registries: AtomicBool::new(false),
+            revision: AtomicU64::new(0),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
             has_runtime_entries: AtomicBool::new(false),
             sent_to_client: AtomicBool::new(false),
         }
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn freeze_worldgen_registries(&self) {
@@ -266,6 +273,7 @@ impl DynamicRegistryManager {
         // Keep the datapack view and the wire IDs in the same transaction. A
         // rejected reload must not expose definitions clients never received.
         publish(custom_registries, &preserved);
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -323,6 +331,7 @@ impl DynamicRegistryManager {
             Self::publish_jukebox_songs(&reg_guard);
         }
         self.has_runtime_entries.store(true, Ordering::Relaxed);
+        self.revision.fetch_add(1, Ordering::Release);
         Ok(raw_id)
     }
 
@@ -486,10 +495,7 @@ impl DynamicRegistryManager {
         &self,
         client_knows_vanilla_core: bool,
     ) -> Vec<Registry> {
-        let _order_guard = self
-            .synced_order
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Use the same lock order as reload and runtime registration.
         let reg_guard = self
             .registries
             .read()

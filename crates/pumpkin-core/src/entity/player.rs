@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
+use crate::item::MeleeWearOutcome;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
 use advancement::PlayerAdvancement;
@@ -156,6 +157,14 @@ static PRE_ATTACK_HOOK: OnceLock<PlayerPreAttackHook> = OnceLock::new();
 /// The observer may change the player's held item.
 pub fn install_player_pre_attack_hook(hook: PlayerPreAttackHook) -> bool {
     PRE_ATTACK_HOOK.set(hook).is_ok()
+}
+
+/// Optional admission solely after the ordinary Java entity packet range check fails.
+type EntityReachFromBlocksHook = fn(&Player, &dyn EntityBase) -> bool;
+static ENTITY_REACH_FROM_BLOCKS: OnceLock<EntityReachFromBlocksHook> = OnceLock::new();
+
+pub fn install_entity_reach_from_blocks_hook(hook: EntityReachFromBlocksHook) -> bool {
+    ENTITY_REACH_FROM_BLOCKS.set(hook).is_ok()
 }
 
 type BlockAttackStartHook =
@@ -541,6 +550,90 @@ pub type LazyWardenSpawnTracker = OnceLock<Box<std::sync::Mutex<WardenSpawnTrack
 use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
+
+#[derive(Clone, Copy)]
+struct MeleeWearScope<'a> {
+    original: &'a ItemStack,
+    world: &'a Arc<World>,
+}
+
+impl MeleeWearScope<'_> {
+    fn actor_can_pay(self, player: &Player) -> bool {
+        Arc::ptr_eq(&player.world(), self.world)
+            && player.living_entity.is_alive()
+            && !player.living_entity.entity.is_removed()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuccessfulMeleeRoute {
+    Legacy,
+    LegacyRegion,
+    PostWear,
+}
+
+const fn successful_melee_route(observes_wear: bool, multipart: bool) -> SuccessfulMeleeRoute {
+    match (observes_wear, multipart) {
+        (false, _) => SuccessfulMeleeRoute::Legacy,
+        (true, true) => SuccessfulMeleeRoute::LegacyRegion,
+        (true, false) => SuccessfulMeleeRoute::PostWear,
+    }
+}
+
+// Target retirement or world transfer invalidates secondary effects, not payment
+// for an already accepted hit. Only the observation path takes a target.
+const fn melee_target_available(same_world: bool, removed: bool) -> bool {
+    same_world && !removed
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_melee_uses_one_phase_and_target_retirement_blocks_only_observation() {
+    assert_eq!(
+        successful_melee_route(false, false),
+        SuccessfulMeleeRoute::Legacy
+    );
+    assert_eq!(
+        successful_melee_route(false, true),
+        SuccessfulMeleeRoute::Legacy
+    );
+    assert_eq!(
+        successful_melee_route(true, true),
+        SuccessfulMeleeRoute::LegacyRegion
+    );
+    assert_eq!(
+        successful_melee_route(true, false),
+        SuccessfulMeleeRoute::PostWear
+    );
+
+    let mut accepted = ItemStack::new(1, &pumpkin_data::item::Item::WOODEN_SWORD);
+    let maximum = accepted.get_max_damage().unwrap_or_default();
+    assert!(maximum >= 1);
+    accepted.set_damage(maximum - 1);
+    // Native wear produces the same committed result regardless of the later
+    // target state; only post-effect authorization uses that state.
+    for (same_world, removed) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut worn = accepted.clone();
+        let result = worn.damage_item(1);
+        assert_eq!(result, DamageResult::Broken);
+        assert!(matches!(
+            MeleeWearOutcome::committed(&accepted, &worn, result),
+            MeleeWearOutcome::Broken
+        ));
+        assert_eq!(
+            melee_target_available(same_world, removed),
+            same_world && !removed
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ItemWearSlot<'a> {
+    equipment: &'a EquipmentSlot,
+    index: usize,
+    expected: Option<&'a [u8]>,
+    melee: Option<MeleeWearScope<'a>>,
+}
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
@@ -2365,9 +2458,11 @@ impl Player {
         };
 
         let inventory = self.inventory();
-        let (item_stack, spin_slot) = match spin_weapon {
-            Some((stack, slot)) => (stack, slot),
-            None => (inventory.held_item(), None),
+        let (item_stack, spin_slot, direct_slot) = if let Some((stack, slot)) = spin_weapon {
+            (stack, slot, None)
+        } else {
+            let (index, stack) = inventory.held_item_with_slot();
+            (stack, None, Some(index))
         };
         if !item_stack.is_empty() && !is_spin_attack {
             self.increment_stat(
@@ -2550,16 +2645,37 @@ impl Player {
             return;
         }
 
+        let mut post_melee = None;
         if let Some(before) = before
             && let Some(living) = victim.get_living_entity()
         {
             let dealt = (before - living.health.load() - living.get_absorption()).max(0.0);
-            crate::item::registry::ItemRegistry::successful_content_melee_hit(
+            let observes_wear = crate::item::registry::ItemRegistry::observes_successful_melee_wear(
                 item_stack.item,
-                self,
-                victim.as_ref(),
-                dealt,
             );
+            match successful_melee_route(observes_wear, region.is_some()) {
+                SuccessfulMeleeRoute::Legacy => {
+                    crate::item::registry::ItemRegistry::successful_content_melee_hit(
+                        item_stack.item,
+                        self,
+                        victim.as_ref(),
+                        dealt,
+                    );
+                }
+                SuccessfulMeleeRoute::LegacyRegion => {
+                    crate::item::registry::ItemRegistry::successful_content_melee_wear(
+                        item_stack.item,
+                        self,
+                        victim.as_ref(),
+                        dealt,
+                        &MeleeWearOutcome::LegacyRegion,
+                        &world,
+                    );
+                }
+                SuccessfulMeleeRoute::PostWear => {
+                    post_melee = direct_slot.map(|index| (index, dealt));
+                }
+            }
         }
 
         if is_mace_smash && damage >= 100.0 {
@@ -2696,7 +2812,28 @@ impl Player {
         // 3. In practice, single-player scenarios are safe (this is not multiplayer). Document
         //    as a known limitation if refactoring is deemed too invasive.
         let durability_cost = Self::combat_weapon_durability_cost(&item_stack);
-        if let Some(slot) = spin_slot {
+        if let Some((index, dealt)) = post_melee {
+            let scope = MeleeWearScope {
+                original: &item_stack,
+                world: &world,
+            };
+            let outcome = self.damage_direct_melee_weapon(index, durability_cost, scope);
+            if scope.actor_can_pay(self)
+                && melee_target_available(
+                    Arc::ptr_eq(&victim_entity.world.load_full(), &world),
+                    victim_entity.is_removed(),
+                )
+            {
+                crate::item::registry::ItemRegistry::successful_content_melee_wear(
+                    item_stack.item,
+                    self,
+                    victim.as_ref(),
+                    dealt,
+                    &outcome,
+                    &world,
+                );
+            }
+        } else if let Some(slot) = spin_slot {
             if self
                 .inventory
                 .equipment_slot_index(&slot)
@@ -2986,24 +3123,113 @@ impl Player {
         amount: i32,
         expected: Option<&[u8]>,
     ) -> bool {
-        let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
+        let Some(index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
-
-        self.damage_inventory_slot(slot, slot_index, amount, expected)
+        self.damage_item_at_index(
+            ItemWearSlot {
+                equipment: slot,
+                index,
+                expected,
+                melee: None,
+            },
+            amount,
+        )
+        .0
     }
 
-    fn damage_inventory_slot(
+    fn damage_direct_melee_weapon(
         &self,
-        slot: &EquipmentSlot,
-        slot_index: usize,
+        index: usize,
         amount: i32,
-        expected: Option<&[u8]>,
-    ) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
-        if expected.is_some_and(|saved| !super::living::same_equipped_stack(&stack, saved)) {
+        scope: MeleeWearScope<'_>,
+    ) -> MeleeWearOutcome {
+        let Some(expected) = scope
+            .original
+            .to_nbt()
+            .map(|tag| pumpkin_nbt::Nbt::from(tag).write_canonical())
+        else {
+            return MeleeWearOutcome::Unavailable;
+        };
+        self.damage_item_at_index(
+            ItemWearSlot {
+                equipment: &EquipmentSlot::MAIN_HAND,
+                index,
+                expected: Some(expected.as_ref()),
+                melee: Some(scope),
+            },
+            amount,
+        )
+        .1
+    }
+
+    fn exact_melee_slot_stack(&self, wear: ItemWearSlot<'_>) -> Option<ItemStack> {
+        let (Some(scope), Some(expected)) = (wear.melee, wear.expected) else {
+            return None;
+        };
+        self.inventory.try_selected_slot_stack(wear.index, |stack| {
+            scope.actor_can_pay(self)
+                && stack.uid == scope.original.uid
+                && super::living::same_equipped_stack(stack, expected)
+        })
+    }
+
+    fn commit_direct_melee_wear(&self, wear: ItemWearSlot<'_>, replacement: &ItemStack) -> bool {
+        let (Some(scope), Some(expected)) = (wear.melee, wear.expected) else {
             return false;
+        };
+        self.inventory
+            .try_replace_selected_slot_if(wear.index, replacement.clone(), |live| {
+                scope.actor_can_pay(self)
+                    && !matches!(
+                        self.gamemode.load(),
+                        GameMode::Creative | GameMode::Spectator
+                    )
+                    && live.uid == scope.original.uid
+                    && super::living::same_equipped_stack(live, expected)
+            })
+    }
+
+    fn melee_wear_outcome(
+        &self,
+        wear: ItemWearSlot<'_>,
+        attempted: bool,
+        result: DamageResult,
+        replacement: &ItemStack,
+    ) -> MeleeWearOutcome {
+        let Some(scope) = wear.melee else {
+            return MeleeWearOutcome::Unavailable;
+        };
+        if result == DamageResult::Untouched {
+            MeleeWearOutcome::untouched(attempted, || self.exact_melee_slot_stack(wear))
+        } else {
+            MeleeWearOutcome::committed(scope.original, replacement, result)
         }
+    }
+
+    fn damage_item_at_index(
+        &self,
+        wear: ItemWearSlot<'_>,
+        amount: i32,
+    ) -> (bool, MeleeWearOutcome) {
+        let ItemWearSlot {
+            equipment: slot,
+            index: slot_index,
+            expected,
+            melee,
+        } = wear;
+        let mut stack = if melee.is_some() {
+            let Some(stack) = self.exact_melee_slot_stack(wear) else {
+                return (false, MeleeWearOutcome::Unavailable);
+            };
+            stack
+        } else {
+            let stack = self.inventory.get_slot(slot_index);
+            if expected.is_some_and(|saved| !super::living::same_equipped_stack(&stack, saved)) {
+                return (false, MeleeWearOutcome::Unavailable);
+            }
+            stack
+        };
         let uid = stack.uid;
         let original_item = stack.item;
         let break_sound = stack
@@ -3039,73 +3265,101 @@ impl Player {
         // Preserve the existing notification/write ordering for ordinary engine callers.
         // Exact wear compares within the physical slot lock after any plugin veto/mutation,
         // and publishes its native notifications only after that comparison succeeded.
+        let mut attempted = false;
         let result = if expected.is_some() {
             self.damage_item_stack_internal(&mut stack, amount, true, |replacement| {
-                !matches!(
-                    self.gamemode.load(),
-                    GameMode::Creative | GameMode::Spectator
-                ) && self.living_entity.is_alive()
-                    && !self.living_entity.entity.is_removed()
-                    && write_slot(replacement)
+                attempted = true;
+                if melee.is_some() {
+                    self.commit_direct_melee_wear(wear, replacement)
+                } else {
+                    !matches!(
+                        self.gamemode.load(),
+                        GameMode::Creative | GameMode::Spectator
+                    ) && self.living_entity.is_alive()
+                        && !self.living_entity.entity.is_removed()
+                        && write_slot(replacement)
+                }
             })
         } else {
             self.damage_item_stack(&mut stack, amount)
         };
-        let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
-
-        if let Some((result, updated_stack)) = updated {
-            if expected.is_none() && !write_slot(&updated_stack) {
-                return false;
-            }
-            if result == DamageResult::Broken {
-                if let Some((_, contents)) = contents {
-                    let world = self.world();
-                    let position = self.get_entity().pos.load();
-                    for (_, item) in contents {
-                        world.spawn_item_at(position, item);
-                    }
-                }
-                self.increment_stat(
-                    statistics::StatisticCategory::Broken,
-                    original_item.id as i32,
-                    1,
-                );
-                if let Some(sound) = break_sound {
-                    self.world().play_sound(
-                        sound,
-                        pumpkin_data::sound::SoundCategory::Players,
-                        &self.living_entity.entity.pos.load(),
-                    );
-                }
-                self.world().send_entity_status(
-                    &self.living_entity.entity,
-                    super::equipment_break_status(slot),
-                    ActorEventID::None,
-                );
-            }
-
-            // A native break listener may have equipped a replacement after our
-            // committed wear. Do not publish the old empty slot over that item.
-            let updated_stack = if expected.is_some() {
-                self.inventory.get_slot(slot_index)
-            } else {
-                updated_stack
-            };
-            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
-            ));
-            self.sync_inventory_to_client();
-
-            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
-                self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
-            }
-
-            return true;
+        let outcome = self.melee_wear_outcome(wear, attempted, result, &stack);
+        if result == DamageResult::Untouched || expected.is_none() && !write_slot(&stack) {
+            return (false, outcome);
         }
+        if result == DamageResult::Broken {
+            self.publish_item_break(
+                slot,
+                original_item,
+                break_sound,
+                contents.map(|(_, items)| items),
+            );
+        }
+        self.sync_item_wear(wear, stack);
+        (true, outcome)
+    }
 
-        false
+    fn publish_item_break(
+        &self,
+        slot: &EquipmentSlot,
+        original_item: &pumpkin_data::item::Item,
+        break_sound: Option<Sound>,
+        contents: Option<Vec<(u8, ItemStack)>>,
+    ) {
+        if let Some(contents) = contents {
+            let world = self.world();
+            let position = self.get_entity().pos.load();
+            for (_, item) in contents {
+                world.spawn_item_at(position, item);
+            }
+        }
+        self.increment_stat(
+            statistics::StatisticCategory::Broken,
+            original_item.id as i32,
+            1,
+        );
+        if let Some(sound) = break_sound {
+            self.world().play_sound(
+                sound,
+                pumpkin_data::sound::SoundCategory::Players,
+                &self.living_entity.entity.pos.load(),
+            );
+        }
+        self.world().send_entity_status(
+            &self.living_entity.entity,
+            super::equipment_break_status(slot),
+            ActorEventID::None,
+        );
+    }
+
+    fn sync_item_wear(&self, wear: ItemWearSlot<'_>, updated_stack: ItemStack) {
+        // A native break listener may have equipped a replacement after our
+        // committed wear. Do not publish the old empty slot over that item.
+        let physical_stack = if wear.expected.is_some() {
+            self.inventory.get_slot(wear.index)
+        } else {
+            updated_stack
+        };
+        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+            (wear.index as i32).into(),
+            &ItemStackSerializer::from(physical_stack.clone()),
+        ));
+        self.sync_inventory_to_client();
+
+        // A listener can select another hotbar slot after the original commit.
+        // Native main-hand equipment and attributes reflect the actual selection.
+        if wear.melee.is_none()
+            && self.inventory.equipment_slot_index(wear.equipment) != Some(wear.index)
+        {
+            return;
+        }
+        let equipment_stack = if wear.melee.is_some() {
+            self.inventory.held_item()
+        } else {
+            physical_stack
+        };
+        self.living_entity
+            .send_equipment_changes(&[(wear.equipment.clone(), equipment_stack)]);
     }
 
     /// Convenience wrapper – damages the currently held (main-hand) item.
@@ -3138,7 +3392,15 @@ impl Player {
             .map_or(0, |tool| tool.damage_per_block as i32);
 
         if damage > 0 && self.inventory.get_slot(slot).are_equal(tool) {
-            self.damage_inventory_slot(&EquipmentSlot::MAIN_HAND, slot, damage, None);
+            self.damage_item_at_index(
+                ItemWearSlot {
+                    equipment: &EquipmentSlot::MAIN_HAND,
+                    index: slot,
+                    expected: None,
+                    melee: None,
+                },
+                damage,
+            );
         }
     }
 
@@ -7640,6 +7902,28 @@ impl Player {
             .load()
             .squared_magnitude(self.eye_position())
             < d * d
+    }
+
+    /// Only the ordinary Java attack/interact packet endpoints invoke the optional fallback.
+    /// Every other native range caller still uses the unmodified vanilla predicate.
+    pub(crate) fn can_interact_with_entity_packet(
+        &self,
+        target: &dyn EntityBase,
+        additional_range: f64,
+    ) -> bool {
+        if self.can_interact_with_entity(target, additional_range) {
+            return true;
+        }
+        let entity = target.get_entity();
+        !self.is_spectator()
+            && self.living_entity.is_alive()
+            && !entity.is_removed()
+            && !target.is_spectator()
+            && target.can_hit()
+            && Arc::ptr_eq(&self.world(), &entity.world.load_full())
+            && ENTITY_REACH_FROM_BLOCKS
+                .get()
+                .is_some_and(|hook| hook(self, target))
     }
 
     /// A multipart attack uses server-side bounds and the native attack pipeline.
