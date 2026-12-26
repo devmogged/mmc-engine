@@ -2046,10 +2046,23 @@ impl EntityChunkIndex {
     }
 
     fn collect_watched(&self, watched: Cylindrical, exclude_entity_id: i32) -> Vec<i32> {
-        if self.by_chunk.is_empty() || watched.view_distance.get() == 1 {
-            return Vec::new();
-        }
         let mut ids = Vec::new();
+        self.extend_watched(watched, None, exclude_entity_id, &mut ids);
+        ids
+    }
+
+    /// Appends every tracked entity id inside `watched` (excluding any chunk already covered by
+    /// `skip` so `current ∪ prev` can be collected without duplicates or a hash set).
+    fn extend_watched(
+        &self,
+        watched: Cylindrical,
+        skip: Option<Cylindrical>,
+        exclude_entity_id: i32,
+        ids: &mut Vec<i32>,
+    ) {
+        if self.by_chunk.is_empty() || watched.view_distance.get() == 1 {
+            return;
+        }
         if watched.view_distance.get() <= MAX_VIEW_DISTANCE {
             let offsets = Cylindrical::get_offsets(watched.view_distance.get());
             if offsets.len() <= self.by_chunk.len() {
@@ -2057,20 +2070,40 @@ impl EntityChunkIndex {
                     if let (Some(cx), Some(cz)) = (
                         watched.center.x.checked_add(i32::from(dx)),
                         watched.center.y.checked_add(i32::from(dz)),
-                    ) && let Some(bucket) = self.by_chunk.get(&Vector2::new(cx, cz))
-                    {
-                        ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
+                    ) {
+                        if skip.is_some_and(|covered| covered.is_within_distance(cx, cz)) {
+                            continue;
+                        }
+                        if let Some(bucket) = self.by_chunk.get(&Vector2::new(cx, cz)) {
+                            ids.extend(
+                                bucket.iter().copied().filter(|&id| id != exclude_entity_id),
+                            );
+                        }
                     }
                 }
-                return ids;
+                return;
             }
         }
         for (&chunk, bucket) in &self.by_chunk {
-            if watched.is_within_distance(chunk.x, chunk.y) {
+            if watched.is_within_distance(chunk.x, chunk.y)
+                && !skip.is_some_and(|covered| covered.is_within_distance(chunk.x, chunk.y))
+            {
                 ids.extend(bucket.iter().copied().filter(|&id| id != exclude_entity_id));
             }
         }
-        ids
+    }
+
+    fn collect_watched_union(
+        &self,
+        current: Cylindrical,
+        prev: Cylindrical,
+        exclude_entity_id: i32,
+        ids: &mut Vec<i32>,
+    ) {
+        self.extend_watched(current, None, exclude_entity_id, ids);
+        if prev != current {
+            self.extend_watched(prev, Some(current), exclude_entity_id, ids);
+        }
     }
 }
 
@@ -2082,8 +2115,11 @@ pub struct EntityTracker {
     snapshot_rebuild_lock: Mutex<()>,
     /// Incrementally maintained list of non-tracker-sleeping entities (O(1) insert and `swap_remove`).
     active_list: Mutex<Vec<Arc<TrackedEntity>>>,
-    /// Reusable scratch buffer for `update_all` when no player moved.
+    /// Reusable scratch buffer for `update_all`.
     active_scratch: Mutex<Vec<Arc<TrackedEntity>>>,
+    /// Last observed `watched_section` per player entity id so moving players only re-check
+    /// sleeping entities inside `current ∪ prev` instead of scanning the full world snapshot.
+    player_last_watched: Mutex<FxHashMap<i32, Cylindrical>>,
 }
 
 impl Default for EntityTracker {
@@ -2103,6 +2139,7 @@ impl EntityTracker {
             snapshot_rebuild_lock: Mutex::new(()),
             active_list: Mutex::new(Vec::new()),
             active_scratch: Mutex::new(Vec::new()),
+            player_last_watched: Mutex::new(FxHashMap::default()),
         }
     }
 
@@ -2303,6 +2340,10 @@ impl EntityTracker {
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let entity_id = player_arc.get_entity().entity_id;
         let watched = player_arc.watched_section.load();
+        self.player_last_watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(entity_id, watched);
         let ids = self
             .chunk_index
             .read()
@@ -2328,6 +2369,10 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` recreates the player -> forget and re-pair it as a viewer.
     pub fn repair_respawned_player(&self, player: &Arc<Player>, world: &World) {
         let entity_id = player.get_entity().entity_id;
+        self.player_last_watched
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(entity_id, player.watched_section.load());
         for entry in &self.entity_map {
             if *entry.key() != entity_id {
                 entry.value().forget_player(player);
@@ -2362,6 +2407,10 @@ impl EntityTracker {
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
         let entity_id = entity.get_entity().entity_id;
         if let Some(player) = entity.get_player() {
+            self.player_last_watched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&entity_id);
             for entry in &self.entity_map {
                 entry.value().remove_player(player);
             }
@@ -2414,26 +2463,35 @@ impl EntityTracker {
             })
             .collect();
 
-        // Check the small player set first so the common case (no player moved) avoids
-        // allocating a per-entity `entity_moved` mask and fuses visibility + `send_changes`
-        // into a single parallel pass over the cached snapshot.
+        // Check the small player set first so we know which players moved or changed watched
+        // chunks, and keep sleeping entities off the full-world snapshot scan.
         let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::new();
+        let mut moved_prev_watched: Vec<Option<Cylindrical>> = Vec::new();
         let mut moved_player_ids: FxHashSet<i32> = FxHashSet::default();
-        for snap in &all_snapshots {
-            if let Some(tracked) = self.entity_map.get(&snap.entity_id) {
-                let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
-                let old_pos = tracked.last_section_pos.load(Relaxed);
-                let section_changed = old_pos != new_pos;
-                let sub_section_moved =
-                    tracked.test_and_clear_flag(TRACKED_FLAG_POS_DIRTY, Relaxed);
-                if section_changed || sub_section_moved {
-                    let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos, Relaxed);
+        {
+            let mut last_watched = self
+                .player_last_watched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for snap in &all_snapshots {
+                let prev_watched = last_watched.insert(snap.entity_id, snap.watched);
+                let watched_changed = prev_watched != Some(snap.watched);
+                if let Some(tracked) = self.entity_map.get(&snap.entity_id) {
+                    let new_pos = tracked.entity.get_entity().packed_section_pos.load(Relaxed);
+                    let old_pos = tracked.last_section_pos.load(Relaxed);
+                    let section_changed = old_pos != new_pos;
+                    let sub_section_moved =
+                        tracked.test_and_clear_flag(TRACKED_FLAG_POS_DIRTY, Relaxed);
+                    if section_changed || sub_section_moved || watched_changed {
+                        let chunk_changed = (old_pos ^ new_pos) >> 20 != 0;
+                        tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                        if section_changed {
+                            tracked.last_section_pos.store(new_pos, Relaxed);
+                        }
+                        moved_snapshots.push(*snap);
+                        moved_prev_watched.push(prev_watched);
+                        moved_player_ids.insert(snap.entity_id);
                     }
-                    moved_snapshots.push(*snap);
-                    moved_player_ids.insert(snap.entity_id);
                 }
             }
         }
@@ -2476,40 +2534,94 @@ impl EntityTracker {
                 tracked.send_dirty_entity_data(tracked.entity.get_entity(), world);
             }
         };
-        if moved_snapshots.is_empty() {
-            let mut scratch = self
-                .active_scratch
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            scratch.clear();
-            let list = self
-                .active_list
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            scratch.extend(list.iter().cloned());
-            drop(list);
-            if scratch.len() < 512 {
-                for tracked in scratch.iter() {
-                    update_tracked(tracked);
-                }
-            } else {
-                scratch
-                    .par_iter()
-                    .with_min_len(256)
-                    .for_each(update_tracked);
+
+        // 1) Always process active (non-sleeping) entities via `active_list`.
+        let mut scratch = self
+            .active_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        scratch.clear();
+        let list = self
+            .active_list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        scratch.extend(list.iter().cloned());
+        drop(list);
+        if scratch.len() < 512 {
+            for tracked in scratch.iter() {
+                update_tracked(tracked);
             }
-            scratch.clear();
         } else {
-            let tracked_entities = self.snapshot();
-            if tracked_entities.len() < 512 {
-                for tracked in tracked_entities.iter() {
-                    update_tracked(tracked);
+            scratch
+                .par_iter()
+                .with_min_len(256)
+                .for_each(update_tracked);
+        }
+        scratch.clear();
+        drop(scratch);
+
+        // 2) For sleeping entities when players moved, query only `current ∪ prev` chunks via
+        // `chunk_index` instead of scanning the full world snapshot.
+        if !moved_snapshots.is_empty() {
+            if moved_prev_watched.iter().all(Option::is_some) {
+                let mut per_player_ids: Vec<Vec<i32>> = vec![Vec::new(); moved_snapshots.len()];
+                {
+                    let index = self
+                        .chunk_index
+                        .read()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    for ((snap, prev), ids) in moved_snapshots
+                        .iter()
+                        .zip(moved_prev_watched.iter())
+                        .zip(per_player_ids.iter_mut())
+                    {
+                        if let Some(prev_watched) = *prev {
+                            index.collect_watched_union(
+                                snap.watched,
+                                prev_watched,
+                                snap.entity_id,
+                                ids,
+                            );
+                        }
+                    }
+                }
+                for (snap, ids) in moved_snapshots.iter().zip(per_player_ids.iter()) {
+                    let single = std::slice::from_ref(snap);
+                    for &id in ids {
+                        if let Some(tracked) = self.get_tracked_entity(id)
+                            && tracked.flag(TRACKED_FLAG_SLEEPING, Ordering::Acquire)
+                        {
+                            tracked.update_players_from_snapshots(single, false);
+                            if tracked.bedrock_watchers.load(Relaxed) != 0 {
+                                self.wake_entity(id);
+                            }
+                        }
+                    }
                 }
             } else {
-                tracked_entities
-                    .par_iter()
-                    .with_min_len(256)
-                    .for_each(update_tracked);
+                // First tick for a player that bypassed `pair_new_player_with_tracked_entities`:
+                // fall back to full snapshot once to guarantee no stale viewer pairing remains.
+                let tracked_entities = self.snapshot();
+                let update_sleeping = |tracked: &Arc<TrackedEntity>| {
+                    if tracked.entity.get_player().is_none()
+                        && tracked.flag(TRACKED_FLAG_SLEEPING, Ordering::Acquire)
+                    {
+                        tracked.update_players_from_snapshots(&moved_snapshots, false);
+                        if tracked.bedrock_watchers.load(Relaxed) != 0 {
+                            self.wake_entity(tracked.entity_id);
+                        }
+                    }
+                };
+                if tracked_entities.len() < 512 {
+                    for tracked in tracked_entities.iter() {
+                        update_sleeping(tracked);
+                    }
+                } else {
+                    tracked_entities
+                        .par_iter()
+                        .with_min_len(256)
+                        .for_each(update_sleeping);
+                }
             }
         }
     }
