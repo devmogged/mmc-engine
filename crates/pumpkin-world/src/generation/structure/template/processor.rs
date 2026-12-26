@@ -386,6 +386,15 @@ impl ProcessorContext {
     }
 }
 
+// Limits and counts are flattened in pre-order. An exhausted outer cap
+// bypasses execution but still owns its delegate's slots for this block.
+fn skip_nested_capped_slots(mut processor: &StructureProcessor, capped_idx: &mut usize) {
+    while let StructureProcessor::Capped { delegate, .. } = processor {
+        *capped_idx += 1;
+        processor = delegate;
+    }
+}
+
 fn collect_capped_limits(
     processors: &[StructureProcessor],
     limits: &mut Vec<i32>,
@@ -529,14 +538,7 @@ impl StructureProcessor {
                         }
                         return res;
                     }
-                    // Limits and counts are flattened in pre-order. An
-                    // exhausted outer cap bypasses execution, but still
-                    // owns its delegate's cap slots for this block.
-                    let mut skipped = delegate.as_ref();
-                    while let Self::Capped { delegate, .. } = skipped {
-                        *capped_idx += 1;
-                        skipped = delegate.as_ref();
-                    }
+                    skip_nested_capped_slots(delegate, capped_idx);
                     Some(state)
                 } else {
                     delegate.process_with_context(
@@ -1487,16 +1489,15 @@ mod capped_cursor_tests {
         let mut nbt = None;
         let mut capped_idx = 0;
         for processor in processors {
-            state = processor
-                .process_with_context(
-                    &EmptyPlacer,
-                    Vector3::new(0, 0, 0),
-                    state,
-                    &mut nbt,
-                    context,
-                    &mut capped_idx,
-                    rng,
-                )?;
+            state = processor.process_with_context(
+                &EmptyPlacer,
+                Vector3::new(0, 0, 0),
+                state,
+                &mut nbt,
+                context,
+                &mut capped_idx,
+                rng,
+            )?;
         }
         Some((state.id, capped_idx))
     }
