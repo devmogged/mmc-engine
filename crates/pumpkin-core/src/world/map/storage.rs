@@ -13,17 +13,18 @@ use pumpkin_nbt::{
     tag::NbtTag,
 };
 use pumpkin_world::world_info::{
-    MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, data_files::minecraft_data_dir,
+    MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+    data_files::{decode_map_data, minecraft_data_dir},
 };
 
 use super::{MAX_MAP_MARKERS, MapData, MapDecoration, MapOverlay};
 use pumpkin_util::math::position::BlockPos;
 
-const COLORS: usize = 128 * 128;
 const DECORATIONS: &str = "pumpkin:decorations";
 const OVERLAYS: &str = "moddedmc:map_overlays";
 
 pub(super) struct MapStorage {
+    pub(super) world_path: PathBuf,
     directory: PathBuf,
     ids: RwLock<HashSet<i32>>,
     pub(super) save_gate: Mutex<()>,
@@ -50,19 +51,21 @@ impl MapStorage {
             }
         };
         Self {
+            world_path: world.to_owned(),
             directory,
             ids: RwLock::new(ids),
             save_gate: Mutex::new(()),
         }
     }
 
-    pub(super) fn next_id_floor(&self) -> i32 {
+    pub(super) fn highest_id(&self) -> i32 {
         self.ids
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .max()
-            .map_or(0, |id| id.saturating_add(1))
+            .copied()
+            .unwrap_or(-1)
     }
 
     fn path(&self, id: i32) -> PathBuf {
@@ -119,22 +122,12 @@ impl MapStorage {
 }
 
 fn decode(data: &NbtCompound) -> Option<MapData> {
-    let scale = data.get_byte("scale")?;
-    if !(0..=4).contains(&scale) {
-        return None;
-    }
-    let colors: &[i8; COLORS] = data.get_byte_array("colors")?.try_into().ok()?;
-    let dimension = data.get_string("dimension")?;
-    let mut map = MapData::new_named(
-        dimension.to_owned(),
-        data.get_int("xCenter")?,
-        data.get_int("zCenter")?,
-        scale,
-    );
-    map.locked = data.get_bool("locked").unwrap_or(false);
-    for (target, color) in map.colors.iter_mut().zip(colors) {
-        *target = color.cast_unsigned();
-    }
+    let saved = decode_map_data(data).ok()?;
+    let mut map = MapData::new_named(saved.dimension, saved.center_x, saved.center_z, saved.scale);
+    map.locked = saved.locked;
+    map.tracking_position = saved.tracking_position;
+    map.unlimited_tracking = saved.unlimited_tracking;
+    map.colors = saved.colors;
     map.decorations = data
         .get_list(DECORATIONS)
         .unwrap_or_default()
@@ -158,6 +151,8 @@ fn decode(data: &NbtCompound) -> Option<MapData> {
                 | "zCenter"
                 | "scale"
                 | "locked"
+                | "trackingPosition"
+                | "unlimitedTracking"
                 | "colors"
                 | DECORATIONS
                 | OVERLAYS
@@ -238,12 +233,8 @@ pub(super) fn encode(map: &MapData) -> NbtCompound {
     data.put_int("zCenter", map.center_z);
     data.put_byte("scale", map.scale);
     data.put_bool("locked", map.locked);
-    if data.get("trackingPosition").is_none() {
-        data.put_bool("trackingPosition", true);
-    }
-    if data.get("unlimitedTracking").is_none() {
-        data.put_bool("unlimitedTracking", false);
-    }
+    data.put_bool("trackingPosition", map.tracking_position);
+    data.put_bool("unlimitedTracking", map.unlimited_tracking);
     let colors = map.colors.iter().copied().map(u8::cast_signed).collect();
     data.put("colors", NbtTag::ByteArray(colors));
     data.put_list(
@@ -278,9 +269,51 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
 
     #[test]
+    fn grid_center_and_tracking_survive_both_map_readers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_world::world_info::data_files::{read_map_data, read_map_index};
+        let world = tempfile::tempdir()?;
+        let manager = MapManager::for_world(world.path(), 0);
+        let id = manager.next_map_id().ok_or("no map id")?;
+        assert_eq!(id, 0);
+        let map = manager.create_fresh_map(id, "minecraft:overworld".into(), 0.5, 3.5, 0);
+        let mut data = map.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!((data.center_x, data.center_z), (0, 0));
+        assert_eq!(
+            data.project_marker(BlockPos::new(3, 151, 0), 0.0),
+            Some((6, 0))
+        );
+        data.tracking_position = false;
+        data.unlimited_tracking = true;
+        data.set_color(17, 42, 187);
+        drop(data);
+        manager.save_dirty()?;
+        assert_eq!(read_map_index(world.path())?, Some(id));
+        let vanilla = read_map_data(world.path(), id)?.ok_or("missing vanilla map")?;
+        assert!(!vanilla.tracking_position && vanilla.unlimited_tracking);
+        let reopened = MapManager::for_world(world.path(), 0);
+        let restored = reopened.get_map(id).ok_or("missing map")?;
+        let data = restored.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(data.colors, vanilla.colors);
+        assert!(!data.tracking_position && data.unlimited_tracking);
+        assert_eq!(reopened.next_map_id(), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_map_index_never_wraps_or_reuses_an_id() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::world_info::data_files::write_map_index;
+        let world = tempfile::tempdir()?;
+        write_map_index(world.path(), i32::MAX)?;
+        let manager = MapManager::for_world(world.path(), 0);
+        assert_eq!(manager.next_map_id(), None);
+        Ok(())
+    }
+
+    #[test]
     fn a_sent_and_locked_map_reopens_with_its_pixels_and_metadata() -> io::Result<()> {
         let world = tempfile::tempdir()?;
-        let manager = MapManager::for_world(world.path());
+        let manager = MapManager::for_world(world.path(), 0);
         let original = manager.create_map(7, &Dimension::OVERWORLD, -128, 64, 2);
         let mut data = original.lock().unwrap_or_else(PoisonError::into_inner);
         data.locked = true;
@@ -308,8 +341,8 @@ mod tests {
                 .is_file()
         );
         drop(manager);
-        let recovered = MapManager::for_world(world.path());
-        assert_eq!(recovered.next_id_floor(), 8);
+        let recovered = MapManager::for_world(world.path(), 0);
+        assert_eq!(recovered.next_map_id(), Some(8));
         let recovered = recovered.get_map(7).expect("map persisted");
         let data = recovered.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!((data.center_x, data.center_z, data.scale), (-128, 64, 2));

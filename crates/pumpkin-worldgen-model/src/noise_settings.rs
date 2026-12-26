@@ -48,7 +48,9 @@ pub struct NoiseSettingsFileStruct {
     pub legacy_random_source: bool,
     pub sea_level: i32,
     pub default_fluid: BlockStateCodecStruct,
-    pub default_block: BlockStateCodecStruct,
+    /// Absent since 26.4; derived from the material rule's final block.
+    #[serde(default)]
+    pub default_block: Option<BlockStateCodecStruct>,
     #[serde(rename = "noise")]
     pub shape: GenerationShapeConfigStruct,
     #[serde(default)]
@@ -239,8 +241,12 @@ impl ToTokens for NoiseSettingsStruct {
 
 impl NoiseSettingsStruct {
     /// Normalizes the vanilla registry formats to generation settings.
-    #[must_use]
-    pub fn from_json(name: &str, noise_settings: NoiseSettingsFileStruct) -> Self {
+    /// `resolve_rule` returns the JSON of a named `material_rule` entry.
+    pub fn from_json(
+        name: &str,
+        noise_settings: NoiseSettingsFileStruct,
+        resolve_rule: impl Fn(&str) -> Option<serde_json::Value>,
+    ) -> Result<Self, String> {
         let aquifers_enabled =
             noise_settings.aquifers.is_some() || noise_settings.aquifers_enabled.unwrap_or(false);
         let ore_veins_enabled = noise_settings.ore_veins_enabled.unwrap_or(aquifers_enabled);
@@ -270,16 +276,56 @@ impl NoiseSettingsStruct {
             },
         };
 
-        Self {
+        let default_block = match noise_settings.default_block {
+            Some(block) => block,
+            None => material_rule_fallback_block(
+                noise_settings
+                    .material_rule
+                    .as_ref()
+                    .ok_or("noise settings without default_block need a material_rule")?,
+                &resolve_rule,
+            )?,
+        };
+
+        Ok(Self {
             aquifers_enabled,
             ore_veins_enabled,
             legacy_random_source: noise_settings.legacy_random_source,
             sea_level: noise_settings.sea_level,
             default_fluid: noise_settings.default_fluid,
-            default_block: noise_settings.default_block,
+            default_block,
             shape,
             spawn_target,
+        })
+    }
+}
+
+/// The base block is the material rule's final, unconditional `block` entry. Terrain is
+/// filled with a default block before the rule applies, so it is taken from there.
+fn material_rule_fallback_block(
+    rule: &serde_json::Value,
+    resolve_rule: &impl Fn(&str) -> Option<serde_json::Value>,
+) -> Result<BlockStateCodecStruct, String> {
+    match rule {
+        serde_json::Value::String(id) => {
+            let rule = resolve_rule(id).ok_or_else(|| format!("unknown material rule {id}"))?;
+            material_rule_fallback_block(&rule, resolve_rule)
         }
+        serde_json::Value::Object(rule) => match rule.get("type").and_then(|t| t.as_str()) {
+            Some("minecraft:block") => serde_json::from_value(rule["result_state"].clone())
+                .map_err(|error| format!("material rule block state: {error}")),
+            Some("minecraft:sequence") => material_rule_fallback_block(
+                rule["sequence"]
+                    .as_array()
+                    .and_then(|sequence| sequence.last())
+                    .ok_or("empty material rule sequence")?,
+                resolve_rule,
+            ),
+            other => Err(format!(
+                "material rule ends in {other:?} instead of a block"
+            )),
+        },
+        other => Err(format!("unexpected material rule {other}")),
     }
 }
 

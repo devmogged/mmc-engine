@@ -179,14 +179,9 @@ async fn run_server(launch: Launch) {
 fn initialize_runtime() {
     let _ = MAIN_THREAD.set(thread::current().id());
 
-    // reqwest is built with `rustls-no-provider`, so pick the ring provider (the one
-    // wasmtime-wasi-http/rtc already force) before any client can be constructed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
-    // Initialize global Rayon thread pool with named worker threads
-    let _ = rayon::ThreadPoolBuilder::new()
-        .thread_name(|i| format!("Rayon-Worker-{i}"))
-        .build_global();
+    // reqwest is built with `rustls-no-provider`, so pick a provider before any
+    // client can be constructed.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // Set the panic handler.
     std::panic::set_hook(Box::new(handle_panic));
@@ -464,6 +459,8 @@ pub struct DedicatedServerOptions {
     pub convert_world: Option<String>,
     #[arg(long = "init-settings", alias = "initSettings")]
     pub init_settings: bool,
+    #[arg(long = "force-upgrade", alias = "forceUpgrade")]
+    pub force_upgrade: bool,
 }
 
 fn parse_dedicated_args(
@@ -483,7 +480,9 @@ fn parse_dedicated_args(
                     known.extend(args.next_if(|value| !value.starts_with('-')));
                 }
             }
-            "--init-settings" | "--initSettings" => known.push(arg),
+            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" => {
+                known.push(arg);
+            }
             _ => warn_unknown(&arg),
         }
     }
@@ -513,4 +512,23 @@ pub fn parse_startup_command(
         }));
     }
     parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dedicated_args;
+
+    #[test]
+    fn force_upgrade_is_opt_in_and_accepts_both_spellings() -> Result<(), clap::Error> {
+        let mut unknown = Vec::new();
+        let mut warn = |arg: &str| unknown.push(arg.to_owned());
+        assert!(!parse_dedicated_args(Vec::new(), &mut warn)?.force_upgrade);
+        for flag in ["--force-upgrade", "--forceUpgrade"] {
+            let options = parse_dedicated_args(vec![flag.to_owned()], &mut warn)?;
+            assert!(options.force_upgrade);
+            assert!(options.convert_world.is_none());
+        }
+        assert!(unknown.is_empty());
+        Ok(())
+    }
 }

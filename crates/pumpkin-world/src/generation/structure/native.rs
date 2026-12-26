@@ -621,7 +621,7 @@ fn structure_entities_respect_chunk_bounds_and_preserve_loot() {
     use pumpkin_data::{Block, dimension::Dimension};
     use pumpkin_util::{random::legacy_rand::LegacyRand, world_seed::Seed};
 
-    let generator = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let generator = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
         Seed(42),
         Dimension::OVERWORLD,
     )));

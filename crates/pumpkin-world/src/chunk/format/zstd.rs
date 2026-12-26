@@ -10,13 +10,10 @@ const LEVEL: i32 = 1;
 /// (~20-100 KiB blobs where level 4 stays sub-millisecond on Rayon while cutting metadata size).
 pub const PUMP_V3_ZSTD_LEVEL: i32 = 4;
 
-/// Cap pooled zstd contexts so global Rayon workers don't pin dozens of multi-megabyte
-/// hash tables indefinitely after a save burst.
-const MAX_POOLED_COMPRESSORS: usize = 8;
-const MAX_POOLED_COMPACT_COMPRESSORS: usize = 4;
+/// Cap pooled level-1 zstd contexts so save bursts don't pin dozens of hash tables indefinitely.
+const MAX_POOLED_COMPRESSORS: usize = 2;
 
 static COMPRESSOR_POOL: Mutex<Vec<CompressContext>> = Mutex::new(Vec::new());
-static COMPACT_COMPRESSOR_POOL: Mutex<Vec<CompressContext>> = Mutex::new(Vec::new());
 
 fn compress_with_pool(
     pool: &Mutex<Vec<CompressContext>>,
@@ -56,15 +53,18 @@ pub fn compress_append(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressEr
     compress_with_pool(&COMPRESSOR_POOL, MAX_POOLED_COMPRESSORS, LEVEL, input, out)
 }
 
-/// Appends one level-5 zstd frame holding `input` to `out` for Pump v3 columnar bundles.
+/// Appends one compact level-4 `DFast` zstd frame holding `input` to `out` for Pump v3 bundles.
+///
+/// Uses an unpooled `CompressContext` sized to `input.len()` so multi-megabyte hash tables are
+/// never pinned in RSS after a flush, and omits the redundant zstd content checksum (Pump v3
+/// groups already carry an independent XXH64 checksum).
 pub fn compress_append_compact(input: &[u8], out: &mut Vec<u8>) -> Result<(), CompressError> {
-    compress_with_pool(
-        &COMPACT_COMPRESSOR_POOL,
-        MAX_POOLED_COMPACT_COMPRESSORS,
-        PUMP_V3_ZSTD_LEVEL,
-        input,
-        out,
-    )
+    let mut ctx = CompressContext::new(PUMP_V3_ZSTD_LEVEL)?;
+    ctx.set_content_checksum(false);
+    let frame = ctx.compress(input)?;
+    out.reserve_exact(frame.len());
+    out.extend_from_slice(&frame);
+    Ok(())
 }
 
 /// Releases pooled zstd compression contexts when chunk I/O and generation are idle.
@@ -74,11 +74,4 @@ pub fn clear_compressor_pool() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     pool.clear();
     pool.shrink_to_fit();
-    drop(pool);
-
-    let mut compact = COMPACT_COMPRESSOR_POOL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    compact.clear();
-    compact.shrink_to_fit();
 }

@@ -37,16 +37,12 @@ impl BedrockClient {
                 }
 
                 if player.gamemode.load() == GameMode::Creative {
-                    let new_state = world.mine_player_block(
-                        &location,
-                        player,
-                        BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-                    );
-                    if new_state.is_some() {
-                        server
-                            .block_registry
-                            .broken(&world, block, player, &location, server, state);
+                    if !player.break_block(&world, &location) {
+                        player.sync_block_state(&world, location);
                     }
+                } else if player.block_action_restricted(block) {
+                    player.stop_mining();
+                    player.sync_block_state(&world, location);
                 } else if !state.is_air() {
                     let starts_breaking = !player.mining.load(Ordering::Relaxed)
                         || player.mining_pos.load() != location;
@@ -54,42 +50,16 @@ impl BedrockClient {
                         server
                             .block_registry
                             .attack(&world, block, state, &location, player);
+                        // the attack callback may have moved the player
+                        if !Arc::ptr_eq(&player.world(), &world) {
+                            return;
+                        }
                     }
                     let speed = crate::block::calc_block_breaking(player, state, block);
                     if speed >= 1.0 {
                         player.stop_mining();
-                        let broken_state = world.get_block_state(&location);
-                        let can_harvest = player.can_harvest(broken_state, block);
-                        let flags = if can_harvest {
-                            BlockFlags::NOTIFY_ALL
-                        } else {
-                            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
-                        };
-                        let new_state = world.mine_player_block(&location, player, flags);
-                        if new_state.is_some() {
-                            server.block_registry.broken(
-                                &world,
-                                block,
-                                player,
-                                &location,
-                                server,
-                                broken_state,
-                            );
-                            player.apply_tool_damage_for_block_break(broken_state);
-                            if can_harvest {
-                                player.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-                            }
-                            let item_id = player.inventory().held_item().item.id;
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Mined,
-                                block.id.as_u16() as i32,
-                                1,
-                            );
+                        if !player.break_block(&world, &location) {
+                            player.sync_block_state(&world, location);
                         }
                     } else {
                         // Bedrock faces use the same order as Java's `Direction`; Continue
@@ -158,36 +128,11 @@ impl BedrockClient {
                         && speed * elapsed as f32 >= MIN_PREDICTED_BREAK_PROGRESS
                     {
                         player.stop_mining();
-
-                        let can_harvest = player.can_harvest(state, block);
-                        let flags = if can_harvest {
-                            BlockFlags::NOTIFY_ALL
-                        } else {
-                            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
-                        };
-                        if world.mine_player_block(&location, player, flags).is_some() {
-                            server
-                                .block_registry
-                                .broken(&world, block, player, &location, server, state);
-                            player.apply_tool_damage_for_block_break(state);
-                            if can_harvest {
-                                player.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-                            }
-                            let item_id = player.inventory().held_item().item.id;
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Mined,
-                                block.id.as_u16() as i32,
-                                1,
-                            );
+                        if !player.break_block(&world, &location) {
+                            player.sync_block_state(&world, location);
                         }
                     } else {
-                        let runtime_id = pumpkin_data::BlockState::to_be_network_id(state.id);
-                        self.try_enqueue_client_packet(&CUpdateBlock::new(location, runtime_id));
+                        player.sync_block_state(&world, location);
                         if matches!(action, PlayerAction::StopDestroyBlock) {
                             player.stop_mining();
                         } else {
@@ -257,7 +202,9 @@ impl BedrockClient {
                 player.update_player_pose();
             }
             PlayerAction::StopSleeping => {
-                player.wake_up();
+                if player.is_sleeping() {
+                    player.stop_sleep_in_bed(false, true);
+                }
             }
             PlayerAction::Respawn
                 if player.living_entity.dead.load(Ordering::Relaxed)

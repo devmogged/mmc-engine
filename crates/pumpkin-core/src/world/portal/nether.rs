@@ -6,7 +6,10 @@ use pumpkin_data::{
     tag::Taggable,
 };
 use pumpkin_util::math::{
-    boundingbox::EntityDimensions, position::BlockPos, vector2::Vector2, vector3::Vector3,
+    boundingbox::{BoundingBox, EntityDimensions},
+    position::BlockPos,
+    vector2::Vector2,
+    vector3::Vector3,
 };
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use std::sync::{Arc, LazyLock};
@@ -102,29 +105,11 @@ impl PortalSearchResult {
         }
     }
 
-    /// Calculates the yaw adjustment when teleporting between portals with different axes.
-    /// Returns the new yaw value for the entity.
+    /// The yaw turn when teleporting from a portal on `source_axis` to this one.
+    /// Vanilla `createDimensionTransition` turns by 90 for either change of axis.
     #[must_use]
-    pub fn calculate_teleport_yaw(
-        &self,
-        current_yaw: f32,
-        source_axis: Option<HorizontalAxis>,
-    ) -> f32 {
-        let Some(src_axis) = source_axis else {
-            return current_yaw;
-        };
-
-        if src_axis == self.axis {
-            return current_yaw;
-        }
-
-        // Axis changed, rotate yaw by 90 degrees
-        // X axis portal faces East/West, Z axis portal faces North/South
-        match (src_axis, self.axis) {
-            (HorizontalAxis::X, HorizontalAxis::Z) => current_yaw + 90.0,
-            (HorizontalAxis::Z, HorizontalAxis::X) => current_yaw - 90.0,
-            _ => current_yaw,
-        }
+    pub fn teleport_yaw_turn(&self, source_axis: HorizontalAxis) -> f32 {
+        if source_axis == self.axis { 0.0 } else { 90.0 }
     }
 
     #[must_use]
@@ -214,72 +199,56 @@ impl PortalSearchResult {
         fallback: Vector3<f64>,
         dimensions: &EntityDimensions,
     ) -> Vector3<f64> {
-        if dimensions.width > 4.0 || dimensions.height > 4.0 {
-            return fallback;
-        }
-
-        let half_height = f64::from(dimensions.height) / 2.0;
-        let check_pos = Vector3::new(fallback.x, fallback.y + half_height, fallback.z);
-
-        if Self::is_position_clear(world, check_pos, dimensions) {
-            return fallback;
-        }
-
-        let search_radius = 1.0;
-        let step = 0.5;
-
-        let mut best_pos = fallback;
-        let mut best_dist = f64::MAX;
-
-        let mut dx = -search_radius;
-        while dx <= search_radius {
-            let mut dz = -search_radius;
-            while dz <= search_radius {
-                let test_pos = Vector3::new(check_pos.x + dx, check_pos.y, check_pos.z + dz);
-                if Self::is_position_clear(world, test_pos, dimensions) {
-                    let dist = dx * dx + dz * dz;
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best_pos = Vector3::new(test_pos.x, fallback.y, test_pos.z);
-                    }
-                }
-                dz += step;
-            }
-            dx += step;
-        }
-
-        best_pos
+        self.try_find_open_position(world, fallback, dimensions)
+            .unwrap_or(fallback)
     }
 
-    fn is_position_clear(
-        world: &Arc<World>,
-        center: Vector3<f64>,
+    /// A portal may still be lit with a wall against both faces. A queued
+    /// transfer must be cancelled when the traveler cannot fit on either side.
+    pub(super) fn try_find_open_position(
+        &self,
+        world: &World,
+        target: Vector3<f64>,
         dimensions: &EntityDimensions,
-    ) -> bool {
-        let half_width = f64::from(dimensions.width) / 2.0;
-        let height = f64::from(dimensions.height);
+    ) -> Option<Vector3<f64>> {
+        let clear = |pos: Vector3<f64>| {
+            let bounds = BoundingBox::new_from_pos(pos.x, pos.y, pos.z, dimensions);
+            world.is_space_empty(bounds.contract_all(1.0E-7))
+        };
+        if clear(target) {
+            return Some(target);
+        }
+        if dimensions.width > 4.0 || dimensions.height > 4.0 {
+            return None;
+        }
 
-        // Calculate the bounding box in block coordinates
-        let min_x = (center.x - half_width).floor() as i32;
-        let max_x = (center.x + half_width).floor() as i32;
-        let min_y = (center.y - height / 2.0).floor() as i32;
-        let max_y = (center.y + height / 2.0).floor() as i32;
-        let min_z = (center.z - half_width).floor() as i32;
-        let max_z = (center.z + half_width).floor() as i32;
+        // A fractional entry offset can put the traveler against a wall.
+        // Half-block steps alone can miss the only clear plane between two walls.
+        let mut centered = target;
+        match self.axis {
+            HorizontalAxis::X => centered.z = f64::from(self.lower_corner.0.z) + 0.5,
+            HorizontalAxis::Z => centered.x = f64::from(self.lower_corner.0.x) + 0.5,
+        }
+        if centered != target && clear(centered) {
+            return Some(centered);
+        }
 
-        // Check ALL blocks that overlap with the entity bounding box
-        for x in min_x..=max_x {
-            for y in min_y..=max_y {
-                for z in min_z..=max_z {
-                    let block_pos = BlockPos(Vector3::new(x, y, z));
-                    let state = world.get_block_state(&block_pos);
-                    if state.is_solid_block() {
-                        return false;
-                    }
+        let mut best = None;
+        let mut distance = i32::MAX;
+        for dx in -2..=2 {
+            for dz in -2..=2 {
+                let squared = dx * dx + dz * dz;
+                if squared == 0 || squared >= distance {
+                    continue;
+                }
+                let pos = target.add_raw(f64::from(dx) * 0.5, 0.0, f64::from(dz) * 0.5);
+                if clear(pos) {
+                    best = Some(pos);
+                    distance = squared;
                 }
             }
         }
-        true
+        best
     }
 }
 
@@ -557,17 +526,67 @@ impl NetherPortal {
         }
     }
 
+    pub(super) async fn resolve_exit(
+        world: &Arc<World>,
+        target: BlockPos,
+        source_axis: HorizontalAxis,
+        chunks: &mut super::PortalChunks,
+    ) -> Option<PortalSearchResult> {
+        // An unreadable candidate must not be mistaken for an empty search.
+        let positions = Self::load_candidates(world, target, chunks).await?;
+        let (corner, axis, width, build) = if let Some(exit) =
+            Self::nearest_portal(world, target, positions)
+        {
+            (exit.lower_corner, exit.axis, exit.width, None)
+        } else {
+            chunks
+                .load_area(world, target.add(-16, 0, -16), target.add(16, 0, 16))
+                .await?;
+            let (corner, axis, fallback) = Self::find_safe_location(world, target, source_axis)?;
+            (corner, axis, Self::MIN_WIDTH, Some(fallback))
+        };
+
+        // The selected frame and the space on both sides can cross the
+        // boundary of the initial search area, especially at negative X/Z.
+        let width = i32::try_from(width).ok()?;
+        let far = match axis {
+            HorizontalAxis::X => corner.add(width, 0, 1),
+            HorizontalAxis::Z => corner.add(1, 0, width),
+        };
+        chunks.load_area(world, corner.add(-1, 0, -1), far).await?;
+        if let Some(fallback) = build {
+            Self::build_portal_frame(world, corner, axis, fallback);
+        }
+
+        // A rejected write or a stale POI must never teleport into solid terrain.
+        let portal = Self::get_on_axis(world, &corner, axis)?;
+        portal.was_already_valid().then_some(PortalSearchResult {
+            lower_corner: portal.lower_conor,
+            axis,
+            width: portal.width,
+            height: portal.height,
+        })
+    }
+
     pub async fn search_for_portal(
         world: &Arc<World>,
         target_pos: BlockPos,
     ) -> Option<PortalSearchResult> {
+        let mut chunks = super::PortalChunks::default();
+        let positions = Self::load_candidates(world, target_pos, &mut chunks).await?;
+        Self::nearest_portal(world, target_pos, positions)
+    }
+
+    async fn load_candidates(
+        world: &Arc<World>,
+        target_pos: BlockPos,
+        chunks: &mut super::PortalChunks,
+    ) -> Option<Vec<BlockPos>> {
         tracing::debug!(
             "Searching for portal in {:?} around {:?}",
             world.dimension.minecraft_name,
             target_pos
         );
-        let min_y = world.min_y;
-        let max_y = min_y + world.dimension.height - 1;
 
         let search_radius = if world.dimension.has_ceiling {
             SEARCH_RADIUS_NETHER
@@ -593,14 +612,23 @@ impl NetherPortal {
         for chunk in &candidate_chunks {
             for dx in -1..=1 {
                 for dz in -1..=1 {
-                    world
-                        .level
-                        .get_or_fetch_chunk(Vector2::new(chunk.x + dx, chunk.y + dz), |_| ())
-                        .await;
+                    chunks
+                        .load(world, Vector2::new(chunk.x + dx, chunk.y + dz))
+                        .await?;
                 }
             }
         }
 
+        Some(portal_positions)
+    }
+
+    fn nearest_portal(
+        world: &World,
+        target_pos: BlockPos,
+        portal_positions: Vec<BlockPos>,
+    ) -> Option<PortalSearchResult> {
+        let min_y = world.min_y;
+        let max_y = min_y + world.dimension.height - 1;
         let worldborder = world
             .worldborder
             .lock()
@@ -954,7 +982,268 @@ impl NetherPortal {
 mod tests {
     use super::*;
     use crate::world::border::Worldborder;
+    use pumpkin_util::math::boundingbox::EntityDimensions;
     use rustc_hash::FxHashSet;
+
+    #[tokio::test]
+    async fn portal_exit_holds_both_sides_of_the_chunk_boundary()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use crate::world::portal::PortalChunks;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkLoading};
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER);
+        for x in -2..=1 {
+            for z in -1..=1 {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+            }
+        }
+
+        // The fallback frame straddles x = 0, with its landing pad crossing z = 0.
+        let target = BlockPos::new(0, 72, 0);
+        let mut chunks = PortalChunks::default();
+        let exit = NetherPortal::resolve_exit(&world, target, HorizontalAxis::X, &mut chunks)
+            .await
+            .ok_or("missing fallback exit")?;
+        assert_eq!(exit.lower_corner, target.add(-1, 0, 0));
+        for x in -1..=0 {
+            for y in 0..3 {
+                assert_eq!(world.get_block(&target.add(x, y, 0)), &Block::NETHER_PORTAL);
+            }
+        }
+
+        let tickets = || {
+            world
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ticket
+                .clone()
+        };
+        let held = tickets();
+        assert_eq!(held.len(), 4);
+        for x in -1..=0 {
+            for z in -1..=0 {
+                assert_eq!(held[&Vector2::new(x, z)], [ChunkLoading::FULL_CHUNK_LEVEL]);
+            }
+        }
+
+        // The entity can disappear between the lookup and the destination handoff.
+        // Draining the queue must release these tickets and leave other owners alone.
+        world.queue_portal_teleport(
+            i32::MAX,
+            crate::plugin::player::player_teleport::TeleportCause::NetherPortal,
+            crate::world::portal::TeleportTransition::absolute(
+                world.clone(),
+                exit.get_teleport_position(),
+                None,
+                None,
+            ),
+            chunks,
+        );
+        assert_eq!(tickets(), held);
+        let other = world.chunk_load_ticket(target.chunk_position(), false);
+        world.drain_pending_portal_teleports();
+        let remaining = tickets();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(
+            remaining[&target.chunk_position()],
+            [ChunkLoading::FULL_CHUNK_LEVEL]
+        );
+        drop(other);
+        assert!(tickets().is_empty());
+
+        // Approaching from a Z-axis portal must find the existing X-axis exit.
+        let mut second = PortalChunks::default();
+        let existing = NetherPortal::resolve_exit(&world, target, HorizontalAxis::Z, &mut second)
+            .await
+            .ok_or("missing existing exit")?;
+        assert_eq!(existing.lower_corner, exit.lower_corner);
+        assert_eq!(existing.axis, HorizontalAxis::X);
+        assert_eq!(tickets(), held);
+        drop(second);
+        assert!(tickets().is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn portal_exit_checks_the_travelers_box_against_both_faces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world_in_dimension;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let corner = BlockPos::new(7, 72, 7);
+        NetherPortal::build_portal_frame(&world, corner, HorizontalAxis::X, true);
+        let wall = |z, block: &Block| {
+            for x in 0..2 {
+                for y in 0..3 {
+                    world.set_block_state(
+                        &corner.add(x, y, z),
+                        block.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+            }
+        };
+        wall(-1, &Block::STONE);
+        wall(1, &Block::STONE);
+        let frame = NetherPortal::get_on_axis(&world, &corner, HorizontalAxis::X)
+            .ok_or("missing portal")?;
+        assert!(frame.was_already_valid());
+        let exit = PortalSearchResult {
+            lower_corner: corner,
+            axis: HorizontalAxis::X,
+            width: frame.width(),
+            height: frame.height(),
+        };
+        let center = exit.get_teleport_position();
+        // Touching the roof or walls exactly is not an intersection.
+        let tight = EntityDimensions::new(1.0, 3.0, 1.6);
+        assert_eq!(
+            exit.try_find_open_position(&world, center, &tight),
+            Some(center)
+        );
+        let offset = center.add_raw(0.0, 0.0, 0.25);
+        assert_eq!(
+            exit.try_find_open_position(&world, offset, &tight),
+            Some(center)
+        );
+        let boat = EntityDimensions::new(1.375, 0.5625, 0.5);
+        assert_eq!(exit.try_find_open_position(&world, center, &boat), None);
+        wall(1, &Block::AIR);
+        assert_eq!(
+            exit.try_find_open_position(&world, center, &boat),
+            Some(center.add_raw(0.0, 0.0, 0.5)),
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn portal_teleport_position_x_axis() {
+        let portal = PortalSearchResult {
+            lower_corner: BlockPos::new(10, 64, 5),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let pos = portal.get_teleport_position();
+        // Width is 2 along X, so center X is 10 + 1.0 = 11.0, Y is 64.0, Z is 5.5
+        assert_eq!(pos, Vector3::new(11.0, 64.0, 5.5));
+    }
+
+    #[test]
+    fn portal_teleport_position_z_axis() {
+        let portal = PortalSearchResult {
+            lower_corner: BlockPos::new(5, 64, 10),
+            axis: HorizontalAxis::Z,
+            width: 2,
+            height: 3,
+        };
+        let pos = portal.get_teleport_position();
+        // Width is 2 along Z, so center X is 5.5, Y is 64.0, Z is 10 + 1.0 = 11.0
+        assert_eq!(pos, Vector3::new(5.5, 64.0, 11.0));
+    }
+
+    #[test]
+    fn portal_relative_exit_position() {
+        let src_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(100, 64, 200),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let dest_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(12, 70, 25),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let dimensions = EntityDimensions {
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+        };
+
+        // Player is at the center of the source portal
+        let player_pos = src_portal.get_teleport_position();
+        let rel_pos = src_portal.entity_pos_in_portal(player_pos, &dimensions);
+        let exit_pos = dest_portal.calculate_exit_position(rel_pos, &dimensions);
+
+        // Should exit near the center of the destination portal
+        assert!((exit_pos.x - 13.0).abs() < 0.01);
+        assert!((exit_pos.y - 70.0).abs() < 0.01);
+        assert!((exit_pos.z - 25.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn portal_cross_axis_x_to_z() {
+        let src_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(100, 64, 200),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let dest_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(12, 70, 25),
+            axis: HorizontalAxis::Z,
+            width: 2,
+            height: 3,
+        };
+        let dimensions = EntityDimensions {
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+        };
+
+        // Player is at the center of the source X portal
+        let player_pos = src_portal.get_teleport_position();
+        let rel_pos = src_portal.entity_pos_in_portal(player_pos, &dimensions);
+        let exit_pos = dest_portal.calculate_exit_position(rel_pos, &dimensions);
+
+        // In Z portal: X is perpendicular (12 + 0.5 = 12.5), Z is along portal (25 + 1.0 = 26.0)
+        assert!((exit_pos.x - 12.5).abs() < 0.01);
+        assert!((exit_pos.y - 70.0).abs() < 0.01);
+        assert!((exit_pos.z - 26.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn portal_yaw_rotation() {
+        let x_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(0, 64, 0),
+            axis: HorizontalAxis::X,
+            width: 2,
+            height: 3,
+        };
+        let z_portal = PortalSearchResult {
+            lower_corner: BlockPos::new(0, 64, 0),
+            axis: HorizontalAxis::Z,
+            width: 2,
+            height: 3,
+        };
+
+        // Same axis -> no rotation
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::X), 0.0);
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::Z), 0.0);
+
+        // Cross axis -> vanilla turns by +90 either way
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::X), 90.0);
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::Z), 90.0);
+    }
 
     #[test]
     fn portal_search_offsets_cover_square_in_ascending_horizontal_distance() {

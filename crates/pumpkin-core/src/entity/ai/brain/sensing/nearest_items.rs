@@ -49,7 +49,7 @@ impl Sensor for NearestItemSensor {
                     .get_item_stack()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tick.mob.wants_to_pick_up(&stack)
+                tick.mob.wants_to_pick_up(&stack, Some(&*tick.state))
             };
             if wants {
                 wanted.push((d2, candidate));

@@ -1,7 +1,8 @@
 use crate::identifier::Identifier;
 use crate::text::color::{ARGBColor, hsv_to_rgb};
 use crate::translation::{
-    Locale, get_translation, get_translation_text, reorder_substitutions, translation_to_pretty,
+    Locale, get_bedrock_translation, get_translation, get_translation_text,
+    has_bedrock_translation, reorder_substitutions, substitute_translation, translation_to_pretty,
 };
 use crate::version::JavaMinecraftVersion;
 use click::ClickEvent;
@@ -66,7 +67,7 @@ impl TextComponentBase {
     /// Converts this component to an NBT compound tag for the latest Minecraft version.
     #[must_use]
     pub fn to_nbt_compound(&self) -> pumpkin_nbt::NbtCompound {
-        self.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3)
+        self.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4)
     }
 
     /// Converts this component to an NBT compound tag for a specific Minecraft version.
@@ -1068,10 +1069,22 @@ impl TextComponentBase {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
+                with,
                 ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let _ = write!(text, "%{key}");
+                if with.is_empty() && has_bedrock_translation(key) {
+                    let _ = write!(text, "%{key}");
+                } else {
+                    let translation = get_bedrock_translation(
+                        translate,
+                        bedrock_translate.as_deref(),
+                        Locale::EnUs,
+                    );
+                    text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
+                        sub.get_text(Locale::EnUs)
+                    }));
+                }
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
             TextContent::Keybind { keybind } => text.push_str(keybind),
@@ -1158,8 +1171,17 @@ impl TextComponentBase {
                 with,
                 ..
             } => {
-                let key = bedrock_translate.as_ref().unwrap_or(translate);
-                text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
+                let translation =
+                    get_bedrock_translation(translate, bedrock_translate.as_deref(), locale);
+                let parent_codes = text.clone();
+                text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
+                    let rendered = sub.to_bedrock_legacy(locale);
+                    if rendered.contains('§') {
+                        format!("{rendered}§r{parent_codes}")
+                    } else {
+                        rendered
+                    }
+                }));
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
             TextContent::Keybind { keybind } => text.push_str(keybind),
@@ -1648,7 +1670,7 @@ impl TextComponent {
     /// A boxed byte slice containing the NBT-encoded component.
     #[must_use]
     pub fn encode(&self) -> Box<[u8]> {
-        self.encode_for_version(&JavaMinecraftVersion::V_26_3)
+        self.encode_for_version(&JavaMinecraftVersion::V_26_4)
     }
 
     /// Encodes this component into a byte array using NBT serialization for a specific Minecraft version.

@@ -79,7 +79,7 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
         if let Some(sets) = self.effect_update
-            && *version == JavaMinecraftVersion::V_26_3
+            && *version >= JavaMinecraftVersion::V_26_3
         {
             write.write_var_int(&VarInt(1))?;
             return crate::java::client::config::write_mob_effect_tags(write, sets);

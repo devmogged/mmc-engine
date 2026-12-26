@@ -2,6 +2,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
@@ -107,4 +108,10 @@ pub(crate) fn nearby_retaliation_mobs(
                 && accepts(other.as_ref())
         })
         .collect()
+}
+
+#[must_use]
+pub fn walk_target_value(mob: &dyn Mob, pos: &BlockPos, brain: Option<&BrainState>) -> f64 {
+    let world = mob.get_entity().world.load();
+    f64::from(mob.get_walk_target_value_with_brain(pos, world.as_ref(), brain))
 }

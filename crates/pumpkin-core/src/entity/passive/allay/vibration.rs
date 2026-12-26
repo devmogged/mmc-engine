@@ -8,16 +8,16 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use super::{AllayEntity, ai};
 use crate::entity::EntityBase;
+pub(super) use crate::world::vibration::VibrationData;
+use crate::world::vibration::{
+    PARTICLE_SEND_DISTANCE, VibrationInfo, is_occluded, is_valid_vibration,
+};
 use crate::world::{
     World,
-    game_event::{
-        GameEventContext, GameEventListener, vibration::VibrationInfo, vibration_occluded,
-        vibration_source_allows,
-    },
+    game_event::{GameEventContext, GameEventListener},
 };
 
 const VIBRATION_EVENT_LISTENER_RANGE: i32 = 16;
-const PARTICLE_SEND_DISTANCE: f64 = 32.0;
 
 pub(super) struct JukeboxListener<'a>(pub(super) &'a AllayEntity);
 
@@ -70,49 +70,32 @@ impl GameEventListener for VibrationListener<'_> {
         if allay
             .lock_vibration_if_initialized()
             .is_some_and(|data| data.current.is_some())
-            || !is_valid_vibration(event, context)
+            || !is_valid_vibration(
+                event,
+                context,
+                &tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN,
+                false,
+            )
         {
             return false;
         }
         let destination = allay.get_eye_pos();
         if !allay.can_receive_vibration(world, BlockPos::floored_v(source_position))
-            || vibration_occluded(world, source_position, destination)
+            || is_occluded(world, source_position, destination)
         {
             return false;
         }
         let time = world.get_world_age();
-        let distance = (source_position - destination).length() as f32;
         let mut data = allay.lock_vibration();
-        if data
-            .candidate
-            .as_ref()
-            .is_none_or(|(previous, tick)| *tick == time && distance < previous.distance)
-        {
-            data.candidate = Some((
-                VibrationInfo {
-                    event,
-                    distance,
-                    pos: source_position,
-                    source: context
-                        .source_entity
-                        .map(|source| source.get_entity().entity_uuid),
-                    projectile_owner: None,
-                },
-                time,
-            ));
+        if data.current.is_some() {
+            return false;
         }
+        data.offer(
+            VibrationInfo::from_context(event, source_position, destination, context),
+            time,
+        );
         true
     }
-}
-
-fn is_valid_vibration(event: GameEvent, context: &GameEventContext<'_>) -> bool {
-    if !tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN
-        .0
-        .contains(event.name())
-    {
-        return false;
-    }
-    vibration_source_allows(event, context)
 }
 
 impl AllayEntity {
@@ -139,39 +122,18 @@ impl AllayEntity {
             return;
         };
         let world = self.get_entity().world.load();
-        if data.current.is_none()
-            && data
-                .candidate
-                .as_ref()
-                .is_some_and(|(_, time)| *time < world.get_world_age())
-            && let Some((event, _)) = data.candidate.take()
-        {
-            data.delay = event.distance.floor() as i32;
-            self.send_vibration_particle(event.pos, data.delay);
-            data.current = Some(event);
-        }
-        if data.reload_particle {
-            if let Some(event) = &data.current {
-                let initial = event.distance.floor() as i32;
-                let alpha = 1.0 - f64::from(data.delay) / f64::from(initial);
-                let pos = event.pos.lerp(&self.get_eye_pos(), alpha);
-                if self.send_vibration_particle(pos, data.delay) {
-                    data.reload_particle = false;
-                }
-            } else {
-                data.reload_particle = false;
-            }
-        }
-        if data.current.is_none() {
+        if !data.tick(
+            world.get_world_age(),
+            self.get_eye_pos(),
+            || true,
+            |pos, delay| self.send_vibration_particle(pos, delay),
+        ) {
             return;
         }
-        data.delay = (data.delay - 1).max(0);
-        if data.delay == 0 {
-            let event = data.current.take();
-            drop(data);
-            if let Some(event) = event.filter(|event| event.event == GameEvent::NoteBlockPlay) {
-                ai::hear_noteblock(self, BlockPos::floored_v(event.pos));
-            }
+        let event = data.current.take();
+        drop(data);
+        if let Some(event) = event.filter(|event| event.event == GameEvent::NoteBlockPlay) {
+            ai::hear_noteblock(self, BlockPos::floored_v(event.pos));
         }
     }
 

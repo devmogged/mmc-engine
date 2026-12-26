@@ -597,6 +597,10 @@ impl RegionFile for LinearV2File {
         self.staged
     }
 
+    fn has_pending_sync(&self) -> bool {
+        self.unsynced
+    }
+
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         if !self.staged {
             if sync && self.unsynced {

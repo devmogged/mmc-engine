@@ -54,11 +54,11 @@ impl ItemBehaviour for MapItem {
             &pos,
         );
 
-        let _ = server.map_manager.create_map(
+        let _ = server.map_manager.create_fresh_map(
             map_id,
-            &world.dimension,
-            pos.x.floor() as i32,
-            pos.z.floor() as i32,
+            world.dimension.minecraft_name.to_owned(),
+            pos.x,
+            pos.z,
             0, // Default scale
         );
 

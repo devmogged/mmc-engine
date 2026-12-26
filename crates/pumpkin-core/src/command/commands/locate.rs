@@ -141,7 +141,7 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
 /// reverse map (`ChunkGeneratorStructureState.placementsForStructure`); there
 /// are ~21 sets, so a scan is cheap enough for a command. An index rather than
 /// a reference so callers can index the generator's enabled sets.
-fn structure_set_containing(key: StructureKeys) -> Option<usize> {
+pub fn structure_set_containing(key: StructureKeys) -> Option<usize> {
     StructureSet::all()
         .iter()
         .position(|set| set.structures.iter().any(|entry| entry.structure == key))

@@ -15,7 +15,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 
 use super::fence_gates::{gate_properties, has_gate_properties};
-type WallProperties = pumpkin_data::block_properties::ResinBrickWallLikeProperties;
+type WallProperties = pumpkin_data::block_properties::SnowBrickWallLikeProperties;
 
 const DIRECTIONS: [HorizontalFacing; 4] = [
     HorizontalFacing::North,
@@ -109,8 +109,18 @@ fn update_shape(
     above_pos: &BlockPos,
 ) -> BlockStateId {
     let above_block = above_state.id.to_block();
-    let above_face: Vec<_> = above_state
-        .get_block_collision_shapes_at(above_pos)
+    let above_shapes: Vec<_> =
+        if above_block.has_tag(&tag::Block::MINECRAFT_WALL_SIDE_SHAPE_OVERRIDE) {
+            above_state
+                .get_block_selection_shapes_at(above_pos)
+                .collect()
+        } else {
+            above_state
+                .get_block_collision_shapes_at(above_pos)
+                .collect()
+        };
+    let above_face: Vec<_> = above_shapes
+        .into_iter()
         .filter(|shape| shape.min.y <= 0. && shape.max.y > 0.)
         .map(|shape| [shape.min.x, shape.min.z, shape.max.x, shape.max.z])
         .collect();

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup, custom_arrow_ammo};
@@ -7,6 +6,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::sound::Sound;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 
@@ -43,27 +43,16 @@ impl ProjectileWeaponItem {
             shooter.pos.load(),
             ArrowEntity::entity_type_for_item(projectile.item),
         );
-        let is_intangible = projectile
-            .get_data_component::<pumpkin_data::data_component_impl::IntangibleProjectileImpl>()
-            .is_some();
-        let pickup = if is_creative || is_intangible {
+        let pickup = if is_creative {
             ArrowPickup::CreativeOnly
         } else {
             ArrowPickup::Allowed
         };
         let arrow =
             ArrowEntity::new_shot_with_weapon(arrow_entity, shooter, projectile, weapon, pickup);
-
-        // Apply data-driven weapon enchantment modifications
-        arrow.set_base_damage(EnchantmentHelper::modify_damage(
-            weapon,
-            arrow.get_base_damage(),
-        ));
-        arrow.punch_level.store(
-            EnchantmentHelper::modify_knockback(weapon, 0.0) as u8,
-            Ordering::Relaxed,
-        );
-        arrow.set_pierce_level(EnchantmentHelper::process_projectile_piercing(weapon, 0));
+        if weapon.item.id == Item::CROSSBOW.id {
+            arrow.set_sound_event(Sound::ItemCrossbowHit);
+        }
 
         // Data-driven PROJECTILE_SPAWNED effects (e.g. Flame enchantment -> Ignite effect)
         arrow.apply_on_projectile_spawned(projectile);
@@ -240,6 +229,7 @@ impl ProjectileWeaponItem {
         uncertainty: f32,
         is_crit: bool,
         is_creative: bool,
+        shot_rotation: fn(f32, f32, f32) -> (f32, f32),
     ) {
         if projectiles.is_empty() {
             return;
@@ -263,6 +253,7 @@ impl ProjectileWeaponItem {
 
             let angle = angle_offset + direction * (i.div_ceil(2) as f32) * angle_step;
             direction = -direction;
+            let (shot_pitch, shot_yaw) = shot_rotation(pitch, yaw, angle);
 
             if projectile.item.id == Item::FIREWORK_ROCKET.id {
                 let shooter_pos = shooter.pos.load();
@@ -284,7 +275,7 @@ impl ProjectileWeaponItem {
                     );
                 rocket
                     .entity
-                    .set_velocity_from(pitch, yaw + angle, 0.0, power, uncertainty);
+                    .set_velocity_from(shot_pitch, shot_yaw, 0.0, power, uncertainty);
                 let rocket_arc: Arc<dyn EntityBase> = Arc::new(rocket);
                 world.spawn_entity(rocket_arc);
             } else {
@@ -296,7 +287,7 @@ impl ProjectileWeaponItem {
                     is_crit,
                     is_creative,
                 );
-                arrow.set_velocity_from_rotation(pitch, yaw + angle, 0.0, power, uncertainty);
+                arrow.set_velocity_from_rotation(shot_pitch, shot_yaw, 0.0, power, uncertainty);
                 let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
                 world.spawn_entity(arrow_arc);
             }

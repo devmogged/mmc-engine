@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn far_first_and_origin_first_use_same_pre_features_state() {
         let footprint = footprint();
-        let generator = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let generator = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(42),
             Dimension::OVERWORLD,
         )));

@@ -409,7 +409,7 @@ mod display_tests {
         let expected = json!({"translate":"example:unknown", "fallback":"%s in stone",
             "with":[{"text":"Blue", "color":"blue"}], "extra":[{"text":"!", "bold":true}]});
         assert_eq!(
-            title.to_json_value_for_version(&JavaMinecraftVersion::V_26_3),
+            title.to_json_value_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION),
             expected
         );
         assert!(

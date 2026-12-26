@@ -18,17 +18,26 @@ pub fn passes_burn_roll(sunlight: f32, roll: f32) -> bool {
 
 /// Sun reaches the mob this tick and the dice agree.
 fn is_sun_burn_tick(entity: &Entity) -> bool {
+    if entity.touching_water.load(Relaxed)
+        || entity.is_in_powder_snow()
+        || entity.was_in_powder_snow.load(Relaxed)
+    {
+        return false;
+    }
     let world = entity.world.load();
     let eye = entity.get_eye_pos().to_block_pos();
 
     if !world.monsters_burn(&eye) {
         return false;
     }
-    // One sky light read serves the brightness and the open-sky check.
-    let sky_light = world.get_sky_light_level(&eye);
-    // Vanilla getLightLevelDependentMagicValue: block light counts too.
-    let brightness = world.light_level_dependent_magic_value_with_sky(&eye, sky_light);
-    // Nearly every tick ends at the roll: the sky and wet checks stay behind it.
+    // Single cached chunk + light lock serves brightness and open-sky checks.
+    let (sky_light, block_light) = world.get_sky_and_block_light_level(&eye);
+    let darkened_sky = sky_light.saturating_sub(world.get_sky_darken() as u8);
+    let brightness = crate::world::brightness::light_level_curve(
+        darkened_sky.max(block_light.unwrap_or(0)),
+        world.dimension.ambient_light,
+    );
+    // Nearly every tick ends at the roll: sky and rain checks stay behind it.
     if !passes_burn_roll(brightness, rand::random()) {
         return false;
     }
@@ -36,10 +45,7 @@ fn is_sun_burn_tick(entity: &Entity) -> bool {
         return false;
     }
 
-    !(entity.touching_water.load(Relaxed)
-        || entity.is_in_powder_snow()
-        || entity.was_in_powder_snow.load(Relaxed)
-        || world.is_raining_at(&eye))
+    !world.is_raining_at(&eye)
 }
 
 /// Wears the protection item down, or sets an unprotected mob on fire.

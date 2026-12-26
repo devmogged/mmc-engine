@@ -167,7 +167,9 @@ impl RedstoneGateBlock<RepeaterProperties> for RepeaterBlock {
     }
 
     fn update_powered(&self, world: &World, pos: BlockPos, state: &BlockState, block: &Block) {
-        if world.is_block_tick_scheduled(&pos, block) {
+        if world.is_block_tick_scheduled(&pos, block)
+            || world.will_block_tick_this_tick(&pos, block)
+        {
             return;
         }
         if self.is_locked(world, pos, state.id, block) {

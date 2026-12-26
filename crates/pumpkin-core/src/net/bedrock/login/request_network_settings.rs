@@ -107,6 +107,7 @@ impl BedrockClient {
             client_throttle_enabled: false,
             client_throttle_threshold: 0,
             client_throttle_scalar: 0.0,
+            sctp_recovery_profile: CNetworkSettings::SCTP_RECOVERY_PROFILE_FAST,
         })
         .await;
         self.set_compression(compression).await;

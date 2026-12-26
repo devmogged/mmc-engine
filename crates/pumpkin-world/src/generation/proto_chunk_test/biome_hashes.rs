@@ -118,13 +118,11 @@ fn nether_reported_chunk_preserves_vanilla_tie_history() {
         String::new(),
     );
     let hashes = nether_hashes_for_cache_histories(&world_gen, *cx, *cz, &json.the_nether);
-    assert_ne!(
-        &hashes[0], expected,
-        "cold history must exercise the reported tie"
-    );
+    // 26.4 made climate maxima exclusive, which removed the 26.3 tie at this chunk: every
+    // cache history must now reach the recorded vanilla hash.
     assert!(
-        hashes.contains(expected),
-        "recorded vanilla hash must remain reachable"
+        hashes.iter().all(|hash| hash == expected),
+        "every cache history must reach the recorded vanilla hash: {hashes:?}"
     );
 }
 

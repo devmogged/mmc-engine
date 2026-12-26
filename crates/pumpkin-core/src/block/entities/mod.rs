@@ -134,10 +134,6 @@ pub trait BlockEntity: Any + Send + Sync {
     where
         Self: Sized;
     fn tick(&self, _world: &Arc<World>) {}
-    /// Subscribe this materialized block entity to nearby native world events.
-    fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
-        None
-    }
     /// Returns `false` when this block entity neither overrides [`Self::tick`] nor
     /// [`Self::is_comparator_dirty`], allowing `World::tick` to skip cloning and scanning it.
     fn needs_tick(&self) -> bool {
@@ -155,6 +151,10 @@ pub trait BlockEntity: Any + Send + Sync {
     fn eager_pending_nbt(&self) -> bool {
         true
     }
+    fn game_event_listener(&self) -> Option<&dyn crate::world::game_event::GameEventListener> {
+        None
+    }
+    fn pre_remove_side_effects(&self, _world: &Arc<World>, _state: BlockStateId) {}
     fn resource_location(&self) -> &'static str;
     fn get_position(&self) -> BlockPos;
 
@@ -217,8 +217,8 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
-    /// Obtain NBT data for `CBlockEntityData` updates after initial chunk send
-    /// (Vanilla `BlockEntity.getUpdatePacket()`). Defaults to [`Self::chunk_data_nbt`].
+    /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
+    /// entity without `getUpdatePacket`.
     fn update_packet_nbt(&self) -> Option<NbtCompound> {
         self.chunk_data_nbt()
     }
@@ -312,6 +312,36 @@ pub trait BlockEntity: Any + Send + Sync {
     fn to_experience_container(self: Arc<Self>) -> Option<Arc<dyn ExperienceContainer>> {
         None
     }
+}
+
+pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound) -> bool {
+    if entity.is_dirty() {
+        return true;
+    }
+
+    // Compare timers only at save boundaries to keep timer-only ticks off the dirty flush path.
+    let entity = entity.as_any();
+    entity
+        .downcast_ref::<furnace::FurnaceBlockEntity>()
+        .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<blasting_furnace::BlastingFurnaceBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<smoker::SmokerBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<jukebox::JukeboxBlockEntity>()
+            .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
+        || entity
+            .downcast_ref::<hopper::HopperBlockEntity>()
+            .is_some_and(|hopper| hopper.cooldown_changed(saved))
+        || entity
+            .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
+            .is_some_and(|spawner| spawner.delay_changed(saved))
+        || entity
+            .downcast_ref::<piston::PistonBlockEntity>()
+            .is_some_and(|moving| moving.progress_changed(saved))
 }
 
 #[derive(Default)]
@@ -640,21 +670,19 @@ pub fn create_block_entity_for_state(
     state_id: BlockStateId,
     position: BlockPos,
 ) -> Option<Arc<dyn BlockEntity>> {
-    use pumpkin_data::BlockState;
     use pumpkin_data::block_properties::StructureblockMode;
 
-    let state = BlockState::from_id(state_id);
-    if state.block_entity_type == pumpkin_data::content::CUSTOM_ENTITY_TYPE {
+    let block = Block::from_state_id(state_id);
+    if block.block_entity_type == pumpkin_data::content::CUSTOM_ENTITY_TYPE {
         let entry = pumpkin_data::content::state(state_id.as_u32())?;
         return entry.entity.map(|id| {
             Arc::new(content::ContentBlockEntity::new(id, position)) as Arc<dyn BlockEntity>
         });
     }
-    if state.block_entity_type == u16::MAX {
+    if !block.has_block_entity() {
         return None;
     }
-    let block = Block::from_state_id(state_id);
-    let name = BLOCK_ENTITY_TYPES.get(state.block_entity_type as usize)?;
+    let name = BLOCK_ENTITY_TYPES.get(block.block_entity_type as usize)?;
     match *name {
         "structure_block" => {
             let mode = structure_block::StructureBlockBlockEntity::mode_from_block_state(state_id)
@@ -668,7 +696,7 @@ pub fn create_block_entity_for_state(
             true,
             block == &Block::CHAIN_COMMAND_BLOCK,
         ))),
-        _ => create_block_entity(state.block_entity_type, position),
+        _ => create_block_entity(block.block_entity_type, position),
     }
 }
 

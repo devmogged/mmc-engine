@@ -4,10 +4,7 @@ use pumpkin_data::{
     Block, BlockDirection, BlockState,
     tag::{RegistryKey, get_registry_key_tags},
 };
-use pumpkin_util::{
-    math::{int_provider::IntProvider, position::BlockPos, vector3::Vector3},
-    version::JavaMinecraftVersion,
-};
+use pumpkin_util::math::{int_provider::IntProvider, position::BlockPos, vector3::Vector3};
 use pumpkin_worldgen_model::{
     feature_data::codec_kind, material::YOffsetStruct, noise_settings::BlockStateCodecStruct,
 };
@@ -148,7 +145,7 @@ pub(super) fn block_tag(value: &str, tags: &BlockTags) -> Result<pumpkin_data::t
     tags.get(name.as_ref())
         .copied()
         .or_else(|| {
-            get_registry_key_tags(JavaMinecraftVersion::V_26_3, RegistryKey::Block)
+            get_registry_key_tags(pumpkin_data::packet::CURRENT_MC_VERSION, RegistryKey::Block)
                 .and_then(|tags| tags.get(name.as_ref()).map(|tag| **tag))
         })
         .ok_or_else(|| format!("unknown block tag {name}"))

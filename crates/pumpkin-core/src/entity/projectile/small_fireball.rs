@@ -66,6 +66,10 @@ impl EntityBase for SmallFireballEntity {
         self.thrown.on_deflection(by_attack);
     }
 
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        Some(self.thrown.acceleration_power())
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
         if let Some(stack) = self
@@ -113,6 +117,7 @@ impl EntityBase for SmallFireballEntity {
             HurtingProjectile::LIQUID_INERTIA,
             true,
             |_| true,
+            || {},
         );
     }
 
@@ -146,7 +151,7 @@ impl EntityBase for SmallFireballEntity {
                 } else {
                     DamageType::UNATTRIBUTED_FIREBALL
                 };
-                if !entity.damage_with_region(
+                if entity.damage_with_region(
                     entity.as_ref(),
                     5.0 * multiplier,
                     damage_type,
@@ -155,6 +160,13 @@ impl EntityBase for SmallFireballEntity {
                     owner.as_deref(),
                     region,
                 ) {
+                    crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                        entity.as_ref(),
+                        owner.as_deref(),
+                        Some(self),
+                        damage_type,
+                    );
+                } else {
                     target.fire_ticks.store(fire_ticks, Ordering::Relaxed);
                 }
             }

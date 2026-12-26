@@ -48,9 +48,21 @@ pub fn find_closest_biome_3d(
             horizontal_step,
             vertical_step,
         ),
+        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
+            hybrid.vanilla.as_deref().and_then(|generator| {
+                find_in_noise_world(
+                    generator,
+                    origin,
+                    targets,
+                    horizontal_radius,
+                    horizontal_step,
+                    vertical_step,
+                )
+            })
+        }
         // Plugin generators only expose biomes by generating a whole chunk, so
         // there is no sampler to search against.
-        WorldGenerator::Custom(_) => None,
+        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
     }
 }
 
@@ -179,4 +191,143 @@ fn out_from_origin(origin: i32, min: i32, max: i32, step: i32) -> Vec<i32> {
         distance += step;
     }
     ys
+}
+
+#[cfg(test)]
+mod test {
+    use pumpkin_data::chunk::Biome;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::world_seed::Seed;
+    use rustc_hash::FxHashSet;
+
+    use super::super::flat::FlatGenerator;
+    use super::super::{GeneratorInit, VanillaGenerator, WorldGenerator};
+    use super::{find_closest_biome_3d, out_from_origin};
+
+    fn targets(biomes: &[&Biome]) -> FxHashSet<u8> {
+        biomes.iter().map(|biome| biome.id).collect()
+    }
+
+    #[test]
+    fn y_levels_spread_outwards() {
+        assert_eq!(
+            out_from_origin(64, -63, 320, 64),
+            vec![64, 128, 0, 192, 256, 320]
+        );
+        // Origin outside the bounds gets clamped first.
+        assert_eq!(out_from_origin(-500, -63, 320, 200), vec![-63, 137]);
+    }
+
+    #[test]
+    fn finds_known_biome() {
+        // Seed 13579 has a desert around block (-96, 4, 32); see
+        // `biome::test::biome_desert`.
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+            Seed(13579),
+            Dimension::OVERWORLD,
+        )));
+
+        let (pos, biome) = find_closest_biome_3d(
+            &world_gen,
+            BlockPos::new(-96, 4, 32),
+            &targets(&[&Biome::DESERT]),
+            6400,
+            32,
+            64,
+        )
+        .expect("a desert should be within range");
+        assert_eq!(biome.id, Biome::DESERT.id);
+        assert_eq!(pos, BlockPos::new(-96, 4, 32));
+    }
+
+    #[test]
+    fn searches_the_configured_biome_source() {
+        let source = crate::world_info::BiomeSource::Fixed {
+            biome: "minecraft:the_void".to_string(),
+            biome_type: "minecraft:fixed".to_string(),
+        };
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(
+            VanillaGenerator::new_with_all_settings(
+                Seed(13579),
+                Dimension::OVERWORLD,
+                None,
+                Some(&source),
+                None,
+            ),
+        ));
+        let search = |biome: &Biome| {
+            find_closest_biome_3d(
+                &world_gen,
+                BlockPos::new(-96, 4, 32),
+                &targets(&[biome]),
+                64,
+                32,
+                64,
+            )
+        };
+
+        assert!(search(&Biome::DESERT).is_none());
+        assert_eq!(
+            search(&Biome::THE_VOID).map(|(_, biome)| biome.id),
+            Some(Biome::THE_VOID.id)
+        );
+    }
+
+    #[test]
+    fn short_circuits_impossible_dimension_biomes() {
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+            Seed(13579),
+            Dimension::OVERWORLD,
+        )));
+
+        // A nether biome can never generate in the overworld; this must
+        // return without scanning the whole search radius.
+        assert!(
+            find_closest_biome_3d(
+                &world_gen,
+                BlockPos::new(0, 64, 0),
+                &targets(&[&Biome::CRIMSON_FOREST]),
+                6400,
+                32,
+                64,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn flat_world_has_a_single_fixed_biome() {
+        let world_gen = WorldGenerator::Flat(Box::new(FlatGenerator::new(
+            Seed(0),
+            Dimension::OVERWORLD,
+            Vec::new(),
+            "minecraft:plains".to_string(),
+        )));
+
+        let origin = BlockPos::new(17, 64, -3);
+        let (pos, biome) = find_closest_biome_3d(
+            &world_gen,
+            origin,
+            &targets(&[&Biome::PLAINS]),
+            6400,
+            32,
+            64,
+        )
+        .expect("the flat biome is everywhere");
+        assert_eq!(biome.id, Biome::PLAINS.id);
+        assert_eq!(pos, origin);
+
+        assert!(
+            find_closest_biome_3d(
+                &world_gen,
+                origin,
+                &targets(&[&Biome::DESERT]),
+                6400,
+                32,
+                64
+            )
+            .is_none()
+        );
+    }
 }

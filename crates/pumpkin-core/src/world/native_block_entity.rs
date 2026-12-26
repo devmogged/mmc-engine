@@ -108,7 +108,7 @@ impl World {
                             let valid = pumpkin_data::content::state(state.as_u32()).map_or_else(
                                 || {
                                     BLOCK_ENTITY_TYPES
-                                        .get(state.to_state().block_entity_type as usize)
+                                        .get(state.to_block().block_entity_type as usize)
                                         .is_some_and(|name| {
                                             entity.resource_location().strip_prefix("minecraft:")
                                                 == Some(*name)

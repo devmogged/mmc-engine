@@ -155,7 +155,7 @@ pub struct PoolElement {
     pub weight: u32,
     pub projection: JigsawProjection,
     pub kind: PoolElementKind,
-    pub(super) placement: Option<PiecePlacement>,
+    pub(crate) placement: Option<PiecePlacement>,
 }
 
 pub enum PoolElementKind {
@@ -1063,7 +1063,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
                     &template,
                     placement_origin,
                     self.rotation,
-                    chunk_box,
+                    Some(chunk_box),
+                    true,
                 );
             });
 
@@ -1117,6 +1118,14 @@ pub fn place_pool_element_templates(
                 processors.as_ref(),
                 chunk_box,
                 keep_jigsaws,
+            );
+            crate::generation::structure::template::place_template_entities(
+                placer,
+                &template,
+                placement_origin,
+                piece.rotation,
+                chunk_box,
+                true,
             );
         });
 }

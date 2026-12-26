@@ -40,7 +40,7 @@ impl JavaClient {
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
             .map(|p| Arc::clone(p) as Arc<dyn EntityBase>)
-            .or_else(|| world.get_entity_by_id(entity_id.0));
+            .or_else(|| world.get_entity_or_part(entity_id.0));
 
         if let Some(target) = target {
             if !player.can_interact_with_entity(target.as_ref(), 1.0) {
@@ -69,6 +69,9 @@ impl JavaClient {
                     }
                 }
                 'after: {
+                    if event.target.get_entity().is_removed() {
+                        return;
+                    }
                     match event.action {
                         ActionType::Attack => {
                             let config = &server.advanced_config.pvp;

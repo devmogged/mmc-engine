@@ -1,11 +1,11 @@
-use super::{flowing_trait::FlowingFluid, resident_reactions::Resident};
+use super::{flowing_trait::FlowingFluid, form_from_fluid, resident_reactions::Resident};
 use crate::{
     block::{FluidMetadata, fluid::FluidBehaviour},
     entity::EntityBase,
     world::World,
 };
-use pumpkin_data::BlockStateId;
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use std::sync::Arc;
@@ -14,7 +14,23 @@ pub struct FlowingWater;
 
 impl FluidMetadata for FlowingWater {
     fn ids() -> Box<[u16]> {
-        [Fluid::FLOWING_WATER.id].into()
+        [Fluid::WATER.id].into()
+    }
+}
+
+impl FlowingWater {
+    fn receive_neighbor_fluids(world: &Arc<World>, block_pos: &BlockPos) -> bool {
+        if world.get_block(block_pos) != &Block::WATER {
+            return true;
+        }
+        for dir in BlockDirection::horizontal() {
+            if world.get_block(&block_pos.offset(dir.to_offset())) != &Block::BLUE_ICE {
+                continue;
+            }
+            return form_from_fluid(world, block_pos, &Block::WATER, &Block::BRITTLE_ICE)
+                .unwrap_or(false);
+        }
+        true
     }
 }
 
@@ -30,6 +46,7 @@ impl FluidBehaviour for FlowingWater {
     ) {
         if old_state_id != state_id
             && !Resident::at(world, block_pos, fluid).is_some_and(|cell| cell.react(world))
+            && Self::receive_neighbor_fluids(world, block_pos)
         {
             world.schedule_fluid_tick(
                 fluid,
@@ -55,7 +72,9 @@ impl FluidBehaviour for FlowingWater {
             return;
         }
         // Avoid rescheduling a fluid tick if one is already queued.
-        if !world.is_fluid_tick_scheduled(block_pos, fluid) {
+        if Self::receive_neighbor_fluids(world, block_pos)
+            && !world.is_fluid_tick_scheduled(block_pos, fluid)
+        {
             world.schedule_fluid_tick(
                 fluid,
                 *block_pos,
@@ -72,7 +91,7 @@ impl FluidBehaviour for FlowingWater {
 
 impl FlowingFluid for FlowingWater {
     fn fluid(&self) -> &'static Fluid {
-        &Fluid::FLOWING_WATER
+        &Fluid::WATER
     }
 
     /// Determines if water can convert to source blocks based on game rules.

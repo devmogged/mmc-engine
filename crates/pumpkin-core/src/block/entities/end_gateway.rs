@@ -181,7 +181,7 @@ impl EndGatewayBlockEntity {
     pub fn trigger_cooldown(&self, world: &World, pos: BlockPos) {
         self.teleport_cooldown
             .store(Self::COOLDOWN_TIME, Ordering::Relaxed);
-        world.add_synced_block_event(pos, Self::EVENT_COOLDOWN, 0);
+        world.add_synced_block_event(pos, &Block::END_GATEWAY, Self::EVENT_COOLDOWN, 0);
     }
 
     pub fn beam_animation_tick(&self) {

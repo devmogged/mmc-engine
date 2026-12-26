@@ -1,7 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-use crate::block::blocks::dripstone::{CauldronDripFluid, cauldron_drip_fluid};
+use crate::block::blocks::speleothem::{CauldronDripFluid, cauldron_drip_fluid};
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetComparatorOutputArgs, GetInsideCollisionShapeArgs,
@@ -48,20 +47,33 @@ impl BlockMetadata for CauldronBlock {
     }
 }
 
-fn fire_cauldron_change(
+/// Fires `CauldronLevelChangeEvent` and sets `new_state_id` only if the cauldron is still in
+/// `state_id`, so a listener's change stands. Returns whether the cauldron changed.
+#[expect(clippy::too_many_arguments)]
+fn change_cauldron(
     world: &Arc<World>,
     pos: BlockPos,
+    state_id: BlockStateId,
     old_level: i32,
     new_level: i32,
+    new_state_id: BlockStateId,
     reason: CauldronChangeReason,
     entity: Option<Arc<dyn EntityBase>>,
 ) -> bool {
-    let mut event =
-        CauldronLevelChangeEvent::new(pos, world.clone(), old_level, new_level, reason, entity);
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
+    if world.get_block_state_id(&pos) != state_id {
+        return false;
     }
-    !event.cancelled
+    // TODO: `new_level` is writable by listeners but ignored; apply it to `new_state_id`.
+    let event =
+        CauldronLevelChangeEvent::new(pos, world.clone(), old_level, new_level, reason, entity);
+    world
+        .fire_block_event(&pos, Block::from_state_id(state_id), event)
+        .is_some()
+        && world
+            .set_block_state_if(&pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                id == state_id
+            })
+            .is_some()
 }
 
 fn cauldron_level(block_id: BlockId, state_id: BlockStateId) -> i32 {
@@ -93,14 +105,13 @@ pub(crate) fn is_water_potion(stack: &ItemStack) -> bool {
             .is_some_and(|contents| contents.potion_id == Some(i32::from(Potion::WATER.id)))
 }
 
-fn lower_fill_level(world: &Arc<World>, pos: &BlockPos, block: &Block, current_level: u8) {
-    let new_state_id = if current_level <= 1 {
+/// Vanilla `LayeredCauldronBlock.lowerFillLevel` target state.
+fn lowered_state_id(block: &Block, current_level: u8) -> BlockStateId {
+    if current_level <= 1 {
         Block::CAULDRON.default_state.id
     } else {
         layered_state_id(block, current_level - 1)
-    };
-    world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_ALL);
-    world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
+    }
 }
 
 fn content_collision_box(block_id: BlockId, state_id: BlockStateId) -> BoundingBox {
@@ -180,59 +191,56 @@ impl CauldronBlock {
         }
         match block_id {
             BlockId::CAULDRON => {
-                if !fire_cauldron_change(world, *pos, 0, 1, CauldronChangeReason::NaturalFill, None)
-                {
-                    return;
-                }
                 let target_block = if is_rain {
                     &Block::WATER_CAULDRON
                 } else {
                     &Block::POWDER_SNOW_CAULDRON
                 };
-                world.set_block_state(
-                    pos,
+                if !change_cauldron(
+                    world,
+                    *pos,
+                    state_id,
+                    0,
+                    1,
                     layered_state_id(target_block, 1),
-                    BlockFlags::NOTIFY_ALL,
-                );
+                    CauldronChangeReason::NaturalFill,
+                    None,
+                ) {
+                    return;
+                }
                 world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
             }
             BlockId::WATER_CAULDRON if is_rain => {
                 let level = WaterCauldronLikeProperties::from_state_id(state_id).level;
                 if level < 3
-                    && fire_cauldron_change(
+                    && change_cauldron(
                         world,
                         *pos,
+                        state_id,
                         i32::from(level),
                         i32::from(level + 1),
+                        layered_state_id(&Block::WATER_CAULDRON, level + 1),
                         CauldronChangeReason::NaturalFill,
                         None,
                     )
                 {
-                    world.set_block_state(
-                        pos,
-                        layered_state_id(&Block::WATER_CAULDRON, level + 1),
-                        BlockFlags::NOTIFY_ALL,
-                    );
                     world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
                 }
             }
             BlockId::POWDER_SNOW_CAULDRON if !is_rain => {
                 let level = WaterCauldronLikeProperties::from_state_id(state_id).level;
                 if level < 3
-                    && fire_cauldron_change(
+                    && change_cauldron(
                         world,
                         *pos,
+                        state_id,
                         i32::from(level),
                         i32::from(level + 1),
+                        layered_state_id(&Block::POWDER_SNOW_CAULDRON, level + 1),
                         CauldronChangeReason::NaturalFill,
                         None,
                     )
                 {
-                    world.set_block_state(
-                        pos,
-                        layered_state_id(&Block::POWDER_SNOW_CAULDRON, level + 1),
-                        BlockFlags::NOTIFY_ALL,
-                    );
                     world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
                 }
             }
@@ -245,16 +253,18 @@ impl CauldronBlock {
         pos: &BlockPos,
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
-        old_level: i32,
+        state_id: BlockStateId,
         new_state_id: BlockStateId,
         sound: Sound,
     ) -> BlockActionResult {
         let entity: Arc<dyn EntityBase> = Arc::clone(player) as Arc<dyn EntityBase>;
-        if !fire_cauldron_change(
+        if !change_cauldron(
             world,
             *pos,
-            old_level,
+            state_id,
+            cauldron_level(Block::from_state_id(state_id).id, state_id),
             3,
+            new_state_id,
             CauldronChangeReason::BucketEmpty,
             Some(entity),
         ) {
@@ -268,7 +278,6 @@ impl CauldronBlock {
             1,
         );
         player.increment_stat(StatisticCategory::Used, i32::from(used_item_id), 1);
-        world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_ALL);
         world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
         world.emit_game_event(GameEvent::FluidPlace.name(), pos.to_centered_f64());
         BlockActionResult::Success
@@ -297,11 +306,13 @@ impl CauldronBlock {
             _ => return BlockActionResult::PassToDefaultBlockAction,
         };
         let entity: Arc<dyn EntityBase> = Arc::clone(player) as Arc<dyn EntityBase>;
-        if !fire_cauldron_change(
+        if !change_cauldron(
             world,
             *pos,
+            state_id,
             3,
             0,
+            Block::CAULDRON.default_state.id,
             CauldronChangeReason::BucketFill,
             Some(entity),
         ) {
@@ -314,11 +325,6 @@ impl CauldronBlock {
             1,
         );
         player.increment_stat(StatisticCategory::Used, i32::from(Item::BUCKET.id), 1);
-        world.set_block_state(
-            pos,
-            Block::CAULDRON.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
         world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
         world.emit_game_event(GameEvent::FluidPickup.name(), pos.to_centered_f64());
         BlockActionResult::Success
@@ -329,16 +335,19 @@ impl CauldronBlock {
         pos: &BlockPos,
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
+        state_id: BlockStateId,
     ) -> BlockActionResult {
         if !is_water_potion(item_stack) {
             return BlockActionResult::PassToDefaultBlockAction;
         }
         let entity: Arc<dyn EntityBase> = Arc::clone(player) as Arc<dyn EntityBase>;
-        if !fire_cauldron_change(
+        if !change_cauldron(
             world,
             *pos,
+            state_id,
             0,
             1,
+            layered_state_id(&Block::WATER_CAULDRON, 1),
             CauldronChangeReason::BottleEmpty,
             Some(entity),
         ) {
@@ -356,11 +365,6 @@ impl CauldronBlock {
             1,
         );
         player.increment_stat(StatisticCategory::Used, i32::from(Item::POTION.id), 1);
-        world.set_block_state(
-            pos,
-            layered_state_id(&Block::WATER_CAULDRON, 1),
-            BlockFlags::NOTIFY_ALL,
-        );
         world.play_sound(Sound::ItemBottleEmpty, SoundCategory::Blocks, &pos.to_f64());
         world.emit_game_event(GameEvent::FluidPlace.name(), pos.to_centered_f64());
         BlockActionResult::Success
@@ -371,17 +375,20 @@ impl CauldronBlock {
         pos: &BlockPos,
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
+        state_id: BlockStateId,
         level: u8,
     ) -> BlockActionResult {
         let item_id = item_stack.item.id;
         let entity = || -> Arc<dyn EntityBase> { Arc::clone(player) as Arc<dyn EntityBase> };
 
         if item_id == Item::GLASS_BOTTLE.id {
-            if !fire_cauldron_change(
+            if !change_cauldron(
                 world,
                 *pos,
+                state_id,
                 i32::from(level),
                 i32::from(level - 1),
+                lowered_state_id(&Block::WATER_CAULDRON, level),
                 CauldronChangeReason::BottleFill,
                 Some(entity()),
             ) {
@@ -394,7 +401,7 @@ impl CauldronBlock {
                 1,
             );
             player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
-            lower_fill_level(world, pos, &Block::WATER_CAULDRON, level);
+            world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
             world.play_sound(Sound::ItemBottleFill, SoundCategory::Blocks, &pos.to_f64());
             world.emit_game_event(GameEvent::FluidPickup.name(), pos.to_centered_f64());
             return BlockActionResult::Success;
@@ -404,11 +411,13 @@ impl CauldronBlock {
             if level >= 3 || !is_water_potion(item_stack) {
                 return BlockActionResult::PassToDefaultBlockAction;
             }
-            if !fire_cauldron_change(
+            if !change_cauldron(
                 world,
                 *pos,
+                state_id,
                 i32::from(level),
                 i32::from(level + 1),
+                layered_state_id(&Block::WATER_CAULDRON, level + 1),
                 CauldronChangeReason::BottleEmpty,
                 Some(entity()),
             ) {
@@ -426,17 +435,12 @@ impl CauldronBlock {
                 1,
             );
             player.increment_stat(StatisticCategory::Used, i32::from(Item::POTION.id), 1);
-            world.set_block_state(
-                pos,
-                layered_state_id(&Block::WATER_CAULDRON, level + 1),
-                BlockFlags::NOTIFY_ALL,
-            );
             world.play_sound(Sound::ItemBottleEmpty, SoundCategory::Blocks, &pos.to_f64());
             world.emit_game_event(GameEvent::FluidPlace.name(), pos.to_centered_f64());
             return BlockActionResult::Success;
         }
 
-        Self::try_clean_water_cauldron_item(world, pos, player, item_stack, level)
+        Self::try_clean_water_cauldron_item(world, pos, player, item_stack, state_id, level)
     }
 
     fn try_clean_water_cauldron_item(
@@ -444,6 +448,7 @@ impl CauldronBlock {
         pos: &BlockPos,
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
+        state_id: BlockStateId,
         level: u8,
     ) -> BlockActionResult {
         let entity = || -> Arc<dyn EntityBase> { Arc::clone(player) as Arc<dyn EntityBase> };
@@ -451,11 +456,13 @@ impl CauldronBlock {
         if item_stack.item.has_tag(&tag::Item::MINECRAFT_SHULKER_BOXES)
             && item_stack.item.id != Item::SHULKER_BOX.id
         {
-            if !fire_cauldron_change(
+            if !change_cauldron(
                 world,
                 *pos,
+                state_id,
                 i32::from(level),
                 i32::from(level - 1),
+                lowered_state_id(&Block::WATER_CAULDRON, level),
                 CauldronChangeReason::Unknown,
                 Some(entity()),
             ) {
@@ -468,16 +475,18 @@ impl CauldronBlock {
                 CustomStatistic::CleanShulkerBox as i32,
                 1,
             );
-            lower_fill_level(world, pos, &Block::WATER_CAULDRON, level);
+            world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
             return BlockActionResult::Success;
         }
 
         if let Some(cleaned_banner) = clean_banner_single_layer(item_stack) {
-            if !fire_cauldron_change(
+            if !change_cauldron(
                 world,
                 *pos,
+                state_id,
                 i32::from(level),
                 i32::from(level - 1),
+                lowered_state_id(&Block::WATER_CAULDRON, level),
                 CauldronChangeReason::Unknown,
                 Some(entity()),
             ) {
@@ -489,7 +498,7 @@ impl CauldronBlock {
                 CustomStatistic::CleanBanner as i32,
                 1,
             );
-            lower_fill_level(world, pos, &Block::WATER_CAULDRON, level);
+            world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
             return BlockActionResult::Success;
         }
 
@@ -498,11 +507,13 @@ impl CauldronBlock {
             .has_tag(&tag::Item::MINECRAFT_CAULDRON_CAN_REMOVE_DYE)
             && item_stack.get_data_component::<DyedColorImpl>().is_some()
         {
-            if !fire_cauldron_change(
+            if !change_cauldron(
                 world,
                 *pos,
+                state_id,
                 i32::from(level),
                 i32::from(level - 1),
+                lowered_state_id(&Block::WATER_CAULDRON, level),
                 CauldronChangeReason::Unknown,
                 Some(entity()),
             ) {
@@ -514,7 +525,7 @@ impl CauldronBlock {
                 CustomStatistic::CleanArmor as i32,
                 1,
             );
-            lower_fill_level(world, pos, &Block::WATER_CAULDRON, level);
+            world.emit_game_event(GameEvent::BlockChange.name(), pos.to_centered_f64());
             return BlockActionResult::Success;
         }
 
@@ -527,7 +538,6 @@ impl BlockBehaviour for CauldronBlock {
         let item_id = args.item_stack.item.id;
         let block_id = args.block.id;
         let state_id = args.world.get_block_state_id(args.position);
-        let old_level = cauldron_level(block_id, state_id);
 
         if item_id == Item::WATER_BUCKET.id {
             return Self::try_empty_bucket(
@@ -535,7 +545,7 @@ impl BlockBehaviour for CauldronBlock {
                 args.position,
                 args.player,
                 args.item_stack,
-                old_level,
+                state_id,
                 layered_state_id(&Block::WATER_CAULDRON, 3),
                 Sound::ItemBucketEmpty,
             );
@@ -549,7 +559,7 @@ impl BlockBehaviour for CauldronBlock {
                 args.position,
                 args.player,
                 args.item_stack,
-                old_level,
+                state_id,
                 Block::LAVA_CAULDRON.default_state.id,
                 Sound::ItemBucketEmptyLava,
             );
@@ -563,7 +573,7 @@ impl BlockBehaviour for CauldronBlock {
                 args.position,
                 args.player,
                 args.item_stack,
-                old_level,
+                state_id,
                 layered_state_id(&Block::POWDER_SNOW_CAULDRON, 3),
                 Sound::ItemBucketEmptyPowderSnow,
             );
@@ -585,6 +595,7 @@ impl BlockBehaviour for CauldronBlock {
                 args.position,
                 args.player,
                 args.item_stack,
+                state_id,
             );
         }
 
@@ -596,6 +607,7 @@ impl BlockBehaviour for CauldronBlock {
                     args.position,
                     args.player,
                     args.item_stack,
+                    state_id,
                     level,
                 );
             }
@@ -618,7 +630,7 @@ impl BlockBehaviour for CauldronBlock {
 
         match args.block.id {
             BlockId::WATER_CAULDRON | BlockId::POWDER_SNOW_CAULDRON => {
-                if base_entity.fire_ticks.load(Ordering::Relaxed) > 0 {
+                if args.entity.is_on_fire() {
                     let may_interact = args.entity.get_player().is_some()
                         || args.world.level_info.load().game_rules.mob_griefing;
                     if may_interact {
@@ -632,20 +644,20 @@ impl BlockBehaviour for CauldronBlock {
                                     .and_then(|p| args.world.get_player_by_id(p.entity_id()))
                                     .map(|p| p as Arc<dyn EntityBase>)
                             });
-                        if fire_cauldron_change(
+                        // Powder snow cauldrons melt into a lowered water cauldron when extinguishing fire.
+                        if change_cauldron(
                             args.world,
                             *args.position,
+                            args.state.id,
                             i32::from(level),
                             i32::from(level.saturating_sub(1)),
+                            lowered_state_id(&Block::WATER_CAULDRON, level),
                             CauldronChangeReason::Extinguish,
                             entity_arc,
                         ) {
-                            // Powder snow cauldrons melt into a lowered water cauldron when extinguishing fire.
-                            lower_fill_level(
-                                args.world,
-                                args.position,
-                                &Block::WATER_CAULDRON,
-                                level,
+                            args.world.emit_game_event(
+                                GameEvent::BlockChange.name(),
+                                args.position.to_centered_f64(),
                             );
                         }
                     }
@@ -674,21 +686,18 @@ impl BlockBehaviour for CauldronBlock {
         let state_id = args.world.get_block_state_id(args.position);
         match (args.block.id, fluid) {
             (BlockId::CAULDRON, CauldronDripFluid::Water) => {
-                if !fire_cauldron_change(
+                if !change_cauldron(
                     args.world,
                     *args.position,
+                    state_id,
                     0,
                     1,
+                    layered_state_id(&Block::WATER_CAULDRON, 1),
                     CauldronChangeReason::NaturalFill,
                     None,
                 ) {
                     return;
                 }
-                args.world.set_block_state(
-                    args.position,
-                    layered_state_id(&Block::WATER_CAULDRON, 1),
-                    BlockFlags::NOTIFY_ALL,
-                );
                 args.world.emit_game_event(
                     GameEvent::BlockChange.name(),
                     args.position.to_centered_f64(),
@@ -700,21 +709,18 @@ impl BlockBehaviour for CauldronBlock {
                 );
             }
             (BlockId::CAULDRON, CauldronDripFluid::Lava) => {
-                if !fire_cauldron_change(
+                if !change_cauldron(
                     args.world,
                     *args.position,
+                    state_id,
                     0,
                     3,
+                    Block::LAVA_CAULDRON.default_state.id,
                     CauldronChangeReason::NaturalFill,
                     None,
                 ) {
                     return;
                 }
-                args.world.set_block_state(
-                    args.position,
-                    Block::LAVA_CAULDRON.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
                 args.world.emit_game_event(
                     GameEvent::BlockChange.name(),
                     args.position.to_centered_f64(),
@@ -728,22 +734,19 @@ impl BlockBehaviour for CauldronBlock {
             (BlockId::WATER_CAULDRON, CauldronDripFluid::Water) => {
                 let level = WaterCauldronLikeProperties::from_state_id(state_id).level;
                 if level >= 3
-                    || !fire_cauldron_change(
+                    || !change_cauldron(
                         args.world,
                         *args.position,
+                        state_id,
                         i32::from(level),
                         i32::from(level + 1),
+                        layered_state_id(&Block::WATER_CAULDRON, level + 1),
                         CauldronChangeReason::NaturalFill,
                         None,
                     )
                 {
                     return;
                 }
-                args.world.set_block_state(
-                    args.position,
-                    layered_state_id(&Block::WATER_CAULDRON, level + 1),
-                    BlockFlags::NOTIFY_ALL,
-                );
                 args.world.emit_game_event(
                     GameEvent::BlockChange.name(),
                     args.position.to_centered_f64(),

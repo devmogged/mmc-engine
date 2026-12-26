@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use pumpkin_data::{Block, attributes::Attributes, entity::EntityType, tag, tag::Taggable};
 use pumpkin_util::math::{
-    boundingbox::BoundingBox, get_section_cord, position::BlockPos, vector2::Vector2,
-    vector3::Vector3,
+    boundingbox::BoundingBox, get_section_cord, vector2::Vector2, vector3::Vector3,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -20,23 +19,23 @@ use pumpkin_world::chunk::CHUNK_WIDTH;
 use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::vehicle::minecart::AbstractMinecart;
 use crate::entity::velocity_transfer::PUSH_STRENGTH;
-use crate::entity::{EntityBase, tnt::TNTEntity};
-use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
-use crate::plugin::api::events::entity::{
-    entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
-    entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
-    pig_zombie_anger::PigZombieAngerEvent,
-    strider_temperature_change::StriderTemperatureChangeEvent,
+use crate::entity::{EntityBase, projectile::wind_charge::WindChargeEntity, tnt::TNTEntity};
+use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
+use crate::plugin::api::events::{
+    block::entity_block_form::EntityBlockFormEvent,
+    entity::{
+        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
+        StriderTemperatureChangeEvent,
+    },
+    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
+    world::GenericGameEvent,
 };
-use crate::plugin::api::events::vehicle::{
-    vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent,
-};
-use crate::plugin::server::packet::PacketSentEvent;
-use crate::server::Server;
+use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
 use crate::world::World;
 
 /// Reach of same-tick neighbour updates: a full wire line, the powered block and one component.
-const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
+pub(crate) const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
@@ -165,21 +164,34 @@ impl Schedule {
 
 /// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
 /// so the tick runs in list order.
-// TODO: more events fire during entity ticks, e.g. `GenericGameEvent` from movement emission
-// and the damage and explosion events.
+// TODO: more events fire during entity ticks, e.g. the damage and explosion events.
 #[must_use]
-pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
-    let plugins = &server.plugin_manager;
+pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
         || plugins.has_handlers::<EntityBreedEvent>()
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
+        || plugins.has_handlers::<EntityPoseChangeEvent>()
+        || plugins.has_handlers::<EntitySpawnEvent>()
+        || plugins.has_handlers::<GenericGameEvent>()
+        || plugins.has_handlers::<PacketSentEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+}
+
+pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {
+    plugins.has_handlers::<BlockPhysicsEvent>()
+}
+
+/// Block effects another entity can trigger, and any notifications around the owner.
+pub struct PassiveBlockWrites {
+    pub blocks: BoundingBox,
+    pub notification_radius: f64,
 }
 
 /// What one entity can read or change next tick.
@@ -323,53 +335,81 @@ impl AuditedReach {
             return;
         }
         let (min, max) = (area.min_block_pos().0, area.max_block_pos().0);
+        let bottom = world.get_bottom_y();
+        let top = world.get_top_y();
+        let clamped_min_y = min.y.max(bottom);
+        let clamped_max_y = max.y.min(top);
         let sx0 = get_section_cord(min.x);
         let sx1 = get_section_cord(max.x);
-        let sy0 = get_section_cord(min.y.max(world.get_bottom_y()));
-        let sy1 = get_section_cord(max.y.min(world.get_top_y()));
+        let sy0 = get_section_cord(clamped_min_y);
+        let sy1 = get_section_cord(clamped_max_y);
         let sz0 = get_section_cord(min.z);
         let sz1 = get_section_cord(max.z);
-        if sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
-            if !contact_section_may_change_blocks_cached(world, sx0, sy0, sz0) {
-                return;
+        let mut scan_section = |sx: i32, sy: i32, sz: i32| -> bool {
+            if !contact_section_may_change_blocks_cached(world, sx, sy, sz) {
+                return false;
             }
-            for x in min.x..=max.x {
-                for y in min.y.max(world.get_bottom_y())..=max.y.min(world.get_top_y()) {
-                    for z in min.z..=max.z {
-                        let block = world.get_block(&BlockPos::new(x, y, z));
-                        if block.id == Block::END_GATEWAY.id {
-                            self.global = true;
-                        } else if changes_on_contact(block) {
-                            self.changes_blocks = true;
+            let start = Vector3::new(sx, sy, sz) * CHUNK_WIDTH as i32;
+            let end = start.add_raw(
+                CHUNK_WIDTH as i32 - 1,
+                CHUNK_WIDTH as i32 - 1,
+                CHUNK_WIDTH as i32 - 1,
+            );
+            let x0 = (min.x.max(start.x) & 15) as usize;
+            let x1 = (max.x.min(end.x) & 15) as usize;
+            let y0 = (clamped_min_y.max(start.y) & 15) as usize;
+            let y1 = (clamped_max_y.min(end.y) & 15) as usize;
+            let z0 = (min.z.max(start.z) & 15) as usize;
+            let z1 = (max.z.min(end.z) & 15) as usize;
+            let scanned = world.with_cached_chunk(&Vector2::new(sx, sz), |chunk| {
+                let sec_idx = sy - get_section_cord(chunk.section.min_y);
+                let Ok(sec_idx) = usize::try_from(sec_idx) else {
+                    return;
+                };
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(section) = sections.get(sec_idx) else {
+                    return;
+                };
+                for ly in y0..=y1 {
+                    for lz in z0..=z1 {
+                        for lx in x0..=x1 {
+                            let state = section.get(lx, ly, lz);
+                            if state == pumpkin_data::BlockStateId::AIR {
+                                continue;
+                            }
+                            let block = Block::from_state_id(state);
+                            // Shrieker warnings can affect players beyond block-update reach.
+                            if block.id == Block::END_GATEWAY.id
+                                || block.id == Block::SCULK_SHRIEKER.id
+                            {
+                                self.global = true;
+                                return;
+                            }
+                            if !self.changes_blocks && changes_on_contact(block) {
+                                self.changes_blocks = true;
+                            }
                         }
                     }
                 }
+            });
+            if scanned.is_none() {
+                self.changes_blocks = true;
             }
+            self.global
+        };
+        if sx0 == sx1 && sy0 == sy1 && sz0 == sz1 {
+            scan_section(sx0, sy0, sz0);
             return;
         }
-        for x in sx0..=sx1 {
-            for z in sz0..=sz1 {
-                for y in sy0..=sy1 {
-                    if !contact_section_may_change_blocks_cached(world, x, y, z) {
-                        continue;
-                    }
-                    let start = Vector3::new(x, y, z) * CHUNK_WIDTH as i32;
-                    let end = start.add_raw(
-                        CHUNK_WIDTH as i32 - 1,
-                        CHUNK_WIDTH as i32 - 1,
-                        CHUNK_WIDTH as i32 - 1,
-                    );
-                    for x in min.x.max(start.x)..=max.x.min(end.x) {
-                        for y in min.y.max(start.y)..=max.y.min(end.y) {
-                            for z in min.z.max(start.z)..=max.z.min(end.z) {
-                                let block = world.get_block(&BlockPos::new(x, y, z));
-                                if block.id == Block::END_GATEWAY.id {
-                                    self.global = true;
-                                } else if changes_on_contact(block) {
-                                    self.changes_blocks = true;
-                                }
-                            }
-                        }
+        for sx in sx0..=sx1 {
+            for sz in sz0..=sz1 {
+                for sy in sy0..=sy1 {
+                    if scan_section(sx, sy, sz) {
+                        return;
                     }
                 }
             }
@@ -380,26 +420,25 @@ impl AuditedReach {
 /// Blocks whose contact, step or landing callbacks change blocks or change dimension.
 // TODO: a touched tripwire updates hooks about 40 blocks along the wire, past the
 // `BLOCK_UPDATE_REACH` that the writer's reach adds.
+#[inline]
 fn changes_on_contact(block: &Block) -> bool {
-    block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
-        || [
-            &Block::DETECTOR_RAIL,
-            &Block::TRIPWIRE,
-            &Block::REDSTONE_ORE,
-            &Block::DEEPSLATE_REDSTONE_ORE,
-            &Block::BIG_DRIPLEAF,
-            &Block::TURTLE_EGG,
-            &Block::POWDER_SNOW,
-            &Block::SCULK_SHRIEKER,
-            &Block::SCULK_SENSOR,
-            &Block::CALIBRATED_SCULK_SENSOR,
-            &Block::LILY_PAD,
-            &Block::FARMLAND,
-            &Block::NETHER_PORTAL,
-            &Block::END_PORTAL,
-        ]
-        .iter()
-        .any(|candidate| candidate.id == block.id)
+    matches!(
+        block.id,
+        pumpkin_data::BlockId::DETECTOR_RAIL
+            | pumpkin_data::BlockId::TRIPWIRE
+            | pumpkin_data::BlockId::REDSTONE_ORE
+            | pumpkin_data::BlockId::DEEPSLATE_REDSTONE_ORE
+            | pumpkin_data::BlockId::BIG_DRIPLEAF
+            | pumpkin_data::BlockId::TURTLE_EGG
+            | pumpkin_data::BlockId::POWDER_SNOW
+            | pumpkin_data::BlockId::SCULK_SHRIEKER
+            | pumpkin_data::BlockId::SCULK_SENSOR
+            | pumpkin_data::BlockId::CALIBRATED_SCULK_SENSOR
+            | pumpkin_data::BlockId::LILY_PAD
+            | pumpkin_data::BlockId::FARMLAND
+            | pumpkin_data::BlockId::NETHER_PORTAL
+            | pumpkin_data::BlockId::END_PORTAL
+    ) || block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
 }
 
 pub enum EntityReach {
@@ -540,16 +579,20 @@ impl EntityReach {
             }
         }
         // Blast power and chained block effects can exceed the configured margins.
-        reach.global = entity.get_mob().is_some_and(|mob| {
-            crate::entity::mob::has_global_target_veto_hook()
-                || (!mob
-                    .get_mob_entity()
-                    .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::TICK)
-                    && mob.has_global_tick_reach())
-        }) || entity
-            .cast_any()
-            .downcast_ref::<TNTEntity>()
-            .is_some_and(TNTEntity::is_about_to_explode)
+        // Wind charges can hit after gateway contact, and their impacts can trigger remote
+        // damage effects such as death protection teleports.
+        reach.global = entity.cast_any().is::<WindChargeEntity>()
+            || entity.get_mob().is_some_and(|mob| {
+                crate::entity::mob::has_global_target_veto_hook()
+                    || (!mob
+                        .get_mob_entity()
+                        .carrier_behavior_disabled(crate::entity::mob::carrier_behavior::TICK)
+                        && mob.has_global_tick_reach())
+            })
+            || entity
+                .cast_any()
+                .downcast_ref::<TNTEntity>()
+                .is_some_and(TNTEntity::is_about_to_explode)
             || minecart.is_some_and(AbstractMinecart::may_explode_next_tick);
         Self::Conservative(reach)
     }
@@ -626,6 +669,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
     {
         links.push(leader.get_entity().entity_id);
     }
+    if let Some(bullet) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::shulker_bullet::ShulkerBulletEntity>(
+    ) && let Some(target) = bullet.target()
+    {
+        links.push(target.get_entity().entity_id);
+    }
     if let Some(mob) = entity.get_mob() {
         links.extend(mob.tick_links());
         if let Some(target) = mob.get_mob_entity().get_target() {
@@ -637,7 +687,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
         links.extend(
             living
                 .get_last_hurt_by_player()
-                .map(|player| player.entity_id()),
+                .map(|player| player.get_entity().entity_id),
         );
         links.extend(living.get_last_hurt_by_mob_id().filter(|id| *id != 0));
         // Last damaged target is checked for death during the living tick.
@@ -1231,6 +1281,7 @@ pub(crate) fn prune_block_writes(
     world: &World,
     reaches: &mut [TickReach],
     checks: &[BlockWriteCheck],
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<bool> {
     let (any_global, writer_slots): (bool, Vec<usize>) = if reaches.len() >= 32_768 {
         let any_global = reaches.par_iter().any(|reach| reach.global);
@@ -1295,6 +1346,16 @@ pub(crate) fn prune_block_writes(
     let mut pending: VecDeque<usize> = active_writers.iter().copied().collect();
     let mut query = Query::new(candidates.len());
     let mut any_still_active = !active_writers.is_empty();
+    for (_, writes) in passive_writes {
+        contacts.drain_overlapping(&mut query, &writes.blocks, &mut budget, |candidate| {
+            if !cand_active[candidate] {
+                cand_active[candidate] = true;
+                any_still_active = true;
+                pending.push_back(candidates[candidate]);
+            }
+            true
+        })?;
+    }
     while let Some(slot) = pending.pop_front() {
         let Some(writes) = reaches[slot].block_writes else {
             continue;
@@ -1356,7 +1417,7 @@ fn contact_may_change_blocks(world: &World, contact: &BoundingBox) -> bool {
     for x in min[0]..=max[0] {
         for z in min[2]..=max[2] {
             for y in min[1]..=max[1] {
-                if contact_section_may_change_blocks(world, x, y, z) {
+                if contact_section_may_change_blocks_cached(world, x, y, z) {
                     return true;
                 }
             }
@@ -1540,6 +1601,7 @@ pub fn partition(
         idle_entities,
         players,
         None,
+        &[],
     )
 }
 
@@ -1553,9 +1615,11 @@ pub(crate) fn partition_reaches(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
     flags: ResolveFlags,
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<Islands> {
     debug_assert!(ids.is_empty() || ids.len() == reaches.len());
-    if reaches.len() >= 512
+    if passive_writes.is_empty()
+        && reaches.len() >= 512
         && (flags.has_entity_reads || flags.has_block_writes || flags.has_links)
         && let ParallelPartition::Partitioned(result) =
             partition_reaches_parallel(ids, reaches, idle_entities, players, flags)
@@ -1568,6 +1632,7 @@ pub(crate) fn partition_reaches(
         idle_entities,
         players,
         Some(flags),
+        passive_writes,
     )
 }
 
@@ -2048,6 +2113,7 @@ fn finish_parallel_components(
                 &local_idle,
                 &local_players,
                 Some(local_flags),
+                &[],
             )?;
             for s in &mut local.members {
                 *s = slots[*s];
@@ -2100,6 +2166,7 @@ fn partition_impl<'a>(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
     known_flags: Option<ResolveFlags>,
+    passive_writes: &[(i32, PassiveBlockWrites)],
 ) -> Option<Islands> {
     if known_flags.is_none() {
         for slot in 0..node_count {
@@ -2112,7 +2179,8 @@ fn partition_impl<'a>(
         || (0..node_count).any(|slot| !node_at(slot).1.links.is_empty()),
         |f| f.has_links,
     );
-    let has_block_writes = known_flags.is_none_or(|f| f.has_block_writes);
+    let has_block_writes =
+        !passive_writes.is_empty() || known_flags.is_none_or(|f| f.has_block_writes);
     let known_no_entity_reads = known_flags.is_some_and(|f| !f.has_entity_reads);
     let mut readers: Vec<usize> = Vec::new();
     if !known_no_entity_reads {
@@ -2122,7 +2190,7 @@ fn partition_impl<'a>(
             }
         }
     }
-    let any_reads_entities = !readers.is_empty();
+    let any_reads_entities = !readers.is_empty() || !passive_writes.is_empty();
 
     // Fast path: isolated non-interacting entities (e.g. resting items off their merge tick
     // with no overlapping players, links, or block writers in this component).
@@ -2272,7 +2340,7 @@ fn partition_impl<'a>(
     budget.spend(players.len())?;
 
     let mut sets = DisjointSets::new(node_count + idle_entities.len() + players.len());
-    let need_slots = cfg!(debug_assertions) || has_links;
+    let need_slots = cfg!(debug_assertions) || has_links || !passive_writes.is_empty();
     let mut slots: FxHashMap<i32, usize> = if need_slots {
         FxHashMap::with_capacity_and_hasher(
             node_count + idle_entities.len() + players.len(),
@@ -2494,6 +2562,59 @@ fn partition_impl<'a>(
                     }
                 }
             }
+        }
+    }
+
+    if !passive_writes.is_empty() {
+        let mut block_grid = Grid::with_capacity(node_count);
+        for slot in 0..node_count {
+            block_grid.insert(slot, node_at(slot).1.block_reads, &mut budget)?;
+        }
+        let mut query = Query::new(sets.len());
+        // Anyone who can hit the owner is already joined to its slot, even for an idle owner.
+        let mut passive_grid = Grid::default();
+        let mut owners = Vec::with_capacity(passive_writes.len());
+        let mut passive_query = Query::new(passive_writes.len());
+        for (id, writes) in passive_writes {
+            let slot = *slots.get(id)?;
+            block_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                None,
+                &mut budget,
+            )?;
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &writes.blocks,
+                None,
+                &mut budget,
+            )?;
+            let notifications = entity_grid
+                .boxes
+                .get(slot)?
+                .expand_all(writes.notification_radius);
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &notifications,
+                None,
+                &mut budget,
+            )?;
+            passive_grid.for_each_overlapping(
+                &mut passive_query,
+                &writes.blocks,
+                &mut budget,
+                |other| {
+                    sets.union(slot, owners[other]);
+                },
+            )?;
+            passive_grid.insert(owners.len(), writes.blocks, &mut budget)?;
+            owners.push(slot);
         }
     }
 
@@ -3220,5 +3341,135 @@ mod tests {
 
         // A large population change (>= 200 / 8 = 25) resets immediately.
         assert!(schedule.should_plan(230));
+    }
+
+    fn cube(x: f64, size: f64) -> BoundingBox {
+        BoundingBox::new(
+            Vector3::new(x, 64.0, 0.0),
+            Vector3::new(x + size, 64.0 + size, size),
+        )
+    }
+
+    fn node(id: i32, x: f64, range: f64) -> (i32, TickReach) {
+        let body = cube(x, 1.0);
+        let area = body.expand(range, range, range);
+        (
+            id,
+            TickReach {
+                body,
+                entities: area,
+                players: area,
+                block_reads: body,
+                block_writes: None,
+                global: false,
+                reads_entities: true,
+                links: Vec::new(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity,
+            mob::{Mob, creaking::CreakingEntity},
+        };
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::position::BlockPos;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let creaking = CreakingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::CREAKING,
+        ));
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 30.0, 0.0),
+            node(12, 500.0, 0.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0))];
+        let joined = || -> Result<bool, &'static str> {
+            let writes = creaking.passive_block_writes().map(|writes| (20, writes));
+            let plan = partition_impl(
+                nodes.len(),
+                |i| (nodes[i].0, &nodes[i].1),
+                &idle,
+                &[],
+                None,
+                writes.as_slice(),
+            )
+            .ok_or("fixture should have parallel islands")?;
+            Ok((0..plan.len()).any(|i| plan.island(i).contains(&0) && plan.island(i).contains(&1)))
+        };
+        assert!(!joined()?);
+        creaking.set_transient(BlockPos::new(30, 64, 0));
+        assert!(joined()?);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn passive_block_writes_join_attackers_to_remote_readers_and_writers()
+    -> Result<(), &'static str> {
+        let nodes = [
+            node(10, 1.0, 1.0),
+            node(11, 100.0, 0.0),
+            node(12, 500.0, 0.0),
+            node(13, 900.0, 1.0),
+        ];
+        let idle = [(20, cube(0.0, 1.0)), (21, cube(901.0, 1.0))];
+        let writes = [(20, cube(100.0, 2.0)), (21, cube(102.0, 1.0))].map(|(id, blocks)| {
+            (
+                id,
+                PassiveBlockWrites {
+                    blocks,
+                    notification_radius: 0.0,
+                },
+            )
+        });
+        let ordinary = partition(&nodes, &idle, &[]).ok_or("ordinary nodes")?;
+        assert_eq!(ordinary.len(), 4);
+        let planned = partition_impl(
+            nodes.len(),
+            |i| (nodes[i].0, &nodes[i].1),
+            &idle,
+            &[],
+            None,
+            &writes,
+        )
+        .ok_or("passive writes exceed the budget")?;
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned.island(0), &[0, 1, 3]);
+        assert_eq!(planned.island(1), &[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn block_physics_listener_requires_serial_passive_writes() {
+        use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+        use std::sync::Arc;
+
+        struct PhysicsHandler;
+        impl EventRwHandler<BlockPhysicsEvent> for PhysicsHandler {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<crate::server::Server>,
+                _event: &'a mut BlockPhysicsEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(std::future::ready(()))
+            }
+        }
+
+        let plugins = PluginManager::new(Vec::new());
+        assert!(!plugins_observe_passive_block_writes(&plugins));
+        plugins.register_blocking::<BlockPhysicsEvent, _>(
+            Arc::new(PhysicsHandler),
+            EventPriority::Normal,
+            None,
+        );
+        assert!(plugins_observe_passive_block_writes(&plugins));
     }
 }

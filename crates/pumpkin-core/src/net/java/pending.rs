@@ -15,7 +15,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::config::{CConfigDisconnect, CPluginMessage},
+        client::config::{CConfigDisconnect, CConfigKeepAlive, CPluginMessage},
         client::login::CLoginDisconnect,
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
@@ -45,7 +45,10 @@ use crate::{
         can_not_join,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
-    server::Server,
+    server::{
+        Server,
+        session_key_exchange::{SessionKeyExchange, StreamKeys},
+    },
 };
 
 use super::{JavaClient, JavaReadHalf, JavaWriteHalf};
@@ -214,6 +217,9 @@ pub struct JavaConfigurationExtension {
 /// server. The timer covers silence rather than the whole handshake: it is reset
 /// on every packet, so a slow but progressing login is never cut off.
 const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Vanilla's interval. A client that hears nothing for 30 seconds disconnects, and
+/// downloading and loading a server resource pack can take longer than that.
+const CONFIG_KEEP_ALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub struct PendingConnection {
     pub id: u64,
@@ -229,6 +235,7 @@ pub struct PendingConnection {
     pub brand: Option<String>,
     pub packet_limiter: PacketRateLimiter,
     pub verify_token: Option<[u8; 4]>,
+    pub session_key_exchange: Option<SessionKeyExchange>,
     pub vine_challenge: Option<[u8; 16]>,
     pub velocity_message_id: Option<i32>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
@@ -244,6 +251,16 @@ pub struct PendingConnection {
     pub(super) logical_shapes: bool,
     pub(super) logical_shape_runs: bool,
     pub(super) extension_flags: u32,
+    /// The verified stream keys, switched on once the client answers `CApplyOptions`.
+    pub pending_stream_keys: Option<StreamKeys>,
+    /// Compression announced to the client, switched on at login acknowledgement.
+    pub requested_compression: Option<CompressionInfo>,
+    /// Whether the known packs exchange was started. It runs once, like a vanilla config task.
+    pub known_packs_started: bool,
+    /// Whether `CKnownPacks` was sent and its answer is still awaited.
+    pub awaiting_known_packs: bool,
+    /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
+    pub finish_config_sent: bool,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -300,7 +317,13 @@ impl PendingConnection {
             logical_shapes: false,
             logical_shape_runs: false,
             extension_flags: 0,
+            known_packs_started: false,
+            awaiting_known_packs: false,
+            finish_config_sent: false,
+            pending_stream_keys: None,
+            requested_compression: None,
             verify_token: None,
+            session_key_exchange: None,
             vine_challenge: None,
             velocity_message_id: None,
             server,
@@ -319,10 +342,7 @@ impl PendingConnection {
         self.close_token.cancelled().await;
     }
 
-    pub async fn set_encryption(&mut self, shared_secret: &[u8]) -> Result<(), EncryptionError> {
-        let crypt_key: [u8; 16] = shared_secret
-            .try_into()
-            .map_err(|_| EncryptionError::SharedWrongLength)?;
+    pub async fn set_encryption(&mut self, keys: &StreamKeys) -> Result<(), EncryptionError> {
         // Drain all unencrypted outgoing bytes before switching the wire cipher.
         // A failed flush is fatal; the client must not see mixed wire modes.
         self.network_writer
@@ -330,10 +350,10 @@ impl PendingConnection {
             .await
             .map_err(|err| EncryptionError::UnencryptedFlushFailed(err.to_string()))?;
         self.network_writer
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.outbound_key, &keys.outbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         self.network_reader
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.inbound_key, &keys.inbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         Ok(())
     }
@@ -357,16 +377,49 @@ impl PendingConnection {
             return None;
         }
         let close_token = self.close_token.clone();
-        let packet_result = tokio::select! {
-            () = close_token.cancelled() => {
-                debug!("Canceling pending connection packet processing");
-                return None;
-            },
-            () = tokio::time::sleep(remaining) => {
-                debug!("Pending connection {} exceeded its login packet deadline", self.id);
-                return None;
-            },
-            res = self.network_reader.get_raw_packet() => res,
+        // Clients below 26.4 go through the packet events, which can't rewrite this one.
+        let keep_alive = self.connection_state.load() == ConnectionState::Config
+            && self.version.load() == CURRENT_MC_VERSION;
+        let mut keep_alive_at = tokio::time::Instant::now() + CONFIG_KEEP_ALIVE_INTERVAL;
+        let mut keep_alive_id = 0;
+        let packet_result = {
+            let idle = tokio::time::sleep(remaining);
+            // Pinned, because dropping a half-read packet would lose its bytes.
+            let read = self.network_reader.get_raw_packet();
+            tokio::pin!(idle, read);
+            loop {
+                tokio::select! {
+                    () = close_token.cancelled() => {
+                        debug!("Canceling pending connection packet processing");
+                        return None;
+                    },
+                    res = &mut read => break res,
+                    () = &mut idle => {
+                        debug!(
+                            "Pending connection {} exceeded its login packet deadline",
+                            self.id
+                        );
+                        return None;
+                    },
+                    () = tokio::time::sleep_until(keep_alive_at), if keep_alive => {
+                        keep_alive_at += CONFIG_KEEP_ALIVE_INTERVAL;
+                        keep_alive_id += 1;
+                        let mut packet = Vec::new();
+                        if JavaClient::write_packet_for_version(
+                            &CConfigKeepAlive::new(keep_alive_id),
+                            CURRENT_MC_VERSION,
+                            &mut packet,
+                        )
+                        .is_err()
+                            || self.network_writer.write_packet(packet.into()).await.is_err()
+                            || self.network_writer.flush().await.is_err()
+                        {
+                            debug!("Failed to send a keep-alive to pending client {}", self.id);
+                            return None;
+                        }
+                    },
+                }
+            }
         };
 
         match packet_result {
@@ -392,12 +445,34 @@ impl PendingConnection {
         self.server.upgrade()
     }
 
-    /// Encoded as 26.3. `JavaConnectionPacketSentEvent` can rewrite it.
+    /// Clients before 26.4 log in with RSA and a verify token instead of the key exchange.
+    pub(super) fn uses_rsa_login(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_26_4
+    }
+
+    /// The layout of the encryption request and response. The current packets have no field for
+    /// the RSA verify token, so an RSA login uses 26.3's.
+    pub(super) fn encryption_layout(&self) -> JavaMinecraftVersion {
+        if self.uses_rsa_login() {
+            JavaMinecraftVersion::V_26_3
+        } else {
+            CURRENT_MC_VERSION
+        }
+    }
+
+    /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+    }
+
+    /// [`Self::send_packet_now`] with the packet encoded as `layout`.
+    pub(super) async fn send_packet_now_as<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+    ) {
         let mut packet_buf = Vec::new();
-        if let Err(err) =
-            JavaClient::write_packet_for_version(packet, CURRENT_MC_VERSION, &mut packet_buf)
-        {
+        if let Err(err) = JavaClient::write_packet_for_version(packet, layout, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
             return;
         }
@@ -714,7 +789,7 @@ impl PendingConnection {
                         server,
                         pumpkin_protocol::java::server::login::SEncryptionResponse::read(
                             &mut payload,
-                            &version,
+                            &self.encryption_layout(),
                         )?,
                     )
                     .await)
@@ -742,6 +817,9 @@ impl PendingConnection {
                     )?,
                 );
                 Ok(None)
+            }
+            id if id == pumpkin_protocol::java::server::login::SOptionsApplied::to_id(version) => {
+                Ok(self.handle_options_applied(server).await)
             }
             id if id
                 == pumpkin_protocol::java::server::login::SLoginAcknowledged::to_id(version) =>
@@ -839,6 +917,11 @@ impl PendingConnection {
                     self.kick(TextComponent::text(reason)).await;
                     return Ok(Some(PacketHandlerResult::Stop));
                 }
+                if !self.finish_config_sent {
+                    return Err(ReadingError::Message(
+                        "Unexpected finish configuration acknowledgement".into(),
+                    ));
+                }
                 if self.pending_pack.is_some()
                     && server.advanced_config.resource_pack.java.force
                     && server
@@ -870,6 +953,11 @@ impl PendingConnection {
                 }
             }
             id if id == SKnownPacks::to_id(version) => {
+                if !std::mem::take(&mut self.awaiting_known_packs) {
+                    return Err(ReadingError::Message(
+                        "Unexpected known packs response".into(),
+                    ));
+                }
                 let version_str = CURRENT_MC_VERSION.to_string();
                 let knows_vanilla_core = SKnownPacks::read(&mut payload, &version).is_ok_and(|p| {
                     p.known_packs.iter().any(|pack| {
@@ -1118,6 +1206,36 @@ impl PendingConnection {
             packet.key,
             packet.payload.as_ref().map(|p| p.len())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn configuring_clients_are_kept_alive_while_they_load_the_pack() {
+        let (server_side, client_side) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(server_side);
+        let mut pending = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            ([127, 0, 0, 1], 0).into(),
+            1,
+            PacketRateLimiter::new(false, 1.0, 1.0),
+            Weak::new(),
+        );
+        pending.connection_state.store(ConnectionState::Config);
+        let started = tokio::time::Instant::now();
+        let server = tokio::spawn(async move { pending.get_packet().await });
+
+        let mut client = TCPNetworkDecoder::new(BufReader::new(client_side));
+        let packet = client.get_raw_packet().await.unwrap();
+        assert_eq!(packet.id, CConfigKeepAlive::to_id(CURRENT_MC_VERSION));
+        assert_eq!(started.elapsed(), CONFIG_KEEP_ALIVE_INTERVAL);
+        // A client that never answers is still dropped.
+        assert!(server.await.unwrap().is_none());
+        assert_eq!(started.elapsed(), HANDSHAKE_IDLE_TIMEOUT);
     }
 }
 

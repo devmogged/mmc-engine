@@ -55,12 +55,26 @@ pub trait TamableAnimal: Animal {
     }
 
     fn set_tame(&self, tame: bool) {
-        let mob_entity = self.get_mob_entity();
-        let entity = &mob_entity.living_entity.entity;
+        self.set_tame_flag(tame);
+        self.apply_taming_side_effects();
+    }
+
+    fn apply_taming_side_effects(&self) {}
+
+    fn set_tame_flag(&self, tame: bool) {
         self.get_tamable_data().is_tame.store(tame, Relaxed);
+        self.sync_tame_flags();
+    }
+
+    fn tame_flags(&self) -> i8 {
+        tamable_flags(self.is_tame(), self.is_in_sitting_pose())
+    }
+
+    fn sync_tame_flags(&self) {
+        let entity = self.get_entity();
         entity.set_synced_data(
             pumpkin_data::tracked_data::tamable_animal::DATA_FLAGS_ID,
-            tamable_flags(tame, self.is_in_sitting_pose()),
+            self.tame_flags(),
         );
         if let Some(meta) = self.mob_metadata() {
             entity.send_bedrock_actor_data(&meta.to_bedrock_actor_data());
@@ -72,18 +86,10 @@ pub trait TamableAnimal: Animal {
     }
 
     fn set_in_sitting_pose(&self, sitting: bool) {
-        let mob_entity = self.get_mob_entity();
-        let entity = &mob_entity.living_entity.entity;
         self.get_tamable_data()
             .in_sitting_pose
             .store(sitting, Relaxed);
-        entity.set_synced_data(
-            pumpkin_data::tracked_data::tamable_animal::DATA_FLAGS_ID,
-            tamable_flags(self.is_tame(), sitting),
-        );
-        if let Some(meta) = self.mob_metadata() {
-            entity.send_bedrock_actor_data(&meta.to_bedrock_actor_data());
-        }
+        self.sync_tame_flags();
     }
 
     fn is_ordered_to_sit(&self) -> bool {
@@ -171,29 +177,24 @@ pub trait TamableAnimal: Animal {
             .get_data_component::<FoodImpl>()
             .map_or(default_heal, |food| healing_factor * food.nutrition as f32);
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-        self.get_mob_entity().living_entity.heal(heal);
+        self.get_mob_entity().living_entity.heal_naturally(heal);
         self.play_eating_sound();
     }
 
     fn spawn_taming_particles(&self, success: bool) {
-        use pumpkin_data::particle::Particle;
-        use pumpkin_util::math::vector3::Vector3;
-        let mob_entity = self.get_mob_entity();
-        let entity = &mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let pos = entity.pos.load();
-        let particle = if success {
-            Particle::Heart
+        use pumpkin_data::entity::EntityStatus;
+        use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+
+        let entity = self.get_entity();
+        let (java, bedrock) = if success {
+            (EntityStatus::TamingSucceeded, ActorEventID::TamingSucceeded)
         } else {
-            Particle::Smoke
+            (EntityStatus::TamingFailed, ActorEventID::TamingFailed)
         };
-        world.spawn_particle(
-            pos + Vector3::new(0.0, f64::from(entity.height()) * 0.5, 0.0),
-            Vector3::new(0.5, 0.5, 0.5),
-            0.02,
-            7,
-            particle,
-        );
+        entity
+            .world
+            .load()
+            .send_entity_status(entity, java, bedrock);
     }
 
     fn write_tamable_nbt(&self, nbt: &mut NbtCompound) {
@@ -204,11 +205,12 @@ pub trait TamableAnimal: Animal {
     }
 
     fn read_tamable_nbt(&self, nbt: &NbtCompound) {
-        if let Some(owner) = nbt.get_uuid("Owner") {
-            self.set_owner(Some(owner));
-            self.set_tame(true);
-        } else if let Some(is_tame) = nbt.get_bool("IsTame") {
-            self.set_tame(is_tame);
+        let owner = nbt.get_uuid("Owner");
+        self.set_owner(owner);
+        if owner.is_some() || nbt.get_bool("IsTame").unwrap_or(false) {
+            self.set_tame_flag(true);
+        } else {
+            self.set_tame(false);
         }
         let sitting = nbt
             .get_bool("Sitting")

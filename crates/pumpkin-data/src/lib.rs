@@ -234,6 +234,15 @@ pub mod placed_feature;
 #[path = "generated/configured_feature.rs"]
 pub mod configured_feature;
 
+#[rustfmt::skip]
+#[path = "generated/game_version.rs"]
+pub mod game_version;
+
+#[cfg(feature = "packet")]
+#[rustfmt::skip]
+#[path = "generated/command_registry.rs"]
+pub mod command_registry;
+
 #[cfg(feature = "scoreboard")]
 #[rustfmt::skip]
 #[path = "generated/scoreboard_slot.rs"]
@@ -251,6 +260,11 @@ pub mod fluid;
 #[rustfmt::skip]
 #[path = "generated/block.rs"]
 pub mod block_properties;
+
+#[cfg(feature = "block")]
+#[rustfmt::skip]
+#[path = "generated/infested_blocks.rs"]
+mod infested_blocks;
 
 #[cfg(feature = "bedrock_creative")]
 #[rustfmt::skip]
@@ -495,6 +509,8 @@ pub mod block_support;
 mod blocks;
 #[cfg(all(feature = "block", feature = "item"))]
 pub mod content;
+#[cfg(feature = "block")]
+pub mod speleothem;
 
 #[cfg(feature = "block")]
 pub use block_direction::{BlockDirection, FacingExt, HorizontalFacingExt};
@@ -561,6 +577,9 @@ pub mod entity_variant;
 mod generated_block_transformer;
 #[cfg(feature = "block_transformer")]
 pub mod block_transformer;
+
+#[path = "generated/dispense_behavior.rs"]
+pub mod dispense_behavior;
 
 #[cfg(all(test, feature = "block_transformer"))]
 mod block_transformer_tests {

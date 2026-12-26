@@ -68,7 +68,9 @@ impl From<ChunkStatus> for StagedChunkEnum {
         match status {
             ChunkStatus::Empty => Self::Empty,
             ChunkStatus::StructureStarts => Self::StructureStart,
-            ChunkStatus::StructureReferences => Self::StructureReferences,
+            ChunkStatus::StructureReferences | ChunkStatus::NoiseBiomes => {
+                Self::StructureReferences
+            }
             ChunkStatus::Biomes => Self::Biomes,
             ChunkStatus::Terrain => Self::Noise,
             ChunkStatus::Features => Self::Features,
@@ -196,6 +198,18 @@ impl Chunk {
             Self::Level(_) => StagedChunkEnum::Full as u8,
         }
     }
+    /// Whether this chunk already holds light. Such light is authoritative and must not be
+    /// recomputed from a bare descent, which cannot see what reached it horizontally.
+    #[must_use]
+    pub fn is_lit(&self) -> bool {
+        match self {
+            Self::Proto(chunk) => chunk.stage >= StagedChunkEnum::Lighting,
+            Self::Level(chunk) => chunk
+                .light_populated
+                .load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
     pub fn get_proto_chunk_mut(&mut self) -> &mut ProtoChunk {
         match self {
             Self::Level(_) => panic!("chunk isn't a ProtoChunk"),
@@ -315,6 +329,7 @@ impl Chunk {
                 z: 0,
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
+                block_entity_snapshot_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -333,12 +348,12 @@ impl Chunk {
         };
 
         let mut proto_chunk = *proto_chunk_box;
+        proto_chunk.store_generation_metadata();
 
         let early_raw = proto_chunk.save_early_raw();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
         let sections = Self::build_level_sections(&proto_chunk, dimension);
         proto_chunk.ensure_light_initialized();
-        let pending_entities = proto_chunk.take_pending_structure_entities();
         let mut light_data = proto_chunk.light;
         for section in light_data
             .sky_light
@@ -355,18 +370,15 @@ impl Chunk {
         let pending_block_entities =
             Self::build_pending_block_entities(proto_chunk.pending_block_entities, &sections);
 
-        let mut preserved_tags = NbtCompound::new();
-        // As in Java, entities awaiting the spawn stage live in the terrain
-        // chunk. After spawn the queue is empty and entity storage owns them.
-        if !pending_entities.is_empty() {
-            preserved_tags.put_list(
-                "entities",
-                pending_entities
-                    .into_iter()
-                    .map(pumpkin_nbt::tag::NbtTag::Compound)
-                    .collect(),
-            );
-        }
+        // Generation metadata and data carried from a demoted chunk survive the upgrade.
+        let mut preserved_tags = std::mem::take(&mut proto_chunk.preserved_tags);
+        // Rewrite our generation tags so stale copies from the load do not outlive their stage.
+        preserved_tags
+            .child_tags
+            .remove(crate::generation::structure::native::raw::TAG);
+        preserved_tags
+            .child_tags
+            .remove(crate::generation::structure::native::prepared::DECISIONS_TAG);
         if let Some(early_raw) = early_raw {
             preserved_tags.put_compound(crate::generation::structure::native::raw::TAG, early_raw);
         }
@@ -419,7 +431,7 @@ impl Chunk {
 
         let cold = ChunkData::init_cold(
             proto_chunk.post_processing,
-            NbtCompound::new(),
+            std::mem::take(&mut proto_chunk.custom_data),
             structure_spawn_bounds,
         );
         let chunk = ChunkData {
@@ -433,6 +445,7 @@ impl Chunk {
             modified_since_gen: AtomicBool::new(false),
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,

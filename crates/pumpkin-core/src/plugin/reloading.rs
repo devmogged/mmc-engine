@@ -238,11 +238,8 @@ impl PluginManager {
                     let mut loaded = false;
                     let mut blocked = Vec::new();
                     for (child, child_path) in pending {
-                        if self.is_plugin_loaded(&child) {
-                            continue;
-                        }
-                        match self.try_load_plugin(server, &child_path).await {
-                            Ok(_) => loaded = true,
+                        match self.reload_child(server, &child, &child_path).await {
+                            Ok(()) => loaded = true,
                             Err(e @ ManagerError::DependencyError(_)) => {
                                 blocked.push((child, child_path, e));
                             }
@@ -264,6 +261,26 @@ impl PluginManager {
                 }
             }
             Ok(_) => {}
+        }
+    }
+
+    // Registering a loader starts a background retry. Its reservation becomes visible
+    // before on_load finishes, and it can also win the name while we open the file.
+    pub(super) async fn reload_child(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        name: &str,
+        path: &Path,
+    ) -> Result<(), ManagerError> {
+        if self.is_plugin_loaded(name) {
+            return self.wait_for_plugin(name).await;
+        }
+        match self.try_load_plugin(server, path).await {
+            Ok(_) => Ok(()),
+            Err(_) if self.is_path_resident(path) && self.is_plugin_loaded(name) => {
+                self.wait_for_plugin(name).await
+            }
+            Err(err) => Err(err),
         }
     }
 

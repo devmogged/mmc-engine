@@ -370,6 +370,116 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }
     }
 
+    /// PCHK v4 uses chunk-local table indices even for wide modded block IDs.
+    pub(super) fn collect_pump_entries(
+        &self,
+        table: &mut Vec<V>,
+        indices: &mut rustc_hash::FxHashMap<V, u16>,
+    ) {
+        let mut insert = |id| {
+            indices.entry(id).or_insert_with(|| {
+                table.push(id);
+                (table.len() - 1) as u16
+            });
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => {
+                for &(id, _) in &data.entries {
+                    insert(id);
+                }
+            }
+        }
+    }
+
+    pub(super) fn write_pump_binary_v4(
+        &self,
+        out: &mut Vec<u8>,
+        indices: &rustc_hash::FxHashMap<V, u16>,
+    ) {
+        use bytes::BufMut;
+        match self {
+            Self::Homogeneous(id) => {
+                out.put_u8(0);
+                out.put_u16(indices[id]);
+            }
+            Self::Heterogeneous(data) if data.entries.len() > 256 => {
+                out.put_u8(2);
+                for id in self {
+                    out.put_u16(indices[&id]);
+                }
+            }
+            Self::Heterogeneous(data) => {
+                out.put_u8(1);
+                if DIM == 4 {
+                    out.put_u8(data.entries.len() as u8);
+                } else {
+                    out.put_u16(data.entries.len() as u16);
+                }
+                for (id, _) in &data.entries {
+                    out.put_u16(indices[id]);
+                }
+                if let PaletteStorage::Indexed(values) = &data.storage {
+                    out.extend_from_slice(values.as_flattened().as_flattened());
+                } else {
+                    let local: rustc_hash::FxHashMap<_, _> = data
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(id, _))| (id, i as u8))
+                        .collect();
+                    out.extend(self.iter().map(|id| local[&id]));
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_pump_binary_v4(
+        buf: &mut &[u8],
+        table: &[V],
+    ) -> Result<Self, super::ChunkParsingError> {
+        use bytes::Buf;
+        let invalid =
+            || super::ChunkParsingError::ErrorDeserializingChunk("Invalid PCHK v4 palette".into());
+        let value = |buf: &mut &[u8]| {
+            let index = buf.try_get_u16().map_err(|_| invalid())?;
+            table.get(usize::from(index)).copied().ok_or_else(invalid)
+        };
+        let mode = buf.try_get_u8().map_err(|_| invalid())?;
+        if mode == 0 {
+            return Ok(Self::Homogeneous(value(buf)?));
+        }
+        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
+        let flat = cube.as_flattened_mut().as_flattened_mut();
+        match mode {
+            1 => {
+                let len = if DIM == 4 {
+                    usize::from(buf.try_get_u8().map_err(|_| invalid())?)
+                } else {
+                    usize::from(buf.try_get_u16().map_err(|_| invalid())?)
+                };
+                if !(1..=Self::VOLUME.min(256)).contains(&len)
+                    || buf.remaining() < 2 * len + Self::VOLUME
+                {
+                    return Err(invalid());
+                }
+                let entries = (0..len)
+                    .map(|_| value(buf))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for slot in flat {
+                    *slot = *entries.get(usize::from(buf.get_u8())).ok_or_else(invalid)?;
+                }
+            }
+            2 if DIM == 16 => {
+                for slot in flat {
+                    *slot = value(buf)?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(Self::from_cube(cube))
+    }
+
     /// Visits every `(x, y, z, value)` matching `pred`, evaluating `pred` once per distinct
     /// palette entry for paletted storage modes.
     #[expect(clippy::too_many_lines)]
@@ -1239,7 +1349,7 @@ impl BiomePalette {
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.entries.len());
                 if raw_bits_per_entry > BIOME_NETWORK_MAX_MAP_BITS {
-                    let bits_per_entry = encompassing_bits(Biome::registry_size());
+                    let bits_per_entry = crate::biome::custom::direct_bits();
                     let values_per_i64 = 64 / bits_per_entry;
                     let mut packed_data =
                         Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
@@ -1252,7 +1362,7 @@ impl BiomePalette {
                                 let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
                                 let x = (current_idx + i) % Self::SIZE;
                                 let value = data.get(x, y, z);
-                                debug_assert!((1 << bits_per_entry) > value);
+                                debug_assert!((1u16 << bits_per_entry) > u16::from(value));
                                 acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
                             }
                         }
@@ -1354,19 +1464,28 @@ impl BiomePalette {
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
+        let data = nbt.data.unwrap_or_default();
 
-        Self::from_palette_and_packed_data(
-            &palette,
-            nbt.data.as_ref().unwrap_or(&Box::default()),
-            BIOME_DISK_MIN_BITS,
-        )
+        // Java 26.4 saves a biome per block. At this offset in a noise cell, the zoom reads the
+        // cell itself.
+        if data.len() >= SectionBiomePalette::VOLUME / 64 {
+            let blocks = SectionBiomePalette::from_palette_and_packed_data(
+                &palette,
+                &data,
+                BIOME_DISK_MIN_BITS,
+            );
+            return Self::from_fn(|x, y, z| blocks.get(x * 4 + 2, y * 4 + 2, z * 4 + 2));
+        }
+        Self::from_palette_and_packed_data(&palette, &data, BIOME_DISK_MIN_BITS)
     }
 
     #[must_use]
     pub fn to_disk_nbt(&self) -> ChunkSectionBiomes {
+        // Java 26.4 reads a biome per block here and drops smaller data.
+        let blocks = SectionBiomePalette::from_fn(|x, y, z| self.get(x / 4, y / 4, z / 4));
         #[expect(clippy::unnecessary_min_or_max)]
-        let bits_per_entry = self.bits_per_entry().max(BIOME_DISK_MIN_BITS);
-        let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+        let bits_per_entry = blocks.bits_per_entry().max(BIOME_DISK_MIN_BITS);
+        let (palette, packed_data) = blocks.to_palette_and_packed_data(bits_per_entry);
         ChunkSectionBiomes {
             data: if packed_data.is_empty() {
                 None
@@ -2015,7 +2134,10 @@ impl BiomePalette {
             out.put_u8(2);
             out.put_u8(disk.palette.len() as u8);
             for &id in &disk.palette {
-                let name = Biome::from_id(id).map_or("plains", |biome| biome.registry_id);
+                let custom = crate::biome::custom::name(id);
+                let name = custom.as_deref().unwrap_or_else(|| {
+                    Biome::from_id(id).map_or("plains", |biome| biome.registry_id)
+                });
                 out.put_u32(name.len() as u32);
                 out.extend_from_slice(name.as_bytes());
             }
@@ -2080,7 +2202,10 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(super) fn read_pump_binary(
+        buf: &mut &[u8],
+        resolve: impl FnMut(&str) -> Option<u8>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         if !buf.has_remaining() {
@@ -2135,14 +2260,17 @@ impl BiomePalette {
                     entries,
                 })))
             }
-            2 => Self::read_named_pump_palette(buf),
+            2 => Self::read_named_pump_palette(buf, resolve),
             mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unknown biome palette mode {mode}"
             ))),
         }
     }
 
-    fn read_named_pump_palette(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    fn read_named_pump_palette(
+        buf: &mut &[u8],
+        mut resolve: impl FnMut(&str) -> Option<u8>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         let invalid = || {
@@ -2157,7 +2285,12 @@ impl BiomePalette {
             let length = buf.try_get_u32().map_err(|_| invalid())? as usize;
             let name = std::str::from_utf8(buf.get(..length).ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-            palette.push(Biome::from_name(name).map_or(Biome::PLAINS.id, |biome| biome.id));
+            palette.push(
+                Biome::from_name(name)
+                    .map(|biome| biome.id)
+                    .or_else(|| resolve(name))
+                    .ok_or_else(|| super::ChunkParsingError::MissingCustomBiome(name.into()))?,
+            );
             buf.advance(length);
         }
         let count = buf.try_get_u8().map_err(|_| invalid())? as usize;
@@ -2224,9 +2357,63 @@ const BLOCK_NETWORK_MAX_MAP_BITS: u8 = 8;
 pub(crate) const BLOCK_NETWORK_MAX_BITS: u8 = 16;
 
 pub type BiomePalette = PalettedContainer<u8, 4>;
+/// Bits of a direct biome palette while only vanilla biomes are registered.
+pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
+
+pub type SectionBiomePalette = PalettedContainer<u8, 16>;
+
+impl SectionBiomePalette {
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        match self {
+            Self::Homogeneous(registry_id) => NetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(*registry_id),
+                packed_data: Box::new([]),
+            },
+            Self::Heterogeneous(data) => {
+                let bits_per_entry = encompassing_bits(data.entries.len());
+                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+                NetworkSerialization {
+                    bits_per_entry,
+                    palette: NetworkPalette::Indirect(palette),
+                    packed_data,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod section_biome_tests {
+    use super::{BiomePalette, NetworkPalette, SectionBiomePalette};
+
+    #[test]
+    fn section_biomes_use_per_block_network_layout() {
+        let network = SectionBiomePalette::from_fn(|x, _, _| (x % 9) as u8).convert_network();
+        assert_eq!(network.bits_per_entry, 4);
+        assert_eq!(network.packed_data.len(), 4096 / 16);
+        assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 9));
+    }
+
+    #[test]
+    fn saved_biomes_are_per_block_and_round_trip() {
+        for biomes in [2usize, 5, 40] {
+            let cells = BiomePalette::from_fn(|x, y, z| ((y * 16 + z * 4 + x) % biomes) as u8);
+            let saved = cells.to_disk_nbt();
+            let data = saved.data.as_ref().unwrap();
+            let bits = biomes.next_power_of_two().ilog2() as usize;
+            assert_eq!(data.len(), 4096usize.div_ceil(64 / bits));
+            let loaded = BiomePalette::from_disk_nbt(saved);
+            for (x, y, z) in [(0, 0, 0), (3, 1, 2), (1, 3, 3)] {
+                assert_eq!(loaded.get(x, y, z), cells.get(x, y, z));
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod random_tick_fluid_tests {

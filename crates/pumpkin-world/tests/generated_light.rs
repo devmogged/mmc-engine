@@ -8,7 +8,8 @@ use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum, generate_single_chunk}
 use pumpkin_world::generation::get_world_gen;
 use pumpkin_world::world::WorldPortalExt;
 
-const EXPECTED_LIGHT_HASH: u64 = 0xc603_87e9_a22b_f5c8;
+// Re-recorded for 26.4 terrain; the light engine itself did not change.
+const EXPECTED_LIGHT_HASH: u64 = 0xcca2_7814_36b6_882e;
 
 struct BlockRegistry;
 
