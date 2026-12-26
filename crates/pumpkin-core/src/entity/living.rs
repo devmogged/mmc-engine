@@ -3584,7 +3584,10 @@ impl LivingEntity {
     ) -> i32 {
         caller.get_mob().map_or_else(
             || self.base_fall_damage(fall_distance, damage_modifier),
-            |mob| mob.calculate_fall_damage(fall_distance, damage_modifier),
+            |mob| {
+                let damage = mob.calculate_fall_damage(fall_distance, damage_modifier);
+                mob.get_mob_entity().reduce_physical_fall_damage(damage)
+            },
         )
     }
 
