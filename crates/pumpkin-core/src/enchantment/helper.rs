@@ -43,7 +43,7 @@ impl EnchantmentHelper {
                     .iter()
                     .any(|group| attribute_modifier_slot_matches(group, slot))
             {
-                stack.get_enchantment_level(enchantment)
+                stack.effective_enchantment_level(enchantment)
             } else {
                 0
             }
@@ -75,15 +75,11 @@ impl EnchantmentHelper {
     }
 
     /// Iterates through enchantments on an item stack, matching vanilla `runIterationOnItem`.
-    pub fn run_iteration_on_item<F>(item_stack: &ItemStack, mut visitor: F)
+    pub fn run_iteration_on_item<F>(item_stack: &ItemStack, visitor: F)
     where
         F: FnMut(&'static Enchantment, i32),
     {
-        if let Some(enchantments) = item_stack.get_data_component::<EnchantmentsImpl>() {
-            for (enchantment, level) in enchantments.enchantment.iter() {
-                visitor(enchantment, *level);
-            }
-        }
+        item_stack.visit_effective_enchantments(visitor);
     }
 
     /// Applies projectile-spawned enchantment effects (e.g. Flame ignites the projectile for 100s).

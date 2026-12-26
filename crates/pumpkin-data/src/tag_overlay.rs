@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use arc_swap::ArcSwapOption;
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::tag::{RegistryKey, get_tag_ids};
 
@@ -253,6 +253,42 @@ struct EnchantmentTagRule {
 static ENCHANTMENT_TAG_RULES: RwLock<Option<HashMap<String, EnchantmentTagRule>>> =
     RwLock::new(None);
 
+// Fixed intrinsic gameplay levels are never stored on an ItemStack. The only
+// admitted effect currently implemented by this owner is Aqua Affinity I.
+static INTRINSIC_AQUA_AFFINITY: LazyLock<ArcSwapOption<FxHashSet<Box<str>>>> =
+    LazyLock::new(ArcSwapOption::empty);
+
+/// Called by the native content host after a successful owner registration.
+/// The canonical custom item name is already known before numeric item IDs
+/// are assigned. Publication is atomic; reloadable item tags stay separate.
+pub fn add_intrinsic_aqua_affinity(item: String) {
+    let item = item.into_boxed_str();
+    let _ = INTRINSIC_AQUA_AFFINITY.rcu(|previous| {
+        let mut next = previous.as_deref().cloned().unwrap_or_default();
+        next.insert(item.clone());
+        Some(Arc::new(next))
+    });
+}
+
+/// A fixed level overrides effective gameplay for this exact native item,
+/// but is not a component, stored enchantment, or extractable paid input.
+#[must_use]
+pub fn intrinsic_enchantment_level(
+    item: &crate::item::Item,
+    enchantment: &crate::Enchantment,
+) -> Option<i32> {
+    if item.id < crate::item::Item::VANILLA_COUNT
+        || enchantment.id != crate::Enchantment::AQUA_AFFINITY.id
+    {
+        return None;
+    }
+    INTRINSIC_AQUA_AFFINITY
+        .load()
+        .as_ref()
+        .is_some_and(|items| items.contains(item.registry_key))
+        .then_some(1)
+}
+
 /// Monotonic generation bumped whenever tag overlays or item tags are replaced
 /// (such as mod registration or `/reload`), allowing derived lookup tables to stay exact.
 #[inline]
@@ -312,6 +348,13 @@ pub fn effective_enchantment_admission(
     base: bool,
     supported: impl FnOnce() -> bool,
 ) -> bool {
+    // Intrinsic Aqua Affinity is an exact owned-item prohibition, even if
+    // a base datapack tag or an additive native rule would admit it.
+    if enchantment == crate::Enchantment::AQUA_AFFINITY.name
+        && intrinsic_enchantment_level(item, &crate::Enchantment::AQUA_AFFINITY).is_some()
+    {
+        return false;
+    }
     if base {
         return true;
     }
@@ -566,6 +609,64 @@ mod tests {
     use std::sync::Mutex;
 
     static OVERLAY_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn intrinsic_aqua_is_effective_but_not_a_saved_enchantment_or_additive_admission() {
+        use crate::{Enchantment, item::Item, item_stack::ItemStack};
+
+        static HELMET: Item = Item {
+            id: Item::VANILLA_COUNT,
+            registry_key: "example:intrinsic_aqua_test_helmet",
+            ..Item::PAPER
+        };
+        let mut stack = ItemStack::new(1, &HELMET);
+        let before = stack.write_item_stack_template();
+        assert_eq!(stack.effective_enchantment_level(&Enchantment::AQUA_AFFINITY), 0);
+        add_intrinsic_aqua_affinity(HELMET.registry_key.to_owned());
+        add_enchantment_support(
+            Enchantment::AQUA_AFFINITY.name.to_owned(),
+            HELMET.registry_key.to_owned(),
+            true,
+        );
+        assert_eq!(stack.get_enchantment_level(&Enchantment::AQUA_AFFINITY), 0);
+        assert_eq!(stack.effective_enchantment_level(&Enchantment::AQUA_AFFINITY), 1);
+        assert!(!stack.has_enchantments());
+        assert!(!stack.has_foil());
+        assert_eq!(stack.write_item_stack_template(), before);
+        for primary in [false, true] {
+            assert!(!effective_enchantment_admission(
+                Enchantment::AQUA_AFFINITY.name,
+                &HELMET,
+                primary,
+                true,
+                || true,
+            ));
+            assert!(effective_enchantment_admission(
+                Enchantment::RESPIRATION.name,
+                &HELMET,
+                primary,
+                true,
+                || true,
+            ));
+        }
+        assert!(intrinsic_enchantment_level(&Item::IRON_HELMET, &Enchantment::AQUA_AFFINITY).is_none());
+
+        // Preserve an already paid historical patch; gameplay fixes its level
+        // and visits that enchantment only once, while saved extraction still sees it.
+        stack.add_enchantment(&Enchantment::AQUA_AFFINITY, 2);
+        stack.add_enchantment(&Enchantment::RESPIRATION, 1);
+        let paid = stack.write_item_stack_template();
+        assert_eq!(stack.get_enchantment_level(&Enchantment::AQUA_AFFINITY), 2);
+        assert_eq!(stack.effective_enchantment_level(&Enchantment::AQUA_AFFINITY), 1);
+        assert!(stack.has_foil());
+        let mut effective = Vec::new();
+        stack.visit_effective_enchantments(|enchantment, level| effective.push((enchantment.id, level)));
+        assert_eq!(
+            effective,
+            vec![(Enchantment::RESPIRATION.id, 1), (Enchantment::AQUA_AFFINITY.id, 1)],
+        );
+        assert_eq!(stack.write_item_stack_template(), paid);
+    }
 
     #[test]
     fn enchantment_tag_admission_tracks_current_membership_and_promotes_supported_items() {

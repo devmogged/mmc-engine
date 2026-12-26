@@ -76,6 +76,16 @@ use rand::RngExt;
 mod potion_checkpoint;
 pub use potion_checkpoint::{ConsumptionFeedback, PreparedConsumption};
 
+/// Observe a real incoming living hit after immunity and fire rules, before mitigation.
+type IncomingDamageObserver =
+    fn(&dyn EntityBase, DamageType, f32, Option<&dyn EntityBase>, Option<&dyn EntityBase>);
+static INCOMING_DAMAGE_OBSERVER: std::sync::OnceLock<IncomingDamageObserver> =
+    std::sync::OnceLock::new();
+
+pub fn install_incoming_damage_observer(observer: IncomingDamageObserver) -> bool {
+    INCOMING_DAMAGE_OBSERVER.set(observer).is_ok()
+}
+
 /// Composition rule for a complete, actually worn armor set in head/chest/legs/feet order.
 /// It must be read-only. No equipment lock is held while invoking it.
 pub type ArmorSetFireImmunityHook = fn(&[ItemStack; 4]) -> bool;
@@ -1486,29 +1496,46 @@ impl LivingEntity {
         if stack.is_empty() {
             return;
         }
-        let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() else {
-            return;
-        };
-
         let mut applied = Vec::new();
-        for item_mod in modifiers.attribute_modifiers.iter() {
-            if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
-                continue;
-            }
-            let operation = match item_mod.operation {
-                Operation::AddValue => ModifierOperation::Add,
-                Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
-                Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
-            };
-            self.update_attribute(item_mod.r#type, |inst| {
-                inst.add_or_replace_modifier(Modifier {
-                    id: item_mod.id.to_string(),
-                    amount: item_mod.amount,
-                    operation,
+        if let Some(modifiers) = stack.get_data_component::<AttributeModifiersImpl>() {
+            for item_mod in modifiers.attribute_modifiers.iter() {
+                if !attribute_modifier_slot_matches(&item_mod.slot, slot) {
+                    continue;
+                }
+                let operation = match item_mod.operation {
+                    Operation::AddValue => ModifierOperation::Add,
+                    Operation::AddMultipliedBase => ModifierOperation::MultiplyBase,
+                    Operation::AddMultipliedTotal => ModifierOperation::MultiplyTotal,
+                };
+                self.update_attribute(item_mod.r#type, |inst| {
+                    inst.add_or_replace_modifier(Modifier {
+                        id: item_mod.id.to_string(),
+                        amount: item_mod.amount,
+                        operation,
+                    });
                 });
-            });
-            applied.push((item_mod.r#type.id, item_mod.id.to_string()));
-            push_unique_attribute(touched, item_mod.r#type);
+                applied.push((item_mod.r#type.id, item_mod.id.to_string()));
+                push_unique_attribute(touched, item_mod.r#type);
+            }
+        }
+        if let Some(modifier) = aqua_affinity_modifier(slot, stack) {
+            let attr = &Attributes::SUBMERGED_MINING_SPEED;
+            // Do not manufacture a mining attribute on a living type that
+            // has no such attribute. Drop any read guard before updating.
+            let present = self.entity.entity_type.attributes.iter().any(|(a, _)| a.id == attr.id)
+                || self.attributes.read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&attr.id);
+            if present {
+                let id = modifier.id.clone();
+                self.update_attribute(attr, |inst| {
+                    inst.add_or_replace_modifier(modifier);
+                });
+                if !applied.iter().any(|(attribute, previous)| *attribute == attr.id && previous == &id) {
+                    applied.push((attr.id, id));
+                }
+                push_unique_attribute(touched, attr);
+            }
         }
 
         if !applied.is_empty() {
@@ -5669,6 +5696,12 @@ impl LivingEntity {
             }
         }
 
+        // Only harm admitted by the native invulnerability, life and fire gates
+        // reaches a read-only incoming observation, as distinct from an attempted hit.
+        if let Some(observer) = INCOMING_DAMAGE_OBSERVER.get() {
+            observer(caller, damage_type, amount, source, cause);
+        }
+
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
         if damage_type == DamageType::FREEZE
             && self
@@ -6068,8 +6101,12 @@ impl LivingEntity {
             return;
         }
         let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        let adjusted = living_knockback_strength(caller, strength);
+        let adjusted = super::combat::source_knockback_strength(
+            caller, source, cause, strength, adjusted,
+        );
         self.entity.apply_knockback(
-            knockback_after_resistance(living_knockback_strength(caller, strength), resistance),
+            knockback_after_resistance(adjusted, resistance),
             x,
             z,
             source.map(EntityBase::get_entity),
@@ -7153,6 +7190,21 @@ fn push_unique_attribute(touched: &mut Vec<Attributes>, attr: &Attributes) {
     }
 }
 
+// Released minecraft:aqua_affinity: head, linear +4 each level, multiply
+// total of submerged_mining_speed. Reuse the existing equipment-slot IDs so
+// replacing or removing the wearer removes the same transient modifier.
+fn aqua_affinity_modifier(slot: &EquipmentSlot, stack: &ItemStack) -> Option<Modifier> {
+    if *slot != EquipmentSlot::HEAD || stack.is_empty() {
+        return None;
+    }
+    let level = stack.effective_enchantment_level(&Enchantment::AQUA_AFFINITY);
+    (level > 0).then(|| Modifier {
+        id: "minecraft:enchantment.aqua_affinity".to_owned(),
+        amount: f64::from(level) * 4.0,
+        operation: ModifierOperation::MultiplyTotal,
+    })
+}
+
 pub(crate) const fn attribute_modifier_slot_matches(
     modifier_slot: &AttributeModifierSlot,
     equipment_slot: &EquipmentSlot,
@@ -7349,6 +7401,27 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
                 *level > 0 && enchantment.effects.prevent_equipment_drop
             })
         })
+}
+
+#[cfg(test)]
+mod intrinsic_aqua_tests {
+    use super::{ModifierOperation, aqua_affinity_modifier};
+    use pumpkin_data::{Enchantment, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+    #[test]
+    fn ordinary_saved_aqua_uses_the_released_head_only_modifier() -> Result<(), &'static str> {
+        let mut stack = ItemStack::new(1, &Item::IRON_HELMET);
+        assert!(aqua_affinity_modifier(&EquipmentSlot::HEAD, &stack).is_none());
+        stack.add_enchantment(&Enchantment::AQUA_AFFINITY, 1);
+        assert!(aqua_affinity_modifier(&EquipmentSlot::MAIN_HAND, &stack).is_none());
+        assert!(aqua_affinity_modifier(&EquipmentSlot::FEET, &stack).is_none());
+        let modifier = aqua_affinity_modifier(&EquipmentSlot::HEAD, &stack)
+            .ok_or("worn Aqua Affinity modifier")?;
+        assert_eq!(modifier.id, "minecraft:enchantment.aqua_affinity");
+        assert_eq!(modifier.amount.to_bits(), 4.0f64.to_bits());
+        assert_eq!(modifier.operation, ModifierOperation::MultiplyTotal);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

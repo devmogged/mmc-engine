@@ -543,6 +543,42 @@ impl ItemStack {
         0
     }
 
+    /// Gameplay level, distinct from the physically saved enchantment map.
+    /// A registered fixed intrinsic level overrides even a historical saved
+    /// level without mutating, enchanting or applying glint to the stack.
+    #[must_use]
+    pub fn effective_enchantment_level(&self, enchantment: &'static Enchantment) -> i32 {
+        if !self.is_empty()
+            && let Some(level) =
+                crate::tag_overlay::intrinsic_enchantment_level(self.item, enchantment)
+        {
+            return level;
+        }
+        self.get_enchantment_level(enchantment)
+    }
+
+    /// Gameplay-only iteration. Preserve every ordinary saved enchantment
+    /// except replacing a matching fixed intrinsic entry exactly once.
+    pub fn visit_effective_enchantments(&self, mut visitor: impl FnMut(&'static Enchantment, i32)) {
+        let aqua = &Enchantment::AQUA_AFFINITY;
+        let intrinsic = if self.is_empty() {
+            None
+        } else {
+            crate::tag_overlay::intrinsic_enchantment_level(self.item, aqua)
+        };
+        if let Some(saved) = self.get_data_component::<EnchantmentsImpl>() {
+            for (enchantment, level) in saved.enchantment.iter() {
+                if intrinsic.is_some() && enchantment.id == aqua.id {
+                    continue;
+                }
+                visitor(enchantment, *level);
+            }
+        }
+        if let Some(level) = intrinsic {
+            visitor(aqua, level);
+        }
+    }
+
     #[must_use]
     pub fn has_enchantment_tag(&self, tag: &'static crate::tag::Tag) -> bool {
         let Some(data) = self.get_data_component::<EnchantmentsImpl>() else {
