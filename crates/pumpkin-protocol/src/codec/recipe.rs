@@ -160,6 +160,7 @@ pub struct OwnedBrewingRecipe {
 #[derive(Clone, Debug)]
 pub struct OwnedStonecutterRecipe {
     pub recipe_id: Arc<str>,
+    pub show_notification: bool,
     pub group: Option<Arc<str>>,
     pub ingredient: OwnedRecipeIngredient,
     pub result: OwnedRecipeResult,

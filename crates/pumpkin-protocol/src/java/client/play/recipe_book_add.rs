@@ -20,6 +20,7 @@ use crate::{ClientPacket, VarInt, WritingError, ser::NetworkWriteExt};
 const RECIPE_DISPLAY_SHAPELESS: i32 = 0;
 const RECIPE_DISPLAY_SHAPED: i32 = 1;
 const RECIPE_DISPLAY_FURNACE: i32 = 2;
+const RECIPE_DISPLAY_STONECUTTER: i32 = 3;
 
 // Slot Display base type IDs (26.2)
 const SLOT_DISPLAY_EMPTY: u32 = 0;
@@ -42,6 +43,7 @@ const CATEGORY_FURNACE_MISC: i32 = 6;
 const CATEGORY_BLAST_FURNACE_BLOCKS: i32 = 7;
 const CATEGORY_BLAST_FURNACE_MISC: i32 = 8;
 const CATEGORY_SMOKER_FOOD: i32 = 9;
+const CATEGORY_STONECUTTER: i32 = 10;
 const CATEGORY_CAMPFIRE: i32 = 12;
 
 use crate::codec::recipe::DynamicRecipe;
@@ -328,8 +330,9 @@ fn dynamic_recipe_index(recipes: &[DynamicRecipe]) -> std::sync::Arc<DynamicReci
                     r.group.as_deref().map(Cow::Borrowed)
                 }
             },
+            // StonecutterRecipe.group() returns the empty group, even for named inputs.
+            DynamicRecipe::Stonecutting(_) => None,
             DynamicRecipe::Brewing(_)
-            | DynamicRecipe::Stonecutting(_)
             | DynamicRecipe::SmithingTransform(_)
             | DynamicRecipe::SmithingTrim(_)
             | DynamicRecipe::SpecialCrafting(_) => continue,
@@ -594,6 +597,17 @@ fn write_unlock_indexed(
                     entries.extend_from_slice(&entry_buf);
                     count += 1;
                 }
+                DynamicRecipe::Stonecutting(cut) => {
+                    write_dynamic_stonecutting_entry(
+                        &mut entry_buf,
+                        display_id,
+                        version,
+                        entry_flags(false, cut.show_notification, true),
+                        cut,
+                    )?;
+                    entries.extend_from_slice(&entry_buf);
+                    count += 1;
+                }
                 _ => {}
             },
         }
@@ -643,6 +657,7 @@ pub fn dynamic_recipe_displays(recipes: &[DynamicRecipe]) -> impl Iterator<Item 
         matches!(
             recipe,
             DynamicRecipe::Cooking(_)
+                | DynamicRecipe::Stonecutting(_)
                 | DynamicRecipe::Crafting(
                     OwnedCraftingRecipe::Shaped { .. }
                         | OwnedCraftingRecipe::Shapeless { .. }
@@ -1430,12 +1445,25 @@ impl CRecipeBookAdd<'_> {
                         book_category,
                     )?;
                 }
+                DynamicRecipe::Stonecutting(cut) => {
+                    if !selected {
+                        display_id += 1;
+                        continue;
+                    }
+                    entry_buf.clear();
+                    write_dynamic_stonecutting_entry(
+                        &mut entry_buf,
+                        display_id,
+                        version,
+                        entry_flags(self.replace, cut.show_notification, highlight),
+                        cut,
+                    )?;
+                }
                 DynamicRecipe::Brewing(_)
-                | DynamicRecipe::Stonecutting(_)
                 | DynamicRecipe::SmithingTransform(_)
                 | DynamicRecipe::SmithingTrim(_)
                 | DynamicRecipe::SpecialCrafting(_) => {
-                    // Non-crafting/cooking recipes are not displayed in the recipe book
+                    // These recipe kinds do not get a display ID in this implementation.
                     continue;
                 }
             }
@@ -1666,6 +1694,24 @@ fn write_dynamic_crafting_entry(
     Ok(())
 }
 
+fn write_dynamic_stonecutting_entry(
+    write: &mut impl Write,
+    display_id: i32,
+    version: JavaMinecraftVersion,
+    flags: u8,
+    cut: &crate::codec::recipe::OwnedStonecutterRecipe,
+) -> Result<(), WritingError> {
+    write.write_var_int(&VarInt(display_id))?;
+    write.write_var_int(&VarInt(RECIPE_DISPLAY_STONECUTTER))?;
+    write_dynamic_ingredient_slot_display(write, &cut.ingredient, version)?;
+    write_dynamic_result_slot_display(write, &cut.result, version)?;
+    write_item_slot_display(write, &Item::STONECUTTER, version)?;
+    write_optional_var_int(write, None)?;
+    write.write_var_int(&VarInt(CATEGORY_STONECUTTER))?;
+    write_dynamic_requirements(write, [&cut.ingredient], version)?;
+    write.write_u8(flags)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_dynamic_cooking_entry(
     write: &mut impl Write,
@@ -1714,9 +1760,13 @@ mod tests {
         let recipes = [
             DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
                 recipe_id: "test:cut".into(),
-                group: None,
+                group: Some("ignored-by-stonecutting".into()),
+                show_notification: false,
                 ingredient: ingredient.clone(),
-                result: result.clone(),
+                result: OwnedRecipeResult {
+                    item_id: "minecraft:diorite".into(),
+                    count: 2,
+                },
             }),
             DynamicRecipe::Cooking(OwnedCookingRecipeType::Smelting(OwnedCookingRecipe {
                 recipe_id: "test:cook".into(),
@@ -1748,8 +1798,9 @@ mod tests {
         assert_eq!(
             ids,
             [
-                (offset, Some("test:cook")),
-                (offset + 1, Some("test:craft"))
+                (offset, Some("test:cut")),
+                (offset + 1, Some("test:cook")),
+                (offset + 2, Some("test:craft"))
             ]
         );
         let mut bytes = Vec::new();
@@ -1761,8 +1812,68 @@ mod tests {
         .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_3)?;
         let mut reader = bytes.as_slice();
         assert_eq!(reader.get_var_int()?.0, 1);
-        assert_eq!(reader.get_var_int()?.0, (offset + 1) as i32);
+        assert_eq!(reader.get_var_int()?.0, (offset + 2) as i32);
         assert_eq!(reader.get_var_int()?.0, RECIPE_DISPLAY_SHAPELESS);
+
+        check_stonecutting_wire(&recipes, &blocked, offset)?;
+        Ok(())
+    }
+
+    fn check_stonecutting_wire(
+        recipes: &[DynamicRecipe],
+        blocked: &HashSet<&'static str>,
+        offset: usize,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Decode the real fields, not just the ID. A shared encoder bug could
+        // otherwise pass a full-versus-incremental byte comparison.
+        let version = JavaMinecraftVersion::V_26_3;
+        let mut unlock = Vec::new();
+        CRecipeBookUnlock {
+            dynamic_recipes: recipes,
+            recipe_ids: &["test:cut"],
+            blocked_vanilla: Some(blocked),
+        }
+        .write_packet_data(&mut unlock, &version)?;
+        let mut reader = unlock.as_slice();
+        assert_eq!(reader.get_var_int()?.0, 1);
+        assert_eq!(reader.get_var_int()?.0, offset as i32);
+        assert_eq!(reader.get_var_int()?.0, 3); // stonecutter display
+        assert_eq!(reader.get_var_int()?.0, 4); // simple input
+        assert_eq!(reader.get_var_int()?.0, i32::from(Item::STONE.id));
+        assert_eq!(reader.get_var_int()?.0, 5); // result stack template
+        assert_eq!(reader.get_var_int()?.0, i32::from(Item::DIORITE.id));
+        assert_eq!(reader.get_var_int()?.0, 2);
+        assert_eq!(reader.get_var_int()?.0, 0); // no added components
+        assert_eq!(reader.get_var_int()?.0, 0); // no removed components
+        assert_eq!(reader.get_var_int()?.0, 4);
+        assert_eq!(reader.get_var_int()?.0, i32::from(Item::STONECUTTER.id));
+        assert_eq!(reader.get_var_int()?.0, 0); // absent group
+        assert_eq!(reader.get_var_int()?.0, 10); // stonecutter book category
+        assert!(reader.get_bool()?); // craftable requirements present
+        assert_eq!(reader.get_var_int()?.0, 1);
+        assert_eq!(reader.get_var_int()?.0, 2); // direct holder set, one member
+        assert_eq!(reader.get_var_int()?.0, i32::from(Item::STONE.id));
+        assert_eq!(reader, &[2, 0]); // highlighted with no toast; not replacement
+        let mut scanned = Vec::new();
+        CRecipeBookAdd::new(false, recipes).write_selected(
+            &mut scanned,
+            version,
+            Some(&["test:cut"]),
+            Some(blocked),
+        )?;
+        assert_eq!(unlock, scanned);
+        // The complete replacement packet must advertise the same entry with no toast/highlight.
+        let mut advertised = Vec::new();
+        let packet = CRecipeBookAdd::new(true, recipes);
+        packet.for_each_entry(version, None, Some(blocked), |entry| {
+            if entry.starts_with(&unlock[1..unlock.len() - 2]) {
+                advertised.push(entry.to_vec());
+            }
+            Ok(())
+        })?;
+        let mut expected = unlock[1..unlock.len() - 1].to_vec();
+        *expected.last_mut().ok_or("missing flags")? = 0;
+        assert_eq!(advertised, [expected]);
         Ok(())
     }
 
