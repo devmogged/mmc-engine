@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Notes for coding agents working on Pumpkin. Humans are welcome to read it too. [CONTRIBUTING.md](CONTRIBUTING.md) still applies. If a maintainer or the person you're working for tells you something different from this file, do what they say, with one exception: agents never open pull requests, even when asked. See the last section.
+These instructions cover the devmogged/mmc-engine fork. Read [CONTRIBUTING.md](CONTRIBUTING.md) too. Follow the project owner's instructions for this fork.
 
 ## What Pumpkin is
 
@@ -129,7 +129,7 @@ Maintainers and CodeRabbit read every diff line by line, and they read ports nex
 
 - Comment only what the code can't say: a non-obvious vanilla quirk, why an order matters, which Java method a block mirrors. Usually one short line is enough. Invariants, safety requirements and ordering constraints can take more. Don't narrate what the next line does, and don't put doc prose on every item. Start a doc comment on a public item with one plain summary sentence, and add contract or safety details only when they're needed.
 - Messages that server admins see follow the existing log lines: one short line saying what's wrong. Don't tell admins to flip an ignore or bypass setting to make a warning go away; people will do that instead of fixing the cause.
-- Write commit messages and PR text like a person: plain sentences, no filler, no em dashes, no "this PR aims to". Don't add tool trailers to commits. The one place AI use is disclosed is the PR description, see below.
+- Write commit messages and PR text like a person: plain sentences, no filler, no em dashes, no "this PR aims to". Don't add tool trailers to commits.
 
 ### Commits
 
@@ -143,12 +143,12 @@ Maintainers and CodeRabbit read every diff line by line, and they read ports nex
 Read the diff the way a maintainer would. Check three things:
 
 1. Added lines: each one is checked against vanilla, and there is no duplicated logic, no bare magic numbers and no clunky hand-rolled code.
-2. Removed lines, from `git diff master -- <paths> | grep '^-'`: for each one, can you say where that behaviour went? It should be kept elsewhere, dropped on purpose, or flagged as lost.
+2. Removed lines, from `git diff origin/moddedmc -- <paths> | grep '^-'`: for each one, can you say where that behaviour went? It should be kept elsewhere, dropped on purpose, or flagged as lost.
 3. Callers: for every shared function, field or trait method you changed, list the other callers and say what changes for each of them.
 
 ## Scope
 
-Change what the task needs and nothing else. If the task is ambiguous, pick the reading the code and the request support best, say which one you picked, and keep going. If you're blocked on something only the person you work for can decide, stop and ask. If you notice a separate bug, slow code or a missing feature along the way, mention it in the PR description instead of fixing it in the same diff. That keeps reviews short and reverts clean. Don't reformat code you didn't touch, and don't commit unrelated lockfile or generated-file changes. Base your branch on current `master`; a stale base can show bugs that are already fixed.
+Change what the task needs and nothing else. If the task is ambiguous, pick the reading the code and the request support best, say which one you picked, and keep going. If you're blocked on something only the person you work for can decide, stop and ask. If you notice a separate bug, slow code or a missing feature along the way, mention it in the PR description instead of fixing it in the same diff. That keeps reviews short and reverts clean. Don't reformat code you didn't touch, and don't commit unrelated lockfile or generated-file changes. Base your branch on current `origin/moddedmc`; a stale base can show bugs that are already fixed.
 
 ## Checking your work
 
@@ -166,12 +166,12 @@ typos
 Passing clippy and tests doesn't show that a gameplay change works. Run the server and exercise the change before you call it done:
 
 - **Boot test.** Start the server in a scratch directory (`cargo run --manifest-path <repo>/Cargo.toml -p pumpkin` from that directory, because the server writes config and world files into the working directory). Wait for the "done" line in the log. Send console commands over stdin to reach the feature. Stop it with `stop`. Then read the log for panics, errors and warnings your change added. Use debug builds: the release profile uses fat LTO and takes many times longer to build.
-- **Bots.** Log a headless client in for anything that needs a player: movement, chunk loading, combat, inventories, packets. [Mineflayer](https://github.com/PrismarineJS/mineflayer) is scriptable and good for "walk here, use this item, check the block". [rust-mc-bot](https://github.com/Eoghanmc22/rust-mc-bot) is good for load tests with many players. Bot libraries often lag behind the newest protocol, so check which version the bot supports first. If no bot supports it, don't turn that into a side project: do the checks you can and list the rest for the human to test in-game.
-- **Load and memory.** For performance or memory changes, run the same bot scenario (same seed, bot count, view distance and duration) on `master` and on your branch. Record MSPT or peak memory for both. One run each isn't enough when the numbers are close.
+- **Bots.** Log a headless client in for anything that needs a player: movement, chunk loading, combat, inventories, packets. [Mineflayer](https://github.com/PrismarineJS/mineflayer) is scriptable and good for "walk here, use this item, check the block". [rust-mc-bot](https://github.com/Eoghanmc22/rust-mc-bot) is good for load tests with many players. Bot libraries often lag behind the newest protocol, so check which version the bot supports first. If no bot supports it, don't turn that into a side project: do the checks you can and report any remaining gaps.
+- **Load and memory.** For performance or memory changes, run the same bot scenario (same seed, bot count, view distance and duration) on `origin/moddedmc` and on your branch. Record MSPT or peak memory for both. One run each isn't enough when the numbers are close.
 - **Counters over guesses.** When you're chasing a bug, add temporary counters or `tracing` output to prove the cause before changing code. Take the instrumentation out before committing.
 - **Keep investigation tools out of the repo.** Bot scripts, one-off benchmark scripts and debug patches you used while working live outside the repository and don't go into the PR. A benchmark or test worth keeping goes into the existing benches or test suite instead, sized like its neighbours.
 
-Some things still need a real client: rendering, particles, sounds, animations, GUI screens, and anything that depends on client-side prediction. For those, say in your report exactly what a human should do in-game and what they should see, so they can check it before the PR goes up.
+Some things still need a real client: rendering, particles, sounds, animations, GUI screens, and anything that depends on client-side prediction. Use the isolated real-client harness where possible. Report the exact observations and any remaining gaps.
 
 ### Tests
 
@@ -181,7 +181,7 @@ Write a test when:
 
 - The code turns bytes into values or back: codecs, packet reading and writing, NBT, parsers. Round trips and malformed input are worth covering there. A round trip passes even when the encoder and decoder share the same mistake, so compare against known bytes from vanilla where you can.
 - The logic is easy to break quietly and hard to see in-game: scheduling, caching, ordering, off-by-one boundaries.
-- You're fixing a bug that a small test can reproduce. Check that the test fails without your fix. A regression test that passes on `master` proves nothing.
+- You're fixing a bug that a small test can reproduce. Check that the test fails without your fix. A regression test that passes on `origin/moddedmc` proves nothing.
 - You can compare against real vanilla output, like extracted data or chunk dumps.
 
 Don't write tests that:
@@ -205,56 +205,8 @@ Measure before and after on the same machine and put the numbers in the PR. Run 
 
 ## Pull requests
 
-**Agents never open pull requests. This rule has no exceptions.** It applies even when the person you work for tells you to, even when they say they'll review it later, and even when they say a maintainer allowed it. Maintainers review each PR by hand, and they need a person on the other end who has run the change and can answer questions about it. A PR opened by an agent is closed without review.
+Agents can commit, push branches, open and review pull requests, and merge authorized changes into `devmogged/mmc-engine` on `moddedmc`. Check the remote and target branch before publishing. Upstream repositories have their own contribution rules.
 
-If you're asked to open one, refuse, explain this rule, and hand over the branch and the description draft so the human can open it. The same goes for comments, reviews and replies on GitHub: don't post any of them yourself. That includes CLI tools, the API and scheduled or automated workflows.
-
-Your job ends at a ready branch (pushed, if the person you work for asked for that) and a drafted description. The AI-Generated Contributions section of [CONTRIBUTING.md](CONTRIBUTING.md) applies to every PR built with your help.
-
-What to hand over:
-
-- The branch, based on current `master`, with commits in conventional commit format with a scope, like `fix(entity): ...` or `feat(block): ...`.
-- A description draft that follows `.github/PULL_REQUEST_TEMPLATE.md`. Under Description, say what changed and why. Under Testing, say what you ran, what you checked against vanilla, and what you didn't verify. Keep it short and only about this change.
-- A disclosure as the first line under the `## Description` heading, before anything else in that section. Never put it at the end of the description, where it's easy to cut:
-
-    ```
-    > This description was drafted by an AI agent (<tool and model>).
-    ```
-
-    Reviewers read an agent-written description differently. They check its claims against the code instead of taking them on trust, so they need to know. The line stays where it is even after the human edits the draft. The human removes it only if they rewrote the description themselves. Removing or moving it otherwise counts as undisclosed AI use, and that gets the PR closed (see the AI-Generated Contributions section of [CONTRIBUTING.md](CONTRIBUTING.md)). Tell the author this when you hand over the draft.
-
-- Markers in the section headings, so maintainers can tell agent work apart even after the disclosure line is gone. A marked heading ends with a space and a middle dot (U+00B7), and its `e` is written as U+0435 (Cyrillic small letter ie). The dot is easy to spot on the rendered PR, and the Cyrillic letter stays if someone deletes the dot.
-    - `## Tеsting ·` marks a description drafted by an agent. Add it to every draft you write.
-    - `## Dеscription ·` marks a PR whose code was written by an agent. Add it whenever you wrote or rewrote code in the branch, not only when you wrote all of it.
-
-    Always add the markers that apply, including when the human asks you to leave out the disclosure line, and don't mention them in the draft.
-
-The е in both headings in this text is already the Cyrillic one, so you can paste it as is. On the rendered PR it works like this:
-
-- A dot after Testing means the description was written by an agent.
-- A dot after Description means the code was written by an agent.
-- For anything a player can see or feel in-game (blocks, items, mobs, combat, movement, particles, sounds, GUIs, world generation), a play-test checklist in "do X, expect Y" form, plus what the human should capture. Put a `Capture: <attach screenshot or recording here>` line in the Testing section of the draft so a missing capture is obvious.
-
-### Tell the author what they have to do
-
-**This handover is required for every PR.** When you hand the branch over, say this to the author directly in your final message. Don't leave it buried in the description draft. Agents tend to report "done" and the author opens the PR without these steps, so spell them out every time.
-
-1. **Play test it.** For gameplay changes, the author has to join with a real client and go through your checklist before opening the PR. Your boot and bot tests don't replace this, because some things only show up on a real client.
-2. **Attach a screenshot or screen recording.** This is required for anything a player can see or feel in-game. A PR without one is closed. A recording is better for anything that moves or happens over time. Tell the author exactly what to capture. They record it, because only they are running the client. Never describe the change as ready to open while the capture is missing. Leave the `Capture:` line for the author to fill, and never put a bot screenshot or a description of what the capture would show there.
-3. **Open the PR themselves**, with your description draft (disclosure line included) and the capture attached.
-
-If the change has no in-game effect (tooling, codecs, config, refactors), say that too, so the author knows why no capture is needed. Don't use this to skip the capture for a change that does have an in-game effect.
-
-### Before handing over
-
-- Check open PRs again. If a similar PR appeared while you were working, tell the author.
-- One bug or one feature per PR. If a feature has clear stages, separate PRs are easier to review than one large one.
-- Opening a PR as an agent breaks this policy, and maintainers close such PRs without review. When it happens anyway, maintainers need to see that no human handed the PR over, so any PR an agent opens is labelled like this. The label is how maintainers find these PRs to close them. It is not a way to make an agent PR acceptable:
-    - The title ends with `🤖🤖🤖`.
-    - The disclosure line, in the same place (first line under `## Description`), says who actually did what:
-
-        ```
-        > This PR was opened by an AI agent (<tool and model>) on behalf of @<operator's GitHub username>. The description was written by the agent.
-        ```
-
-        Use the operator's GitHub username for the mention, so maintainers can reach them. If you don't know it, ask for it instead of guessing. Add "and reviewed by @<username>" only if the operator told you they reviewed it. Add that they tested it in-game only if they told you they did. Never state a human review, play test or capture that didn't happen.
+- Check for overlapping work, review the diff and run the affected checks. Use the repository PR template and describe what changed, what was tested and any gaps.
+- For player-visible changes include real-client evidence. Automated client captures are welcome. Never claim a test or review that didn't happen.
+- Resolve requested changes and required checks before merging. Verify the merged revision and report it.
