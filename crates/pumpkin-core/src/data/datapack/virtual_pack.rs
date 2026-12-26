@@ -943,7 +943,7 @@ mod tests {
             .ok_or("missing unrelated recipe")?;
         manager.set_datapack_recipes_with_owners(
             vec![vanilla.clone(), managed, other],
-            Default::default(),
+            std::collections::HashSet::new(),
             ["minecraft:owned", "vtest:retained", "vtest:other"]
                 .into_iter()
                 .map(|key| (key.to_owned(), owner.clone()))

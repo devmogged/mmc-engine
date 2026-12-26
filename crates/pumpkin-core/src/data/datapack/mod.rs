@@ -2359,6 +2359,7 @@ pub fn register_builtin_datapack_archive(id: String, archive: Arc<dyn DatapackAr
 
 /// Register an archive whose successfully parsed, winning recipes can be
 /// distinguished from other packages or higher-priority world datapacks.
+///
 /// An opaque token represents this registration, not its display name or
 /// resource namespace, and survives the archive's immutable load snapshots.
 #[must_use]
