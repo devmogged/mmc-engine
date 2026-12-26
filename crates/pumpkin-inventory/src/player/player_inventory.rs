@@ -188,11 +188,51 @@ impl PlayerInventory {
     ///
     /// This is the item the player is currently holding in their main hand.
     pub fn held_item(&self) -> ItemStack {
+        self.held_item_with_slot().1
+    }
+
+    /// Preserve the actual selected physical index of the same held stack snapshot.
+    #[must_use]
+    pub fn held_item_with_slot(&self) -> (usize, ItemStack) {
         let inv = self
             .main_inventory
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inv[self.get_selected_slot() as usize].clone()
+        let slot = self.get_selected_slot() as usize;
+        (slot, inv[slot].clone())
+    }
+
+    /// Inspect an uncontended, still-selected physical stack under the selection gate.
+    /// The predicate must not re-enter inventory or selection.
+    #[must_use]
+    pub fn try_selected_slot_stack(
+        &self,
+        slot: usize,
+        matches: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
+        let _selection = self.try_selection_gate()?;
+        if self.get_selected_slot() as usize != slot {
+            return None;
+        }
+        let inv = self.main_inventory.try_read().ok()?;
+        let stack = inv.get(slot)?;
+        matches(stack).then(|| stack.clone())
+    }
+
+    /// Replace only the same still-selected physical slot without waiting on either lock.
+    /// The predicate must not re-enter inventory or selection.
+    #[must_use]
+    pub fn try_replace_selected_slot_if(
+        &self,
+        slot: usize,
+        replacement: ItemStack,
+        matches: impl FnOnce(&ItemStack) -> bool,
+    ) -> bool {
+        let Some(_selection) = self.try_selection_gate() else {
+            return false;
+        };
+        self.get_selected_slot() as usize == slot
+            && self.try_set_slot_if(slot, replacement, matches)
     }
 
     /// Sets the item in the currently selected hotbar slot.
@@ -830,5 +870,70 @@ impl SelectionGuard<'_> {
         if slot < 9 {
             self.inventory.selected_slot.store(slot, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod selected_wear_tests {
+    use super::*;
+
+    #[test]
+    fn exact_selected_slot_wear_refuses_replacement_and_selection_changes() {
+        let inventory = PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(FxHashMap::default()),
+        );
+        let mut original = ItemStack::new(1, &Item::WOODEN_SWORD);
+        original.set_damage(1);
+        inventory.set_selected_slot(3);
+        inventory.set_slot(3, original.clone());
+        let (index, accepted) = inventory.held_item_with_slot();
+        assert_eq!(index, 3);
+        assert_eq!(accepted.uid, original.uid);
+
+        let substitute = original.copy_with_count(1);
+        inventory.set_slot(3, substitute.clone());
+        assert!(!inventory.try_replace_selected_slot_if(
+            3,
+            ItemStack::EMPTY.clone(),
+            |live| live.uid == accepted.uid,
+        ));
+        assert_eq!(inventory.get_slot(3).uid, substitute.uid);
+
+        inventory.set_slot(3, original.clone());
+        inventory.set_selected_slot(4);
+        let other = ItemStack::new(1, &Item::STONE);
+        inventory.set_slot(4, other.clone());
+        assert!(inventory.try_selected_slot_stack(3, |_| true).is_none());
+        assert!(!inventory.try_replace_selected_slot_if(3, ItemStack::EMPTY.clone(), |_| true));
+        assert_eq!(inventory.get_slot(3).uid, original.uid);
+        assert_eq!(inventory.held_item().uid, other.uid);
+
+        inventory.set_selected_slot(3);
+        let selection = inventory.try_selection_gate();
+        assert!(selection.is_some());
+        assert!(inventory.try_selected_slot_stack(3, |_| true).is_none());
+        assert!(!inventory.try_replace_selected_slot_if(3, ItemStack::EMPTY.clone(), |_| true));
+        drop(selection);
+
+        let read = inventory
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!inventory.try_replace_selected_slot_if(3, ItemStack::EMPTY.clone(), |_| true));
+        drop(read);
+        assert!(
+            inventory
+                .try_selected_slot_stack(3, |live| live.uid == original.uid)
+                .is_some()
+        );
+        assert!(inventory.try_replace_selected_slot_if(
+            3,
+            ItemStack::EMPTY.clone(),
+            |live| live.uid == original.uid,
+        ));
+        inventory.set_selected_slot(4);
+        assert!(inventory.get_slot(3).is_empty());
+        assert_eq!(inventory.held_item().uid, other.uid);
     }
 }
