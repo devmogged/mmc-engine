@@ -1267,13 +1267,15 @@ impl MobEntity {
 
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
-        self.sync_brain_caches(&brain);
         let lock = self
             .brain
             .get_or_init(|| Box::new(std::sync::Mutex::new(None)));
-        *lock
+        let mut slot = lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_brain_caches(&brain);
+        *slot = Some(brain);
+        drop(slot);
         self.process_brain_memory_clear();
     }
 
@@ -4569,6 +4571,20 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
             source_entity: Some(player.as_ref()),
         },
     );
+}
+
+impl Drop for MobEntity {
+    fn drop(&mut self) {
+        if let Some(cold) = self.mob_cold()
+            && let Some(old_pos) = cold.cached_job_site.swap(None)
+        {
+            self.living_entity
+                .entity
+                .world
+                .load()
+                .remove_job_site_claimant(old_pos);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -748,15 +748,10 @@ impl HostMob for PluginHostState {
                 if let Some(villager) =
                     any.downcast_ref::<pumpkin_core::entity::passive::villager::VillagerEntity>()
                 {
-                    {
-                        let mut vdata = villager.villager_data.lock_ignore_poison();
-                        vdata.profession = pumpkin_protocol::codec::var_int::VarInt(
-                            from_wit_villager_profession(villager_data.profession) as i32,
-                        );
-                        vdata.level = pumpkin_protocol::codec::var_int::VarInt(i32::from(
-                            villager_data.level,
-                        ));
-                    };
+                    villager.set_profession_and_level(
+                        from_wit_villager_profession(villager_data.profession),
+                        i32::from(villager_data.level),
+                    );
                     villager.xp.store(
                         villager_data.experience as i32,
                         std::sync::atomic::Ordering::Relaxed,
