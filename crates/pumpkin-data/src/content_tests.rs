@@ -1011,6 +1011,72 @@ fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
 
 #[cfg(feature = "flower_pot")]
 #[test]
+fn multi_state_pots_keep_one_plant_binding_and_the_first_default_state() -> std::io::Result<()> {
+    use crate::block_state::BlockState;
+
+    let pot_definition = |name: &str, second: &'static BlockState| {
+        let mut pot = definition(name);
+        Arc::make_mut(&mut pot.states[0].properties).insert("open".into(), "true".into());
+        pot.states[0].physical = Block::POTTED_POPPY.default_state;
+        pot.states.push(StateDefinition {
+            random_ticks: true,
+            properties: Arc::new([("open".into(), "false".into())].into()),
+            physical: second,
+            luminance: None,
+            face_support: None,
+            connections: None,
+            predicates: super::StatePredicates::default(),
+            water_fill: None,
+            carrier: Block::NOTE_BLOCK.default_state.id,
+            carrier_replacement: None,
+            shape: Vec::new(),
+        });
+        pot
+    };
+    let mut entity_pot = pot_definition("test:entity_pot", Block::POTTED_POPPY.default_state);
+    entity_pot.entity = Some("test:pot_entity".into());
+    let dir = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &dir.path().join("registry.dat"),
+        &[
+            pot_definition("test:pot", Block::POTTED_POPPY.default_state),
+            pot_definition("test:mixed_pot", Block::STONE.default_state),
+            entity_pot,
+        ],
+        &[],
+    )?;
+    assert!(
+        registry
+            .add_flower_pot("test:mixed_pot", "minecraft:potato")
+            .is_err()
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:entity_pot", "minecraft:potato")
+            .is_err()
+    );
+    registry.add_flower_pot("test:pot", "minecraft:carrot")?;
+    let pot = registry
+        .block("test:pot")
+        .ok_or_else(|| super::invalid("missing pot"))?;
+    assert_eq!(pot.states.len(), 2);
+    assert_eq!(pot.default_state.id, pot.states[0].id);
+    assert_ne!(pot.states[0].id, pot.states[1].id);
+    assert_eq!(registry.pots_by_item.get(&Item::CARROT.id), Some(&pot.id));
+    assert_eq!(
+        registry.plants_by_pot.get(&pot.id).map(|item| item.id),
+        Some(Item::CARROT.id)
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:potato")
+            .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "flower_pot")]
+#[test]
 fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut registry = Registry::open(
