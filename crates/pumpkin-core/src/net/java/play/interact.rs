@@ -43,7 +43,7 @@ impl JavaClient {
             .or_else(|| world.get_entity_by_id(entity_id.0));
 
         if let Some(target) = target {
-            if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+            if !player.can_interact_with_entity_packet(target.as_ref(), 1.0) {
                 return;
             }
             if player.gamemode.load() == GameMode::Spectator {

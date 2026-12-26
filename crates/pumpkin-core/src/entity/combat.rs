@@ -211,6 +211,32 @@ pub fn living_knockback_strength(victim: &dyn EntityBase, strength: f64) -> f64 
     strength
 }
 
+type SourceKnockbackStrengthHook =
+    fn(&dyn EntityBase, Option<&dyn EntityBase>, Option<&dyn EntityBase>, f64, f64) -> f64;
+static SOURCE_KNOCKBACK_STRENGTH_HOOK: std::sync::OnceLock<SourceKnockbackStrengthHook> =
+    std::sync::OnceLock::new();
+
+/// Install a policy for a native damage-linked living knockback with its exact source.
+pub fn install_source_knockback_strength_hook(hook: SourceKnockbackStrengthHook) -> bool {
+    SOURCE_KNOCKBACK_STRENGTH_HOOK.set(hook).is_ok()
+}
+
+pub(super) fn source_knockback_strength(
+    victim: &dyn EntityBase,
+    direct: Option<&dyn EntityBase>,
+    causing: Option<&dyn EntityBase>,
+    original: f64,
+    current: f64,
+) -> f64 {
+    if let Some(hook) = SOURCE_KNOCKBACK_STRENGTH_HOOK.get() {
+        let modified = hook(victim, direct, causing, original, current);
+        if modified.is_finite() {
+            return modified;
+        }
+    }
+    current
+}
+
 pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f64, damage: f32) {
     let resistance = victim.get_living_entity().map_or(0.0, |living| {
         living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
