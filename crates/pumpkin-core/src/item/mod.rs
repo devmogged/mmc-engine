@@ -12,7 +12,7 @@ use crate::server::Server;
 use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::item::Item;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{DamageResult, ItemStack};
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -47,6 +47,52 @@ pub type DispenserTransaction = fn(
     usize,
     &ItemStack,
 ) -> bool;
+
+/// Native observation of one accepted living melee hit.
+pub enum MeleeWearOutcome {
+    /// The exact original physical stack survived, including native untouched wear.
+    Surviving(ItemStack),
+    /// The committed native wear emptied the original stack.
+    Broken,
+    /// The original accepted weapon could no longer be verified.
+    Unavailable,
+    /// An accepted multipart region uses the original pre-wear phase.
+    /// No post-wear stack is available on this compatibility route.
+    LegacyRegion,
+}
+
+impl MeleeWearOutcome {
+    pub(crate) fn untouched(
+        attempted: bool,
+        verify: impl FnOnce() -> Option<ItemStack>,
+    ) -> Self {
+        if attempted {
+            Self::Unavailable
+        } else {
+            verify().map_or(Self::Unavailable, Self::Surviving)
+        }
+    }
+
+    pub(crate) fn committed(
+        original: &ItemStack,
+        replacement: &ItemStack,
+        result: DamageResult,
+    ) -> Self {
+        if result == DamageResult::Untouched {
+            return Self::Unavailable;
+        }
+        if result == DamageResult::Broken && replacement.is_empty() {
+            Self::Broken
+        } else if !replacement.is_empty()
+            && replacement.uid == original.uid
+            && replacement.item.id == original.item.id
+        {
+            Self::Surviving(replacement.clone())
+        } else {
+            Self::Unavailable
+        }
+    }
+}
 
 pub trait ItemBehaviour: Send + Sync {
     /// A target block may intercept the selected dispenser stack before item dispatch.
@@ -203,6 +249,23 @@ pub trait ItemBehaviour: Send + Sync {
     ) {
     }
 
+    /// Opt an owned content item into native direct post-wear observation.
+    fn observes_successful_melee_wear(&self, _item: &Item) -> bool {
+        false
+    }
+
+    /// Observe direct post-wear, or the original pre-wear multipart region phase.
+    fn on_successful_melee_wear(
+        &self,
+        _item: &Item,
+        _attacker: &Player,
+        _target: &dyn EntityBase,
+        _damage: f32,
+        _outcome: &MeleeWearOutcome,
+        _accepted_world: &Arc<crate::world::World>,
+    ) {
+    }
+
     fn on_spear_jab(&self, _stack: &ItemStack, _player: &Player) {}
 
     fn on_use_tick(
@@ -248,4 +311,75 @@ pub trait ItemBehaviour: Send + Sync {
     }
 
     fn as_any(&self) -> &dyn Any;
+}
+
+#[cfg(test)]
+mod melee_wear_tests {
+    use super::*;
+
+    #[test]
+    fn native_committed_wear_reports_actual_survival_or_break() {
+        let mut original = ItemStack::new(1, &Item::WOODEN_SWORD);
+        let maximum = original.get_max_damage().unwrap_or_default();
+        assert!(maximum >= 2);
+        original.set_damage(maximum - 2);
+        let mut worn = original.clone();
+        let result = worn.damage_item(1);
+        assert!(matches!(
+            MeleeWearOutcome::committed(&original, &worn, result),
+            MeleeWearOutcome::Surviving(snapshot)
+                if snapshot.uid == original.uid && snapshot.get_damage() == maximum - 1
+        ));
+
+        let substitute = worn.copy_with_count(1);
+        assert!(matches!(
+            MeleeWearOutcome::committed(&original, &substitute, result),
+            MeleeWearOutcome::Unavailable
+        ));
+        assert!(matches!(
+            MeleeWearOutcome::committed(&original, &worn, DamageResult::Untouched),
+            MeleeWearOutcome::Unavailable
+        ));
+
+        let final_weapon = worn.clone();
+        let result = worn.damage_item(1);
+        assert_eq!(result, DamageResult::Broken);
+        assert!(worn.is_empty());
+        assert!(matches!(
+            MeleeWearOutcome::committed(&final_weapon, &worn, result),
+            MeleeWearOutcome::Broken
+        ));
+    }
+
+    #[test]
+    fn untouched_native_unbreakable_stack_survives_but_failed_commit_does_not() {
+        let mut original = ItemStack::new(1, &Item::WOODEN_SWORD);
+        let maximum = original.get_max_damage().unwrap_or_default();
+        assert!(maximum >= 1);
+        original.set_damage(maximum - 1);
+        original.set_data_component(pumpkin_data::data_component_impl::UnbreakableImpl);
+        let mut retained = original.clone();
+        assert_eq!(retained.damage_item(1), DamageResult::Untouched);
+        assert_eq!(retained.get_damage(), maximum - 1);
+        assert_eq!(retained.uid, original.uid);
+
+        assert!(matches!(
+            MeleeWearOutcome::untouched(false, || Some(retained.clone())),
+            MeleeWearOutcome::Surviving(stack) if stack.uid == original.uid
+                && stack.get_damage() == maximum - 1
+        ));
+        let called = std::cell::Cell::new(false);
+        assert!(matches!(
+            MeleeWearOutcome::untouched(true, || {
+                called.set(true);
+                Some(retained)
+            }),
+            MeleeWearOutcome::Unavailable
+        ));
+        assert!(!called.get());
+        assert!(matches!(
+            MeleeWearOutcome::untouched(false, || None),
+            MeleeWearOutcome::Unavailable
+        ));
+    }
 }

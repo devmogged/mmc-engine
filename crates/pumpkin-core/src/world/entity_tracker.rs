@@ -71,6 +71,38 @@ fn encode_entity_dimensions(id: i32, uuid: Uuid, size: EntityDimensions) -> [u8;
     body
 }
 
+// The Java ADD_ENTITY packet does not contain the native on-ground state.
+// A new viewer needs an initial true value even when the tracker never moves.
+fn initial_living_ground_packet(entity_id: i32, on_ground: bool) -> Option<CUpdateEntityPos> {
+    on_ground.then(|| CUpdateEntityPos::new(VarInt(entity_id), Vector3::new(0, 0, 0), true))
+}
+
+#[cfg(test)]
+#[test]
+fn newly_paired_grounded_living_entity_uses_zero_delta_with_true_ground() {
+    use pumpkin_protocol::ServerPacket;
+
+    assert!(initial_living_ground_packet(42, false).is_none());
+    let Some(packet) = initial_living_ground_packet(42, true) else {
+        panic!("grounded pairing requires a movement flag");
+    };
+    assert_eq!(packet.entity_id, VarInt(42));
+    assert_eq!(packet.delta, Vector3::new(0, 0, 0));
+    assert!(packet.on_ground);
+
+    let mut wire = Vec::new();
+    assert!(packet.write_packet_data(&mut wire, &CURRENT_MC_VERSION).is_ok());
+    // Java 26.3: entity VarInt, packed properties (ground=true, zero steps),
+    // then exactly three zero i16 deltas. There is no position change.
+    assert_eq!(wire, [42, 1, 0, 0, 0, 0, 0, 0]);
+    let mut payload = wire.as_slice();
+    assert_eq!(
+        CUpdateEntityPos::read(&mut payload, &CURRENT_MC_VERSION).ok(),
+        Some(packet)
+    );
+    assert!(payload.is_empty());
+}
+
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
     (value * 4096.0 + 0.5).floor() as i64
@@ -1354,6 +1386,15 @@ impl TrackedEntity {
                 (head_yaw * 256.0 / 360.0).rem_euclid(256.0) as u8,
             );
             if let Ok(data) = client.serialize_packet(&head_rot_packet) {
+                client.try_enqueue_packet(data);
+            }
+            // The new Java viewer has already been sent this living non-player's
+            // spawn. Keep its relative position base and every other viewer intact.
+            if let Some(ground) = initial_living_ground_packet(
+                self.entity_id,
+                self.entity.get_entity().on_ground.load(Relaxed),
+            ) && let Ok(data) = client.serialize_packet(&ground)
+            {
                 client.try_enqueue_packet(data);
             }
         }
