@@ -7932,14 +7932,12 @@ impl World {
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            if let Some(chunks) = server
+            if let Some(packets) = server
                 .recipe_manager
-                .encode_recipe_book_chunks(true, java_client.version.load())
+                .encoded_recipe_book_packets(true, java_client.version.load())
             {
-                for chunk in &chunks {
-                    if let Ok(data) = java_client.serialize_packet(chunk) {
-                        java_client.send_packet_now(data).await;
-                    }
+                for data in packets.iter() {
+                    java_client.send_packet_now(data.clone()).await;
                 }
             }
         }

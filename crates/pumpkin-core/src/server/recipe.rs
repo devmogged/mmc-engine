@@ -3,12 +3,14 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
+use bytes::Bytes;
 use pumpkin_data::{
     item::Item,
+    packet::CURRENT_MC_VERSION,
     recipes::{
         CookingRecipeKind, CookingRecipeType, RECIPES_COOKING, get_cooking_recipe_with_ingredient,
         get_recipe_experience,
@@ -23,7 +25,11 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 
-use crate::{entity::player::Player, net::ClientPlatform, world::World};
+use crate::{
+    entity::player::Player,
+    net::{ClientPlatform, java::JavaClient},
+    world::World,
+};
 
 #[derive(Clone)]
 pub struct CookingRecipe {
@@ -121,12 +127,16 @@ impl RecipeOriginSnapshot {
     }
 }
 
+type EncodedRecipeBookCache = (u64, Vec<((bool, JavaMinecraftVersion), Arc<[Bytes]>)>);
+
 pub struct RecipeManager {
     dynamic_recipes: RwLock<Option<Arc<[DynamicRecipe]>>>,
     blocked_vanilla_recipes: RwLock<Option<Arc<HashSet<&'static str>>>>,
     recipe_owners: RwLock<Option<Arc<RecipeOwners>>>,
+    has_dynamic_brewing: AtomicBool,
     revision: AtomicU64,
     java_inputs: Mutex<Option<(u64, Arc<JavaRecipeInputs>)>>,
+    encoded_recipe_book_packets: Mutex<Option<EncodedRecipeBookCache>>,
 }
 
 impl Default for RecipeManager {
@@ -142,9 +152,16 @@ impl RecipeManager {
             dynamic_recipes: RwLock::new(None),
             blocked_vanilla_recipes: RwLock::new(None),
             recipe_owners: RwLock::new(None),
+            has_dynamic_brewing: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             java_inputs: Mutex::new(None),
+            encoded_recipe_book_packets: Mutex::new(None),
         }
+    }
+
+    #[must_use]
+    pub fn has_dynamic_brewing_recipes(&self) -> bool {
+        self.has_dynamic_brewing.load(Ordering::Acquire)
     }
 
     pub(crate) fn encode_recipe_book_chunks(
@@ -167,31 +184,67 @@ impl RecipeManager {
         }
     }
 
+    pub(crate) fn encoded_recipe_book_packets(
+        &self,
+        replace: bool,
+        version: JavaMinecraftVersion,
+    ) -> Option<Arc<[Bytes]>> {
+        let key = (replace, version);
+        let revision = self.revision.load(Ordering::Acquire);
+        {
+            let cache = self
+                .encoded_recipe_book_packets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((stamp, entries)) = cache.as_ref()
+                && *stamp == revision
+                && let Some((_, packets)) = entries.iter().find(|(k, _)| *k == key)
+            {
+                return Some(Arc::clone(packets));
+            }
+        }
+
+        let chunks = self.encode_recipe_book_chunks(replace, version)?;
+        let mut encoded = Vec::with_capacity(chunks.len());
+        for chunk in &chunks {
+            if let Ok(data) = JavaClient::serialize_packet_for_version(chunk, CURRENT_MC_VERSION) {
+                encoded.push(data);
+            }
+        }
+        let encoded: Arc<[Bytes]> = Arc::from(encoded);
+
+        let mut cache = self
+            .encoded_recipe_book_packets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current_revision = self.revision.load(Ordering::Acquire);
+        if current_revision == revision {
+            if cache.as_ref().is_some_and(|(stamp, _)| *stamp != revision) {
+                *cache = None;
+            }
+            let (_, entries) = cache.get_or_insert((revision, Vec::new()));
+            if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                *existing = Arc::clone(&encoded);
+            } else {
+                entries.push((key, Arc::clone(&encoded)));
+            }
+        }
+        Some(encoded)
+    }
+
     pub(crate) fn enqueue_recipe_book_chunks<'a>(
         &self,
         replace: bool,
         players: impl IntoIterator<Item = &'a Arc<Player>>,
     ) {
-        let mut cached: Option<(JavaMinecraftVersion, Vec<CRecipeBookAddChunk>)> = None;
         for player in players {
             let ClientPlatform::Java(java_client) = player.client.as_ref() else {
                 continue;
             };
             let version = java_client.version.load();
-            let chunks = match cached.as_ref() {
-                Some((cached_version, chunks)) if *cached_version == version => Some(chunks),
-                _ => {
-                    cached = self
-                        .encode_recipe_book_chunks(replace, version)
-                        .map(|chunks| (version, chunks));
-                    cached.as_ref().map(|(_, chunks)| chunks)
-                }
-            };
-            if let Some(chunks) = chunks {
-                for chunk in chunks {
-                    if let Ok(data) = java_client.serialize_packet(chunk) {
-                        java_client.try_enqueue_packet(data);
-                    }
+            if let Some(packets) = self.encoded_recipe_book_packets(replace, version) {
+                for data in packets.iter() {
+                    java_client.try_enqueue_packet(data.clone());
                 }
             }
         }
@@ -349,6 +402,7 @@ impl RecipeManager {
     }
 
     pub fn add_recipe(&self, recipe: DynamicRecipe) {
+        let is_brewing = matches!(recipe, DynamicRecipe::Brewing(_));
         let mut recipes = self
             .dynamic_recipes
             .write()
@@ -363,6 +417,9 @@ impl RecipeManager {
         );
         next.push(recipe);
         *recipes = Some(Arc::from(next));
+        if is_brewing {
+            self.has_dynamic_brewing.store(true, Ordering::Release);
+        }
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -376,11 +433,18 @@ impl RecipeManager {
             .recipe_owners
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut added_brewing = false;
         for recipe in new_recipes {
+            if matches!(recipe, DynamicRecipe::Brewing(_)) {
+                added_brewing = true;
+            }
             Self::invalidate_recipe_owner(&mut owners, &recipe);
             next.push(recipe);
         }
         *recipes = (!next.is_empty()).then(|| Arc::from(next));
+        if added_brewing {
+            self.has_dynamic_brewing.store(true, Ordering::Release);
+        }
         self.revision.fetch_add(1, Ordering::Release);
     }
 
@@ -403,6 +467,9 @@ impl RecipeManager {
         owners: RecipeOwners,
     ) {
         blocked.shrink_to_fit();
+        let has_brewing = new_recipes
+            .iter()
+            .any(|recipe| matches!(recipe, DynamicRecipe::Brewing(_)));
         let mut recipes = self
             .dynamic_recipes
             .write()
@@ -418,6 +485,8 @@ impl RecipeManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             (!owners.is_empty()).then(|| Arc::new(owners));
+        self.has_dynamic_brewing
+            .store(has_brewing, Ordering::Release);
         self.revision.fetch_add(1, Ordering::Release);
     }
 

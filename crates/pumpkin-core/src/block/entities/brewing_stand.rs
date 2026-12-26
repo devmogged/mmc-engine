@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::{
-    Arc, RwLock,
+    Arc, LazyLock, RwLock,
     atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering},
 };
 
@@ -10,7 +10,7 @@ use pumpkin_data::data_component_impl::BrewingFuelImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Potion;
-use pumpkin_data::potion_brewing::BREWING_RECIPES;
+use pumpkin_data::potion_brewing::{BREWING_RECIPES, BrewingRecipe};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_inventory::{
     Inventory, brewing::registered, sync_read_items_from_nbt, sync_write_items_to_nbt,
@@ -19,6 +19,43 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+
+struct BrewingRecipeIndex {
+    by_input: FxHashMap<(u16, u16, u8), &'static BrewingRecipe>,
+    valid_from_items: FxHashSet<u16>,
+}
+
+static BREWING_RECIPE_INDEX: LazyLock<BrewingRecipeIndex> = LazyLock::new(|| {
+    let mut by_input = FxHashMap::with_capacity_and_hasher(BREWING_RECIPES.len(), FxBuildHasher);
+    let mut valid_from_items = FxHashSet::default();
+    for recipe in &BREWING_RECIPES {
+        let from_item_id = recipe.from_item().id;
+        let ingredient_id = recipe.ingredient().id;
+        let from_potion_id = recipe.from_potion().id;
+        by_input
+            .entry((from_item_id, ingredient_id, from_potion_id))
+            .or_insert(recipe);
+        valid_from_items.insert(from_item_id);
+    }
+    BrewingRecipeIndex {
+        by_input,
+        valid_from_items,
+    }
+});
+
+#[inline]
+fn lookup_vanilla_brewing_recipe(
+    from_item_id: u16,
+    ingredient_id: u16,
+    potion_id: Option<i32>,
+) -> Option<&'static BrewingRecipe> {
+    let from_potion_id = u8::try_from(potion_id?).ok()?;
+    BREWING_RECIPE_INDEX
+        .by_input
+        .get(&(from_item_id, ingredient_id, from_potion_id))
+        .copied()
+}
 
 /// Resolve the native brewing result without consuming items or firing a brew event.
 /// The placed stand re-resolves the recipe after its cancellable event.
@@ -34,6 +71,9 @@ pub fn resolve_brewing_output(
         |slot, ingredient_id| registered::result(slot, ingredient_id).cloned(),
         || {
             let server = world.server.upgrade()?;
+            if !server.recipe_manager.has_dynamic_brewing_recipes() {
+                return None;
+            }
             let recipes = server.recipe_manager.get_dynamic_recipes_internal();
             dynamic_brewing_output(slot, ingredient, &recipes)
         },
@@ -70,26 +110,21 @@ pub fn resolve_vanilla_brewing_output(
         .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
         .and_then(|pc| pc.potion_id);
 
-    // 1. Try data-driven BREWING_RECIPES
-    for recipe in &BREWING_RECIPES {
-        if slot_item_id == recipe.from_item().id
-            && recipe.ingredient().id == ingredient_id
-            && potion_id == Some(recipe.from_potion().id as i32)
-        {
-            let mut new_slot = ItemStack::new(1, recipe.to_item());
-            let mut pc = slot
-                .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                .cloned()
-                .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
-                    potion_id: None,
-                    custom_color: None,
-                    custom_effects: Vec::new(),
-                    custom_name: None,
-                });
-            pc.potion_id = Some(recipe.to_potion().id as i32);
-            new_slot.set_data_component(pc);
-            return Some(new_slot);
-        }
+    // 1. Try data-driven BREWING_RECIPES via O(1) index
+    if let Some(recipe) = lookup_vanilla_brewing_recipe(slot_item_id, ingredient_id, potion_id) {
+        let mut new_slot = ItemStack::new(1, recipe.to_item());
+        let mut pc = slot
+            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+            .cloned()
+            .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
+                potion_id: None,
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+        pc.potion_id = Some(recipe.to_potion().id as i32);
+        new_slot.set_data_component(pc);
+        return Some(new_slot);
     }
 
     None
@@ -111,10 +146,12 @@ fn dynamic_brewing_output(
             && r.reagent.as_ref() == ing_key.as_ref()
         {
             if let Some(req_pot) = &r.input_potion {
-                let current_pot = potion_id
+                let current_pot_name = potion_id
                     .and_then(|id| Potion::from_id(id as u8))
-                    .map(|p| format!("minecraft:{}", p.name));
-                if current_pot.as_deref() != Some(req_pot.as_ref()) {
+                    .map(|p| p.name);
+                if current_pot_name
+                    .is_none_or(|name| req_pot.strip_prefix("minecraft:") != Some(name))
+                {
                     continue;
                 }
             }
@@ -218,6 +255,9 @@ impl BrewingStandBlockEntity {
         let Some(server) = world.server.upgrade() else {
             return false;
         };
+        if !server.recipe_manager.has_dynamic_brewing_recipes() {
+            return false;
+        }
         let key = stack.get_item().identifier();
         server
             .recipe_manager
@@ -233,6 +273,9 @@ impl BrewingStandBlockEntity {
         let Some(server) = world.server.upgrade() else {
             return false;
         };
+        if !server.recipe_manager.has_dynamic_brewing_recipes() {
+            return false;
+        }
         let key = stack.get_item().identifier();
         server
             .recipe_manager
@@ -564,9 +607,9 @@ impl pumpkin_inventory::Inventory for BrewingStandBlockEntity {
                 inventory.get(slot).is_some_and(ItemStack::is_empty)
                     && (pumpkin_inventory::brewing::brewing_screen_handler::is_potion_item(
                         stack.get_item(),
-                    ) || BREWING_RECIPES
-                        .iter()
-                        .any(|r| r.from_item().id == stack.get_item().id)
+                    ) || BREWING_RECIPE_INDEX
+                        .valid_from_items
+                        .contains(&stack.get_item().id)
                         || registered::is_input(stack)
                         || self.is_dynamic_potion_input(stack))
             }
