@@ -256,3 +256,20 @@ impl ScreenHandler for FurnaceLikeScreenHandler {
 pub type FurnaceScreenHandler = FurnaceLikeScreenHandler;
 pub type SmokerScreenHandler = FurnaceLikeScreenHandler;
 pub type BlastFurnaceScreenHandler = FurnaceLikeScreenHandler;
+
+#[cfg(test)]
+mod tests {
+    use super::display_fuel_remaining;
+
+    #[test]
+    fn display_fuel_remaining_preserves_a_positive_signed_short_projection() {
+        assert_eq!(display_fuel_remaining(0, i32::MAX), 0);
+        assert_eq!(
+            display_fuel_remaining(i32::MAX, i32::MAX),
+            i32::from(i16::MAX)
+        );
+        assert_eq!(display_fuel_remaining(i32::MAX / 2, i32::MAX), 16_383);
+        assert_eq!(display_fuel_remaining(1, i32::MAX), 1);
+        assert_eq!(display_fuel_remaining(57_599, 57_600), 32_766);
+    }
+}
