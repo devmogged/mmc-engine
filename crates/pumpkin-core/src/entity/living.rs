@@ -3419,10 +3419,14 @@ impl LivingEntity {
         {
             return;
         }
-        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
-        // check, so it counts towards the fall.
         if ground {
-            let fall_distance = self.entity.fall_distance.swap(0.0);
+            // Count the actual downward landing delta in the completed distance.
+            // Preserve the old completed distance for protected landings and retain
+            // the existing protection check after block-change/advancement handling.
+            let accumulated = self.entity.fall_distance.swap(0.0);
+            let protected = height_difference < 0.0
+                && (self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area());
+            let fall_distance = fall_distance_after_move(accumulated, height_difference, protected);
             if fall_distance > 0.0 {
                 self.on_changed_block(caller, self.entity.block_pos.load());
                 if let Some(player) = caller.get_player() {
@@ -3461,8 +3465,7 @@ impl LivingEntity {
             let new_fall_distance = if !self.should_prevent_fall_damage()
                 && !self.should_prevent_fall_damage_in_area()
             {
-                let distance = self.entity.fall_distance.load();
-                distance - f64::from(height_difference as f32)
+                fall_distance_after_move(self.entity.fall_distance.load(), height_difference, false)
             } else {
                 0.0
             };
@@ -7304,6 +7307,17 @@ pub(crate) const fn bypasses_armor_durability(damage_type: &DamageType) -> bool 
     (damage_type.id < 64) && ((BYPASS_MASK >> damage_type.id) & 1 == 1)
 }
 
+/// Both airborne and landing moves use the same float-rounded actual downward delta.
+/// A protected landing retains the old completed distance, rather than manufacturing a
+/// new landing callback or advancement from the protected final segment.
+fn fall_distance_after_move(accumulated: f64, height_difference: f64, protected: bool) -> f64 {
+    if height_difference < 0.0 && !protected {
+        accumulated - f64::from(height_difference as f32)
+    } else {
+        accumulated
+    }
+}
+
 /// The shadow stack is only a default-component view, never an inventory item or packet.
 const fn completed_hand_potion_source(
     expected: &ItemStack,
@@ -7379,5 +7393,51 @@ mod completed_hand_potion_tests {
         };
         assert!(has_poison(&ordinary));
         assert!(!has_poison(&fixed));
+    }
+}
+
+#[cfg(test)]
+mod fall_distance_tests {
+    use super::fall_distance_after_move;
+
+    #[test]
+    fn final_downward_segment_counts_in_a_ten_block_fall() {
+        // Reproduction: the last airborne sample was y=150.33293275542408,
+        // followed by an on-ground sample at y=150.
+        let airborne_y = 150.332_932_755_424_08f64;
+        let accumulated = 160.0 - airborne_y;
+        let landed = fall_distance_after_move(accumulated, 150.0 - airborne_y, false);
+        assert!((landed - 10.0).abs() < 1.0e-6);
+        assert!(((accumulated + 1.0e-6 - 3.0).floor() - 6.0).abs() < f64::EPSILON);
+        assert!(((landed + 1.0e-6 - 3.0).floor() - 7.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn only_downward_movement_accumulates_and_rounds_like_airborne_motion() {
+        assert_eq!(
+            fall_distance_after_move(0.0, -0.25, false).to_bits(),
+            0.25f64.to_bits()
+        );
+        for delta in [0.0, 0.5, f64::NAN] {
+            assert_eq!(
+                fall_distance_after_move(2.0, delta, false).to_bits(),
+                2.0f64.to_bits()
+            );
+        }
+        let dy = -0.332_932_755_424_08f64;
+        assert_eq!(
+            fall_distance_after_move(3.0, dy, false).to_bits(),
+            (3.0 - f64::from(dy as f32)).to_bits()
+        );
+    }
+
+    #[test]
+    fn protected_landing_does_not_add_a_segment_or_manufacture_a_positive_distance() {
+        for accumulated in [0.0f64, 8.5] {
+            assert_eq!(
+                fall_distance_after_move(accumulated, -0.25, true).to_bits(),
+                accumulated.to_bits()
+            );
+        }
     }
 }

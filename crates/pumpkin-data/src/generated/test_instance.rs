@@ -573,6 +573,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:simulated_player_is_ephemeral" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_is_ephemeral.json"
         )),
+        "pumpkin:simulated_player_landing_distance" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_landing_distance.json"
+        )),
         "pumpkin:simulated_player_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_lifecycle.json"
         )),
@@ -916,6 +919,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:sign_authorization_click_commands_and_applicators",
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",
+        "pumpkin:simulated_player_landing_distance",
         "pumpkin:simulated_player_lifecycle",
         "pumpkin:smoker_cooks_raw_beef",
         "pumpkin:snow_golem_horizontal_pattern_spawns",

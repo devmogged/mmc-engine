@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:simulated_player_landing_distance",
+  "max_ticks": 100,
+  "setup_ticks": 0
+}
