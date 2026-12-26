@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use std::path::Path;
+
 use pumpkin_data::structures::{RuinedPortalPlacement, Structure, StructureKeys};
 use pumpkin_util::random::RandomImpl;
 use pumpkin_world::generation::{
@@ -110,19 +112,21 @@ fn datapack_ruined_portal_uses_overridden_setups() {
         seen[index] = true;
     }
     assert_eq!(seen, [true, true]);
+    verify_weight_total(pack.path(), &file, &key);
+}
 
+fn verify_weight_total(pack: &Path, file: &Path, key: &StructureKeys) {
     // Individual large finite f32 values are valid, but the aggregate
     // must also remain finite in the generator's actual accumulator.
-    let mut raw: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
     let half_max = f32::MAX / 2.0;
     raw["setups"][0]["weight"] = serde_json::json!(f64::from(half_max));
     raw["setups"][1]["weight"] = serde_json::json!(f64::from(half_max));
-    std::fs::write(&file, raw.to_string()).unwrap();
-    WorldgenOverrides::from_packs([pack.path()])
+    std::fs::write(file, raw.to_string()).unwrap();
+    WorldgenOverrides::from_packs([pack])
         .install_structures()
         .unwrap();
-    let valid = Structure::get(&key);
+    let valid = Structure::get(key);
     assert_eq!(valid.setups.len(), 2);
     assert!(
         valid
@@ -140,12 +144,12 @@ fn datapack_ruined_portal_uses_overridden_setups() {
         f32::MAX.to_bits()
     );
 
-    raw["setups"][0]["weight"] = serde_json::json!(3.0e38_f64);
-    raw["setups"][1]["weight"] = serde_json::json!(3.0e38_f64);
-    std::fs::write(&file, raw.to_string()).unwrap();
-    let error = WorldgenOverrides::from_packs([pack.path()])
+    raw["setups"][0]["weight"] = serde_json::json!(3.0e38f64);
+    raw["setups"][1]["weight"] = serde_json::json!(3.0e38f64);
+    std::fs::write(file, raw.to_string()).unwrap();
+    let error = WorldgenOverrides::from_packs([pack])
         .install_structures()
         .unwrap_err();
-    assert!(error.to_string().contains("invalid ruined portal setups"));
-    assert!(std::ptr::eq(valid, Structure::get(&key)));
+    assert!(error.contains("invalid ruined portal setups"));
+    assert!(std::ptr::eq(valid, Structure::get(key)));
 }
