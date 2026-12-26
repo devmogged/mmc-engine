@@ -1252,9 +1252,9 @@ mod tests {
             furnace.write_nbt(&mut saved);
             let visible = furnace.chunk_data_nbt().ok_or("missing chunk projection")?;
             for nbt in [&saved, &visible] {
-                let expected = |value: i32| match u16::try_from(value) {
-                    Ok(legacy) => NbtTag::Short(legacy as i16),
-                    Err(_) => NbtTag::Int(value),
+                let expected = |value: i32| {
+                    u16::try_from(value)
+                        .map_or(NbtTag::Int(value), |legacy| NbtTag::Short(legacy as i16))
                 };
                 assert_eq!(nbt.get("lit_total_time"), Some(&expected(total)));
                 assert_eq!(nbt.get("lit_time_remaining"), Some(&expected(remaining)));
