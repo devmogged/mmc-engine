@@ -8136,6 +8136,21 @@ impl World {
         }
     }
 
+    /// Run native terrain and protection hooks for an authored impact with
+    /// its own presentation and exact entity exposure. No second entity hit,
+    /// velocity mutation, fire or generic explosion packet is produced.
+    pub fn run_terrain_explosion(
+        self: &Arc<Self>,
+        explosion: &Explosion<'_>,
+        before_terrain: impl FnOnce(),
+    ) -> bool {
+        if !self.allow_explosion(explosion) {
+            return false;
+        }
+        explosion.explode_terrain_only(self, before_terrain);
+        true
+    }
+
     fn allow_explosion(&self, explosion: &Explosion<'_>) -> bool {
         let position = explosion.center();
         let power = explosion.power();
