@@ -29,7 +29,7 @@ impl JavaClient {
         // TODO: vanilla `handleAttack` ignores spectators, targets outside the world border and
         // `PIERCING_WEAPON` main hands, and checks `isWithinAttackRange` (the weapon's
         // `ATTACK_RANGE`) with a 3.0 buffer.
-        if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+        if !player.can_interact_with_entity_packet(target.as_ref(), 1.0) {
             return;
         }
         if is_invalid_attack_target(player, target.as_ref()) {
