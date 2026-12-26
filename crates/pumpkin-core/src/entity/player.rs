@@ -2202,12 +2202,11 @@ impl Player {
         };
 
         let inventory = self.inventory();
-        let (item_stack, spin_slot, direct_slot) = match spin_weapon {
-            Some((stack, slot)) => (stack, slot, None),
-            None => {
-                let (index, stack) = inventory.held_item_with_slot();
-                (stack, None, Some(index))
-            }
+        let (item_stack, spin_slot, direct_slot) = if let Some((stack, slot)) = spin_weapon {
+            (stack, slot, None)
+        } else {
+            let (index, stack) = inventory.held_item_with_slot();
+            (stack, None, Some(index))
         };
         if !item_stack.is_empty() && !is_spin_attack {
             self.increment_stat(
@@ -2910,10 +2909,10 @@ impl Player {
         let Some(scope) = wear.melee else {
             return MeleeWearOutcome::Unavailable;
         };
-        if result != DamageResult::Untouched {
-            MeleeWearOutcome::committed(scope.original, replacement, result)
-        } else {
+        if result == DamageResult::Untouched {
             MeleeWearOutcome::untouched(attempted, || self.exact_melee_slot_stack(wear))
+        } else {
+            MeleeWearOutcome::committed(scope.original, replacement, result)
         }
     }
 
