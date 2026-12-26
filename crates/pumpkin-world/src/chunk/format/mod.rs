@@ -1329,7 +1329,7 @@ impl ChunkData {
             out.put_u16(
                 tables
                     .as_ref()
-                    .map_or_else(|| tick.value.id, |t| t.fluids[&tick.value.id]),
+                    .map_or(tick.value.id, |t| t.fluids[&tick.value.id]),
             );
         }
 
