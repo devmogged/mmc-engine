@@ -112,10 +112,10 @@ fn datapack_ruined_portal_uses_overridden_setups() {
         seen[index] = true;
     }
     assert_eq!(seen, [true, true]);
-    verify_weight_total(pack.path(), &file, &key);
+    verify_weight_total(pack.path(), &file, key);
 }
 
-fn verify_weight_total(pack: &Path, file: &Path, key: &StructureKeys) {
+fn verify_weight_total(pack: &Path, file: &Path, key: StructureKeys) {
     // Individual large finite f32 values are valid, but the aggregate
     // must also remain finite in the generator's actual accumulator.
     let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
@@ -126,7 +126,7 @@ fn verify_weight_total(pack: &Path, file: &Path, key: &StructureKeys) {
     WorldgenOverrides::from_packs([pack])
         .install_structures()
         .unwrap();
-    let valid = Structure::get(key);
+    let valid = Structure::get(&key);
     assert_eq!(valid.setups.len(), 2);
     assert!(
         valid
@@ -151,5 +151,5 @@ fn verify_weight_total(pack: &Path, file: &Path, key: &StructureKeys) {
         .install_structures()
         .unwrap_err();
     assert!(error.contains("invalid ruined portal setups"));
-    assert!(std::ptr::eq(valid, Structure::get(key)));
+    assert!(std::ptr::eq(valid, Structure::get(&key)));
 }
