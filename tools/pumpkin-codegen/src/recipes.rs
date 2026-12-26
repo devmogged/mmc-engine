@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Write,
     path::Path,
@@ -562,6 +562,8 @@ pub fn build() -> TokenStream {
     let mut crafting_ids_buf = Vec::new();
     let mut cooking_buf = Vec::new();
     let mut cooking_count: u32 = 0;
+    let mut experience_arms = Vec::new();
+    let mut seen_experience_ids = HashSet::new();
     let mut stonecutting_buf = Vec::new();
     let mut stonecutting_count: u32 = 0;
     let mut smithing_trim_buf = Vec::new();
@@ -573,6 +575,10 @@ pub fn build() -> TokenStream {
         let prev_crafting = crafting_count;
         match recipe {
             RecipeTypes::Blasting(r) => {
+                if seen_experience_ids.insert(recipe_id.as_str()) {
+                    let experience = r.experience;
+                    experience_arms.push(quote! { #recipe_id => Some(#experience) });
+                }
                 push_cooking(
                     &mut cooking_buf,
                     &mut pool,
@@ -585,6 +591,10 @@ pub fn build() -> TokenStream {
                 cooking_count += 1;
             }
             RecipeTypes::Smelting(r) => {
+                if seen_experience_ids.insert(recipe_id.as_str()) {
+                    let experience = r.experience;
+                    experience_arms.push(quote! { #recipe_id => Some(#experience) });
+                }
                 push_cooking(
                     &mut cooking_buf,
                     &mut pool,
@@ -597,6 +607,10 @@ pub fn build() -> TokenStream {
                 cooking_count += 1;
             }
             RecipeTypes::Smoking(r) => {
+                if seen_experience_ids.insert(recipe_id.as_str()) {
+                    let experience = r.experience;
+                    experience_arms.push(quote! { #recipe_id => Some(#experience) });
+                }
                 push_cooking(
                     &mut cooking_buf,
                     &mut pool,
@@ -609,6 +623,10 @@ pub fn build() -> TokenStream {
                 cooking_count += 1;
             }
             RecipeTypes::CampfireCooking(r) => {
+                if seen_experience_ids.insert(recipe_id.as_str()) {
+                    let experience = r.experience;
+                    experience_arms.push(quote! { #recipe_id => Some(#experience) });
+                }
                 push_cooking(
                     &mut cooking_buf,
                     &mut pool,
@@ -1605,12 +1623,117 @@ pub fn build() -> TokenStream {
             }
         }
 
+        const fn cooking_kind_index(kind: &CookingRecipeKind) -> usize {
+            match kind {
+                CookingRecipeKind::Blasting => 0,
+                CookingRecipeKind::Smelting => 1,
+                CookingRecipeKind::Smoking => 2,
+                CookingRecipeKind::CampfireCooking => 3,
+            }
+        }
+
+        const fn cooking_recipe_from_entry(entry: &CookingRecipeType) -> &CookingRecipe {
+            match entry {
+                CookingRecipeType::Blasting(r)
+                | CookingRecipeType::Smelting(r)
+                | CookingRecipeType::Smoking(r)
+                | CookingRecipeType::CampfireCooking(r) => r,
+            }
+        }
+
+        fn build_cooking_recipe_index() -> [Box<[u16]>; 4] {
+            let count = usize::from(Item::VANILLA_COUNT);
+            let mut tables: [Box<[u16]>; 4] =
+                std::array::from_fn(|_| vec![u16::MAX; count].into_boxed_slice());
+            for (recipe_idx, entry) in DECODED_RECIPES.cooking.iter().enumerate() {
+                let (kind_idx, cooking) = match entry {
+                    CookingRecipeType::Blasting(r) => (0, r),
+                    CookingRecipeType::Smelting(r) => (1, r),
+                    CookingRecipeType::Smoking(r) => (2, r),
+                    CookingRecipeType::CampfireCooking(r) => (3, r),
+                };
+                let idx = u16::try_from(recipe_idx).expect("cooking recipe index overflow");
+                let table = &mut tables[kind_idx];
+                match &cooking.ingredient {
+                    RecipeIngredientTypes::Simple(name) => {
+                        if let Some(item) = Item::from_registry_key(name)
+                            && cooking.ingredient.match_item(item)
+                            && let Some(slot) = table.get_mut(usize::from(item.id))
+                            && *slot == u16::MAX
+                        {
+                            *slot = idx;
+                        }
+                    }
+                    RecipeIngredientTypes::OneOf(names) => {
+                        for &name in *names {
+                            if let Some(item) = Item::from_registry_key(name)
+                                && cooking.ingredient.match_item(item)
+                                && let Some(slot) = table.get_mut(usize::from(item.id))
+                                && *slot == u16::MAX
+                            {
+                                *slot = idx;
+                            }
+                        }
+                    }
+                    RecipeIngredientTypes::Tagged(_) => {
+                        for (item_idx, slot) in table.iter_mut().enumerate() {
+                            if *slot == u16::MAX
+                                && let Some(item) = Item::from_vanilla_id(item_idx as u16)
+                                && cooking.ingredient.match_item(item)
+                            {
+                                *slot = idx;
+                            }
+                        }
+                    }
+                }
+            }
+            tables
+        }
+
+        static COOKING_RECIPE_BY_ITEM: LazyLock<[Box<[u16]>; 4]> =
+            LazyLock::new(build_cooking_recipe_index);
+
+        struct OverlayCookingRecipeIndex {
+            epoch: u64,
+            tables: [Box<[u16]>; 4],
+        }
+
+        static OVERLAY_COOKING_RECIPE_BY_ITEM: LazyLock<
+            arc_swap::ArcSwapOption<OverlayCookingRecipeIndex>,
+        > = LazyLock::new(arc_swap::ArcSwapOption::empty);
+
         #[must_use]
         pub fn get_cooking_recipe_with_ingredient(
             ingredient: &Item,
             recipe_type: CookingRecipeKind,
         ) -> Option<&'static CookingRecipe> {
-            RECIPES_COOKING
+            let kind_idx = cooking_kind_index(&recipe_type);
+            let item_idx = usize::from(ingredient.id);
+            if item_idx < usize::from(Item::VANILLA_COUNT) {
+                let epoch = crate::tag_overlay::epoch();
+                let idx = if epoch == 0 {
+                    COOKING_RECIPE_BY_ITEM[kind_idx][item_idx]
+                } else {
+                    let cached = OVERLAY_COOKING_RECIPE_BY_ITEM.load();
+                    if let Some(index) = cached.as_deref()
+                        && index.epoch == epoch
+                    {
+                        index.tables[kind_idx][item_idx]
+                    } else {
+                        let tables = build_cooking_recipe_index();
+                        let idx = tables[kind_idx][item_idx];
+                        OVERLAY_COOKING_RECIPE_BY_ITEM.store(Some(std::sync::Arc::new(
+                            OverlayCookingRecipeIndex { epoch, tables },
+                        )));
+                        idx
+                    }
+                };
+                return (idx != u16::MAX).then(|| {
+                    cooking_recipe_from_entry(&DECODED_RECIPES.cooking[usize::from(idx)])
+                });
+            }
+            DECODED_RECIPES
+                .cooking
                 .iter()
                 .find_map(|recipe| match (recipe, &recipe_type) {
                     (CookingRecipeType::Blasting(cooking_recipe), CookingRecipeKind::Blasting)
@@ -1632,15 +1755,10 @@ pub fn build() -> TokenStream {
         /// Recipe IDs are in vanilla format like `"minecraft:iron_ingot_from_smelting_iron_ore"`
         #[must_use]
         pub fn get_recipe_experience(recipe_id: &str) -> Option<f32> {
-            RECIPES_COOKING.iter().find_map(|recipe| {
-                let cooking_recipe = match recipe {
-                    CookingRecipeType::Blasting(r)
-                    | CookingRecipeType::Smelting(r)
-                    | CookingRecipeType::Smoking(r)
-                    | CookingRecipeType::CampfireCooking(r) => r,
-                };
-                (cooking_recipe.recipe_id == recipe_id).then_some(cooking_recipe.experience)
-            })
+            match recipe_id {
+                #(#experience_arms,)*
+                _ => None,
+            }
         }
     }
 }
