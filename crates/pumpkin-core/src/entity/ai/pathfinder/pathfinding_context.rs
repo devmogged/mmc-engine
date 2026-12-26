@@ -233,6 +233,10 @@ impl PathfindingContext {
         }
     }
 
+    pub const fn take_path_type_cache(&mut self) -> Option<PathTypeCache> {
+        self.path_type_cache.take()
+    }
+
     #[must_use]
     pub const fn mob_position(&self) -> Vector3<i32> {
         self.mob_position

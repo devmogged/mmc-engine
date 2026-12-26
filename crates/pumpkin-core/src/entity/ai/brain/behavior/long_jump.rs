@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -5,7 +6,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
@@ -18,9 +19,11 @@ use super::super::memory::{
     types,
 };
 use super::Behavior;
+use crate::entity::ai::pathfinder::BoundedReachability;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
+use crate::world::World;
 
 const LONG_JUMP_TIME_OUT_DURATION: i32 = 100;
 const FIND_JUMP_TRIES: i32 = 20;
@@ -122,9 +125,23 @@ impl Behavior for LongJumpMidJump {
     }
 }
 
+#[derive(Clone, Copy)]
 struct PossibleJump {
     target_pos: BlockPos,
     weight: i32,
+}
+
+enum ReachabilityState {
+    Uncomputed,
+    Unavailable,
+    Ready(BoundedReachability),
+}
+
+struct JumpArcParams {
+    mob_pos: Vector3<f64>,
+    gravity: f64,
+    dimensions: EntityDimensions,
+    max_jump_velocity: f32,
 }
 
 /// Prefers landing on `tag` with chance `chance`, falling back to any other candidate.
@@ -143,7 +160,11 @@ pub struct LongJumpToRandomPos {
     acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
     preferred: Option<PreferredBlock>,
     jump_candidates: Vec<PossibleJump>,
-    not_preferred_jump_candidates: Vec<PossibleJump>,
+    weight_tree: Vec<i32>,
+    total_weight: i32,
+    remaining_candidates: usize,
+    bit_top: usize,
+    not_preferred_jump_candidates: VecDeque<PossibleJump>,
     currently_wanting_preferred_ones: bool,
     initial_position: Option<Vector3<f64>>,
     chosen_jump: Option<Vector3<f64>>,
@@ -171,7 +192,11 @@ impl LongJumpToRandomPos {
             acceptable_landing_spot,
             preferred,
             jump_candidates: Vec::new(),
-            not_preferred_jump_candidates: Vec::new(),
+            weight_tree: Vec::new(),
+            total_weight: 0,
+            remaining_candidates: 0,
+            bit_top: 0,
+            not_preferred_jump_candidates: VecDeque::new(),
             currently_wanting_preferred_ones: false,
             initial_position: None,
             chosen_jump: None,
@@ -180,17 +205,63 @@ impl LongJumpToRandomPos {
         }
     }
 
-    fn take_random_candidate(&mut self, tick: &BrainTick<'_>) -> Option<PossibleJump> {
-        let total_weight: i32 = self.jump_candidates.iter().map(|jump| jump.weight).sum();
-        if total_weight <= 0 {
+    fn rebuild_weight_tree(&mut self) {
+        let len = self.jump_candidates.len();
+        self.remaining_candidates = len;
+        self.weight_tree.clear();
+        self.weight_tree.resize(len + 1, 0);
+        let mut total = 0i32;
+        for (idx, jump) in self.jump_candidates.iter().enumerate() {
+            self.weight_tree[idx + 1] = jump.weight;
+            total += jump.weight;
+        }
+        for i in 1..=len {
+            let parent = i + i.isolate_lowest_one();
+            if parent <= len {
+                self.weight_tree[parent] += self.weight_tree[i];
+            }
+        }
+        self.total_weight = total;
+        self.bit_top = if len == 0 {
+            0
+        } else {
+            1usize << (usize::BITS - 1 - len.leading_zeros())
+        };
+    }
+
+    fn take_candidate_by_selection(&mut self, mut remaining: i32) -> Option<PossibleJump> {
+        if self.total_weight <= 0 || self.remaining_candidates == 0 {
             return None;
         }
-        let mut selection = tick.mob.get_random().random_range(0..total_weight);
-        let index = self.jump_candidates.iter().position(|jump| {
-            selection -= jump.weight;
-            selection < 0
-        })?;
-        Some(self.jump_candidates.remove(index))
+        let mut pos = 0usize;
+        let mut step = self.bit_top;
+        while step != 0 {
+            let next = pos + step;
+            if next < self.weight_tree.len() && self.weight_tree[next] <= remaining {
+                remaining -= self.weight_tree[next];
+                pos = next;
+            }
+            step >>= 1;
+        }
+        let jump = *self.jump_candidates.get(pos)?;
+        let weight = jump.weight;
+        let mut idx = pos + 1;
+        let tree_len = self.weight_tree.len();
+        while idx < tree_len {
+            self.weight_tree[idx] -= weight;
+            idx += idx.isolate_lowest_one();
+        }
+        self.total_weight -= weight;
+        self.remaining_candidates -= 1;
+        Some(jump)
+    }
+
+    fn take_random_candidate(&mut self, tick: &BrainTick<'_>) -> Option<PossibleJump> {
+        if self.total_weight <= 0 || self.remaining_candidates == 0 {
+            return None;
+        }
+        let selection = tick.mob.get_random().random_range(0..self.total_weight);
+        self.take_candidate_by_selection(selection)
     }
 
     fn get_jump_candidate(&mut self, tick: &BrainTick<'_>) -> Option<PossibleJump> {
@@ -202,7 +273,7 @@ impl LongJumpToRandomPos {
         else {
             return self.take_random_candidate(tick);
         };
-        while !self.jump_candidates.is_empty() {
+        while self.remaining_candidates > 0 {
             if let Some(jump) = self.take_random_candidate(tick) {
                 if tick
                     .world
@@ -211,66 +282,137 @@ impl LongJumpToRandomPos {
                 {
                     return Some(jump);
                 }
-                self.not_preferred_jump_candidates.push(jump);
+                self.not_preferred_jump_candidates.push_back(jump);
             }
         }
-        (!self.not_preferred_jump_candidates.is_empty())
-            .then(|| self.not_preferred_jump_candidates.remove(0))
+        self.not_preferred_jump_candidates.pop_front()
     }
 
     fn pick_candidate(&mut self, tick: &mut BrainTick<'_>) {
-        while !self.jump_candidates.is_empty() {
+        let entity = tick.mob.get_entity();
+        let body_pos = entity.block_pos.load();
+        let living = &tick.mob.get_mob_entity().living_entity;
+        let arc_params = JumpArcParams {
+            mob_pos: entity.pos.load(),
+            gravity: tick.mob.get_gravity(),
+            dimensions: entity.get_dimensions(EntityPose::LongJumping),
+            max_jump_velocity: (living.get_attribute_value(&Attributes::JUMP_STRENGTH)
+                * f64::from(self.max_jump_velocity_multiplier))
+                as f32,
+        };
+        let mut reachability = ReachabilityState::Uncomputed;
+        let mut deferred_look_candidates: Vec<BlockPos> = Vec::new();
+
+        while self.remaining_candidates > 0 {
             let Some(jump) = self.get_jump_candidate(tick) else {
                 continue;
             };
             let target_pos = jump.target_pos;
-            let body_pos = tick.mob.get_entity().block_pos.load();
             if (body_pos.0.x == target_pos.0.x && body_pos.0.z == target_pos.0.z)
                 || !(self.acceptable_landing_spot)(tick.mob, target_pos)
             {
                 continue;
             }
-            let Some(jump_vector) =
-                self.calculate_optimal_jump_vector(tick.mob, target_pos.to_centered_f64())
-            else {
+            if matches!(reachability, ReachabilityState::Uncomputed) {
+                reachability = tick
+                    .mob
+                    .get_mob_entity()
+                    .steered()
+                    .navigator()
+                    .compute_bounded_reachability(living, MIN_PATHFIND_DISTANCE_TO_VALID_JUMP)
+                    .map_or(ReachabilityState::Unavailable, ReachabilityState::Ready);
+            }
+            if let ReachabilityState::Ready(cache) = &reachability
+                && cache.is_definitely_reachable(tick.world, target_pos)
+            {
+                deferred_look_candidates.push(target_pos);
+                continue;
+            }
+            let Some(jump_vector) = Self::calculate_optimal_jump_vector(
+                tick.mob,
+                tick.world,
+                &arc_params,
+                target_pos.to_centered_f64(),
+            ) else {
                 continue;
             };
             let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(target_pos));
             tick.state.set(types::LOOK_TARGET, tracker);
-            let living = &tick.mob.get_mob_entity().living_entity;
-            let path = tick
-                .mob
-                .get_mob_entity()
-                .steered()
-                .navigator()
-                .create_path_with_max_length(
-                    living,
-                    target_pos.0.to_f64(),
-                    0,
-                    MIN_PATHFIND_DISTANCE_TO_VALID_JUMP,
-                );
-            if path.is_none_or(|path| !path.can_reach()) {
+            let is_reachable = match &mut reachability {
+                ReachabilityState::Ready(cache) => tick
+                    .mob
+                    .get_mob_entity()
+                    .steered()
+                    .navigator()
+                    .is_reachable_within_cached(
+                        living,
+                        target_pos,
+                        MIN_PATHFIND_DISTANCE_TO_VALID_JUMP,
+                        cache,
+                    ),
+                ReachabilityState::Uncomputed | ReachabilityState::Unavailable => false,
+            };
+            if !is_reachable {
                 self.chosen_jump = Some(jump_vector);
                 self.prepare_jump_start = tick.time;
                 return;
             }
         }
+
+        if let ReachabilityState::Ready(cache) = &mut reachability {
+            Self::restore_last_walkable_look_target(
+                tick,
+                &arc_params,
+                &deferred_look_candidates,
+                cache,
+            );
+        }
+    }
+
+    fn restore_last_walkable_look_target(
+        tick: &mut BrainTick<'_>,
+        arc_params: &JumpArcParams,
+        deferred_look_candidates: &[BlockPos],
+        cache: &mut BoundedReachability,
+    ) {
+        let living = &tick.mob.get_mob_entity().living_entity;
+        for &target_pos in deferred_look_candidates.iter().rev() {
+            if Self::calculate_optimal_jump_vector(
+                tick.mob,
+                tick.world,
+                arc_params,
+                target_pos.to_centered_f64(),
+            )
+            .is_some()
+            {
+                let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(target_pos));
+                tick.state.set(types::LOOK_TARGET, tracker);
+                let _ = tick
+                    .mob
+                    .get_mob_entity()
+                    .steered()
+                    .navigator()
+                    .is_reachable_within_cached(
+                        living,
+                        target_pos,
+                        MIN_PATHFIND_DISTANCE_TO_VALID_JUMP,
+                        cache,
+                    );
+                break;
+            }
+        }
     }
 
     fn calculate_optimal_jump_vector(
-        &self,
         mob: &dyn Mob,
+        world: &World,
+        params: &JumpArcParams,
         target: Vector3<f64>,
     ) -> Option<Vector3<f64>> {
         let mut angles = ALLOWED_ANGLES;
         angles.shuffle(&mut rand::rng());
-        let max_jump_velocity = (mob
-            .get_mob_entity()
-            .living_entity
-            .get_attribute_value(&Attributes::JUMP_STRENGTH)
-            * f64::from(self.max_jump_velocity_multiplier)) as f32;
         angles.into_iter().find_map(|angle| {
-            calculate_jump_vector_for_angle(mob, target, max_jump_velocity, angle, true)
+            calculate_jump_vector_for_angle_in_world(mob, world, params, target, angle, true)
         })
     }
 
@@ -318,7 +460,7 @@ impl Behavior for LongJumpToRandomPos {
         let is_valid = self.initial_position == Some(entity.pos.load())
             && self.find_jump_tries > 0
             && !entity.is_in_water()
-            && (self.chosen_jump.is_some() || !self.jump_candidates.is_empty());
+            && (self.chosen_jump.is_some() || self.remaining_candidates > 0);
         if !is_valid && !tick.state.has_memory_value(types::LONG_JUMP_MID_JUMP.id()) {
             self.set_half_cooldown(tick);
             tick.state.erase(types::LOOK_TARGET.id());
@@ -341,18 +483,15 @@ impl Behavior for LongJumpToRandomPos {
                     if pos == mob_pos {
                         continue;
                     }
-                    let (dx, dy, dz) = (
-                        f64::from(x - mob_pos.0.x),
-                        f64::from(y - mob_pos.0.y),
-                        f64::from(z - mob_pos.0.z),
-                    );
+                    let (dx, dy, dz) = (x - mob_pos.0.x, y - mob_pos.0.y, z - mob_pos.0.z);
                     self.jump_candidates.push(PossibleJump {
                         target_pos: pos,
-                        weight: (dx * dx + dy * dy + dz * dz).ceil() as i32,
+                        weight: dx * dx + dy * dy + dz * dz,
                     });
                 }
             }
         }
+        self.rebuild_weight_tree();
         if let Some(preferred) = &self.preferred {
             self.not_preferred_jump_candidates.clear();
             self.currently_wanting_preferred_ones =
@@ -400,7 +539,7 @@ pub fn default_acceptable_landing_spot(mob: &dyn Mob, target_pos: BlockPos) -> b
     if !world.get_block_state(&target_pos.down()).is_solid_render() {
         return false;
     }
-    let mut context = PathfindingContext::new(entity.block_pos.load().0, world);
+    let mut context = PathfindingContext::without_cache(entity.block_pos.load().0, world);
     let path_type = context.get_land_node_type(target_pos.0);
     mob.get_mob_entity()
         .steered()
@@ -415,9 +554,10 @@ pub fn lands_on_trapdoor(mob: &dyn Mob, target_pos: BlockPos) -> bool {
     let entity = mob.get_entity();
     let world = entity.world.load_full();
     let target_is_air = world.get_block_state(&target_pos).is_air();
-    let mut context = PathfindingContext::new(entity.block_pos.load().0, world);
-    context.get_land_node_type(target_pos.0) == PathType::Trapdoor
-        || (target_is_air && context.get_land_node_type(target_pos.down().0) == PathType::Trapdoor)
+    let context = PathfindingContext::without_cache(entity.block_pos.load().0, world);
+    context.compute_path_type_from_state(target_pos.0) == PathType::Trapdoor
+        || (target_is_air
+            && context.compute_path_type_from_state(target_pos.down().0) == PathType::Trapdoor)
 }
 
 /// Launch velocity reaching `target` at `angle` degrees, if one exists below the cap.
@@ -430,7 +570,25 @@ pub fn calculate_jump_vector_for_angle(
     check_collision: bool,
 ) -> Option<Vector3<f64>> {
     let entity = mob.get_entity();
-    let mob_pos = entity.pos.load();
+    let world = entity.world.load();
+    let params = JumpArcParams {
+        mob_pos: entity.pos.load(),
+        gravity: mob.get_gravity(),
+        dimensions: entity.get_dimensions(EntityPose::LongJumping),
+        max_jump_velocity,
+    };
+    calculate_jump_vector_for_angle_in_world(mob, &world, &params, target, angle, check_collision)
+}
+
+fn calculate_jump_vector_for_angle_in_world(
+    mob: &dyn Mob,
+    world: &World,
+    params: &JumpArcParams,
+    target: Vector3<f64>,
+    angle: i32,
+    check_collision: bool,
+) -> Option<Vector3<f64>> {
+    let mob_pos = params.mob_pos;
     let direction_plane =
         Vector3::new(target.x - mob_pos.x, 0.0, target.z - mob_pos.z).normalize() * 0.5;
     let direction = target - direction_plane - mob_pos;
@@ -439,7 +597,7 @@ pub fn calculate_jump_vector_for_angle(
     let r2 = direction.x * direction.x + direction.z * direction.z;
     let r = r2.sqrt();
     let y = direction.y;
-    let g = mob.get_gravity();
+    let g = params.gravity;
     let sin2ang = f64::from(2.0 * angrad).sin();
     let cosangsqr = f64::from(angrad).cos().powi(2);
     let sinangrad = f64::from(angrad).sin();
@@ -451,14 +609,13 @@ pub fn calculate_jump_vector_for_angle(
         return None;
     }
     let v0 = v0sqr.sqrt();
-    if v0 > f64::from(max_jump_velocity) {
+    if v0 > f64::from(params.max_jump_velocity) {
         return None;
     }
     let v0r = v0 * cosangrad;
     let v0y = v0 * sinangrad;
     if check_collision {
         let samples = (r / v0r).ceil() as i32 * 2;
-        let dimensions = entity.get_dimensions(EntityPose::LongJumping);
         let mut ri = 0.0;
         let mut previous: Option<Vector3<f64>> = None;
         for _ in 0..samples - 1 {
@@ -471,7 +628,7 @@ pub fn calculate_jump_vector_for_angle(
                 mob_pos.z + ri * sin_xz_ang,
             );
             if let Some(previous) = previous
-                && !is_clear_transition(mob, &dimensions, previous, sample)
+                && !is_clear_transition(mob, world, &params.dimensions, previous, sample)
             {
                 return None;
             }
@@ -483,7 +640,8 @@ pub fn calculate_jump_vector_for_angle(
 
 fn is_clear_transition(
     mob: &dyn Mob,
-    dimensions: &pumpkin_util::math::boundingbox::EntityDimensions,
+    world: &World,
+    dimensions: &EntityDimensions,
     from: Vector3<f64>,
     to: Vector3<f64>,
 ) -> bool {
@@ -491,7 +649,6 @@ fn is_clear_transition(
     let min_dimension = f64::from(dimensions.width.min(dimensions.height));
     let checks = (direction.length() / min_dimension).ceil() as i32;
     let step = direction.normalize() * (min_dimension * f64::from(0.9f32));
-    let world = mob.get_entity().world.load();
     let mut next = from;
     for i in 0..checks {
         next = if i == checks - 1 { to } else { next + step };
@@ -501,4 +658,202 @@ fn is_clear_transition(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Weak};
+
+    use arc_swap::ArcSwap;
+    use pumpkin_config::world::LevelConfig;
+    use pumpkin_data::{
+        Block, dimension::Dimension, entity::EntityType, environment_attribute::Activity,
+    };
+    use pumpkin_util::{
+        math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+        world_seed::Seed,
+    };
+    use pumpkin_world::{chunk::ChunkData, level::Level, world::BlockFlags, world_info::LevelData};
+
+    use super::*;
+    use crate::block::registry::default_registry;
+    use crate::entity::ai::brain::{Brain, activity::ActivityData, behavior::Timed};
+    use crate::entity::passive::goat::GoatEntity;
+    use crate::entity::{Entity, EntityBase};
+
+    fn fixture_world(folder: &tempfile::TempDir) -> Arc<World> {
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD.clone(),
+        );
+        let world = World::load(
+            level,
+            Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
+            Dimension::OVERWORLD.clone(),
+            default_registry(),
+            Weak::new(),
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        world
+    }
+
+    #[test]
+    fn fenwick_weighted_selection_matches_linear_removal_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut behavior = LongJumpToRandomPos::new(
+            (40, 40),
+            2,
+            2,
+            1.5,
+            |_| Sound::EntityGoatLongJump,
+            default_acceptable_landing_spot,
+            None,
+        );
+        let mut reference = Vec::with_capacity(60);
+        for i in 0..60i32 {
+            let jump = PossibleJump {
+                target_pos: BlockPos::new(i, 64, -i),
+                weight: (i % 17) + 1,
+            };
+            behavior.jump_candidates.push(jump);
+            reference.push(jump);
+        }
+        behavior.rebuild_weight_tree();
+
+        let mut state: u64 = 0x517c_c1b7_2722_0a95;
+        while !reference.is_empty() {
+            let total: i32 = reference.iter().map(|jump| jump.weight).sum();
+            assert_eq!(behavior.total_weight, total);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let selection = ((state >> 33) as i32).rem_euclid(total);
+
+            let mut rem = selection;
+            let idx = reference
+                .iter()
+                .position(|jump| {
+                    rem -= jump.weight;
+                    rem < 0
+                })
+                .ok_or("selection within total weight")?;
+            let expected = reference.remove(idx);
+            let actual = behavior
+                .take_candidate_by_selection(selection)
+                .ok_or("fenwick draw failed")?;
+            assert_eq!(actual.target_pos, expected.target_pos);
+            assert_eq!(actual.weight, expected.weight);
+        }
+        assert_eq!(behavior.remaining_candidates, 0);
+        assert_eq!(behavior.total_weight, 0);
+        assert!(behavior.take_candidate_by_selection(0).is_none());
+        Ok(())
+    }
+
+    fn install_goat_long_jump_brain(goat: &GoatEntity, width: i32) {
+        let mut brain = Brain::default();
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![Box::new(Timed::new(LongJumpToRandomPos::new(
+                (40, 40),
+                2,
+                width,
+                3.571_428_8,
+                |_| Sound::EntityGoatLongJump,
+                default_acceptable_landing_spot,
+                None,
+            )))],
+        ));
+        brain.register_memory(types::LOOK_TARGET.id());
+        brain.register_memory(types::LONG_JUMP_COOLDOWN_TICKS.id());
+        brain.register_memory(types::LONG_JUMP_MID_JUMP.id());
+        goat.mob_entity.set_brain(brain);
+    }
+
+    #[tokio::test]
+    async fn long_jump_skips_walkable_flat_ground_and_jumps_across_gap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let flat_world = fixture_world(&folder);
+        let stone = Block::STONE.default_state.id;
+        for x in 2..=13 {
+            for z in 2..=13 {
+                flat_world.set_block_state(&BlockPos::new(x, 63, z), stone, BlockFlags::empty());
+            }
+        }
+        let goat = GoatEntity::new(Entity::new(
+            flat_world.clone(),
+            Vector3::new(7.5, 64.0, 7.5),
+            &EntityType::GOAT,
+        ));
+        goat.get_entity().on_ground.store(true, Relaxed);
+        flat_world.add_entity_silent(goat.clone());
+
+        flat_world.set_block_state(
+            &BlockPos::new(3, 64, 3),
+            Block::OAK_TRAPDOOR.default_state.id,
+            BlockFlags::empty(),
+        );
+        flat_world.set_block_state(
+            &BlockPos::new(4, 64, 3),
+            Block::LILY_PAD.default_state.id,
+            BlockFlags::empty(),
+        );
+        assert!(lands_on_trapdoor(goat.as_ref(), BlockPos::new(3, 64, 3)));
+        assert!(lands_on_trapdoor(goat.as_ref(), BlockPos::new(3, 65, 3)));
+        assert!(lands_on_trapdoor(goat.as_ref(), BlockPos::new(4, 64, 3)));
+        assert!(!lands_on_trapdoor(goat.as_ref(), BlockPos::new(7, 64, 7)));
+        flat_world.set_block_state(
+            &BlockPos::new(3, 64, 3),
+            Block::AIR.default_state.id,
+            BlockFlags::empty(),
+        );
+        flat_world.set_block_state(
+            &BlockPos::new(4, 64, 3),
+            Block::AIR.default_state.id,
+            BlockFlags::empty(),
+        );
+
+        install_goat_long_jump_brain(&goat, 3);
+        goat.mob_entity.tick_brain(goat.as_ref());
+        goat.mob_entity.with_brain(goat.as_ref(), |brain| {
+            assert!(brain.get(types::LOOK_TARGET).is_some());
+            assert!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS).is_none());
+        });
+        goat.mob_entity.tick_brain(goat.as_ref());
+        goat.mob_entity.with_brain(goat.as_ref(), |brain| {
+            assert!(brain.get(types::LOOK_TARGET).is_none());
+            assert_eq!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS), Some(&20));
+        });
+
+        let gap_folder = tempfile::tempdir()?;
+        let gap_world = fixture_world(&gap_folder);
+        gap_world.set_block_state(&BlockPos::new(7, 63, 7), stone, BlockFlags::empty());
+        gap_world.set_block_state(&BlockPos::new(10, 63, 7), stone, BlockFlags::empty());
+        let jumper = GoatEntity::new(Entity::new(
+            gap_world.clone(),
+            Vector3::new(7.5, 64.0, 7.5),
+            &EntityType::GOAT,
+        ));
+        jumper.get_entity().on_ground.store(true, Relaxed);
+        gap_world.add_entity_silent(jumper.clone());
+
+        install_goat_long_jump_brain(&jumper, 4);
+        jumper.mob_entity.tick_brain(jumper.as_ref());
+        jumper.mob_entity.tick_brain(jumper.as_ref());
+        jumper.mob_entity.with_brain(jumper.as_ref(), |brain| {
+            let look = brain
+                .get(types::LOOK_TARGET)
+                .map(|tracker| tracker.current_block_position());
+            assert_eq!(look, Some(BlockPos::new(10, 64, 7)));
+            assert!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS).is_none());
+        });
+        Ok(())
+    }
 }
