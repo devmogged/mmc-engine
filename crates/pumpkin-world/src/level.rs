@@ -234,6 +234,9 @@ pub struct Level {
     entity_saver: Arc<EntitySaver>,
     // Orders activation, snapshots and ordinary region writes with durable checkpoints.
     entity_checkpoint_gate: tokio::sync::Mutex<()>,
+    // Separate, test-only admission barrier: never lend the real checkpoint gate.
+    #[cfg(feature = "checkpoint-test-control")]
+    periodic_entity_flush_admission: tokio::sync::Mutex<()>,
 
     world_gen: ArcSwapOption<WorldGenerator>,
     world_gen_init: Mutex<Option<WorldGenInit>>,
@@ -524,6 +527,8 @@ impl Level {
             chunk_saver,
             entity_saver,
             entity_checkpoint_gate: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "checkpoint-test-control")]
+            periodic_entity_flush_admission: tokio::sync::Mutex::new(()),
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
@@ -816,8 +821,19 @@ impl Level {
     /// Writes region files whose saved chunks have waited long enough.
     pub async fn flush_due_regions(&self) {
         self.chunk_saver.flush_due().await;
+        #[cfg(feature = "checkpoint-test-control")]
+        let _periodic_admission = self.periodic_entity_flush_admission.lock().await;
         let _gate = self.lock_entity_checkpoint().await;
         self.entity_saver.flush_due().await;
+    }
+
+    /// Wait for any in-flight periodic entity flush and prevent later ones until
+    /// the returned guard is dropped. Does not acquire the entity checkpoint.
+    /// Release before awaiting the scheduler, manual flush or world shutdown.
+    #[cfg(feature = "checkpoint-test-control")]
+    #[doc(hidden)]
+    pub async fn pause_periodic_entity_flush_for_test(&self) -> MutexGuard<'_, ()> {
+        self.periodic_entity_flush_admission.lock().await
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
