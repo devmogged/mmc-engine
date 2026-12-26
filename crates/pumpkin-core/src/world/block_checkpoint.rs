@@ -69,6 +69,7 @@ pub struct BlockCellCheckpoint<'a> {
     position: BlockPos,
     transition: Option<(BlockStateId, BlockStateId)>,
     allow_mounted_capture: bool,
+    allow_mounted_campfire_release: bool,
     mounted_inventory: Option<MountedInventoryCapture>,
     jukebox: Option<JukeboxCheckpoint>,
     campfire: Option<CampfireCheckpoint>,
@@ -249,25 +250,28 @@ impl World {
         positions: &[BlockPos],
         operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
     ) -> Option<(T, Vec<BlockCellChange>)> {
-        self.with_block_checkpoints_inner(positions, false, operation)
+        self.with_block_checkpoints_inner(positions, false, false, operation)
     }
 
-    /// Cell fence for marked carts collecting an exact native inventory. Keep
-    /// ordinary inventory ticks excluded through the completed decision.
-    pub fn with_mounted_capture_checkpoints<T>(
+    /// Cell fence for marked carts collecting an exact native inventory or
+    /// releasing an exact native Campfire. Keep native ticks excluded through
+    /// the completed decision; ordinary cart releases still use the normal fence.
+    pub fn with_mounted_cargo_checkpoints<T>(
         &self,
         _entity_gate: &tokio::sync::MutexGuard<'_, ()>,
         positions: &[BlockPos],
+        capture: bool,
         operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
     ) -> Option<(T, Vec<BlockCellChange>)> {
         let _ticks = self.try_block_entity_tick_checkpoint()?;
-        self.with_block_checkpoints_inner(positions, true, operation)
+        self.with_block_checkpoints_inner(positions, capture, !capture, operation)
     }
 
     fn with_block_checkpoints_inner<T>(
         &self,
         positions: &[BlockPos],
         allow_mounted_capture: bool,
+        allow_mounted_campfire_release: bool,
         operation: impl FnOnce(&mut [BlockCellCheckpoint<'_>]) -> T,
     ) -> Option<(T, Vec<BlockCellChange>)> {
         if positions.is_empty()
@@ -298,6 +302,7 @@ impl World {
                 position,
                 transition: None,
                 allow_mounted_capture,
+                allow_mounted_campfire_release,
                 mounted_inventory: None,
                 jukebox: None,
                 campfire: None,
@@ -465,6 +470,7 @@ impl World {
                         position,
                         transition: None,
                         allow_mounted_capture: false,
+                        allow_mounted_campfire_release: false,
                         mounted_inventory: None,
                         jukebox: None,
                         campfire: None,
@@ -512,6 +518,32 @@ fn valid_entity(state: BlockStateId, pos: BlockPos, entity: Option<&NbtCompound>
     )
 }
 
+// Marked native cart cargo is dry-only. Generic Campfire waterlogging uses
+// its existing exact checkpoint and does not pass through this narrower gate.
+fn valid_mounted_campfire_image(
+    state: BlockStateId,
+    position: BlockPos,
+    image: &NbtCompound,
+) -> bool {
+    CampfireBlockEntity::is_campfire(state)
+        && !state.is_waterlogged()
+        && CampfireBlockEntity::valid_waterlogging_image(state, position, image)
+}
+
+fn valid_mounted_campfire_release(
+    allowed: bool,
+    expected: &BlockCellSnapshot,
+    state: BlockStateId,
+    position: BlockPos,
+    entity: Option<&NbtCompound>,
+) -> bool {
+    allowed
+        && expected.incarnation == 0
+        && expected.entity.is_none()
+        && expected.state != state
+        && entity.is_some_and(|tag| valid_mounted_campfire_image(state, position, tag))
+}
+
 impl BlockCellCheckpoint<'_> {
     pub(crate) fn state(&self) -> Option<BlockStateId> {
         let (_, relative) = self.position.chunk_and_chunk_relative_position();
@@ -549,10 +581,12 @@ impl BlockCellCheckpoint<'_> {
                 .map_or(0, ContentBlockEntity::incarnation);
             (incarnation, Some(block_entity_nbt(live.as_ref())))
         });
-        let admitted_campfire = self.campfire.is_some()
-            && entity.as_ref().is_some_and(|tag| {
-                CampfireBlockEntity::valid_waterlogging_image(state, self.position, tag)
-            });
+        let admitted_campfire = entity.as_ref().is_some_and(|tag| {
+            (self.campfire.is_some()
+                && CampfireBlockEntity::valid_waterlogging_image(state, self.position, tag))
+                || ((self.mounted_inventory.is_some() || self.allow_mounted_campfire_release)
+                    && valid_mounted_campfire_image(state, self.position, tag))
+        });
         if records.get(&self.position) != entity.as_ref()
             || !(admitted_campfire || valid_entity(state, self.position, entity.as_ref()))
         {
@@ -576,10 +610,20 @@ impl BlockCellCheckpoint<'_> {
             return None;
         }
         let block = Block::from_state_id(expected.state);
+        let campfire = CampfireBlockEntity::is_campfire(expected.state);
         let admitted = if block == &Block::BARREL {
             !BarrelLikeProperties::from_state_id(expected.state).open
         } else {
-            block == &Block::DISPENSER || block == &Block::DROPPER
+            campfire || block == &Block::DISPENSER || block == &Block::DROPPER
+        };
+        let valid = if campfire {
+            valid_mounted_campfire_image(expected.state, self.position, image)
+        } else {
+            crate::block::entities::valid_journaled_vanilla_entity(
+                expected.state,
+                self.position,
+                image,
+            )
         };
         if !self.allow_mounted_capture
             || self.mounted_inventory.is_some()
@@ -591,11 +635,7 @@ impl BlockCellCheckpoint<'_> {
                 .world
                 .custom_block_entity_data
                 .contains_key(&self.position)
-            || !crate::block::entities::valid_journaled_vanilla_entity(
-                expected.state,
-                self.position,
-                image,
-            )
+            || !valid
         {
             return None;
         }
@@ -612,11 +652,16 @@ impl BlockCellCheckpoint<'_> {
             return None;
         }
         if let Some(saved) = records.get(&self.position) {
-            // Delayed native slot dirtiness is the only representational
-            // difference allowed; don't discard private or deferred metadata.
+            // Only the existing native slot dirtiness, or elapsed cooking
+            // progress for Campfire as in pin_campfire, can lag a live image.
+            // Never discard private metadata or substitute cooked/pending items.
             let mut synced = saved.clone();
-            synced.child_tags.remove("Items");
-            synced.put("Items", image.get("Items")?.clone());
+            if campfire {
+                synced.put("CookingTimes", image.get("CookingTimes")?.clone());
+            } else {
+                synced.child_tags.remove("Items");
+                synced.put("Items", image.get("Items")?.clone());
+            }
             if &synced != image {
                 return None;
             }
@@ -628,6 +673,12 @@ impl BlockCellCheckpoint<'_> {
                     .downcast_ref::<BarrelBlockEntity>()?
                     .try_reserve_mounted_capture(image)?,
             )
+        } else if campfire {
+            entity.downcast_ref::<CampfireBlockEntity>()?;
+            if block_entity_nbt(original.as_ref()) != *image {
+                return None;
+            }
+            None
         } else {
             if block == &Block::DISPENSER {
                 entity
@@ -888,8 +939,17 @@ impl BlockCellCheckpoint<'_> {
             .as_ref()
             .is_some_and(|plan| plan.state == state && Some(&plan.image) == entity);
         let campfire_edit = self.admits_campfire(expected, state, entity);
+        let mounted_campfire_release = valid_mounted_campfire_release(
+            self.allow_mounted_campfire_release,
+            expected,
+            state,
+            self.position,
+            entity,
+        );
         self.snapshot().as_ref() == Some(expected)
-            && (campfire_edit || valid_entity(state, self.position, entity))
+            && (campfire_edit
+                || mounted_campfire_release
+                || valid_entity(state, self.position, entity))
             && (self.campfire.is_none() || campfire_edit)
             && (self.mounted_inventory.is_none() || mounted_inventory_removal)
             && (self.jukebox.is_none() || jukebox_change)
@@ -1030,5 +1090,68 @@ impl BlockCellCheckpoint<'_> {
         }
         self.chunk.mark_dirty(true);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Block, BlockCellSnapshot, BlockPos, BlockStateId, CampfireBlockEntity, ItemStack,
+        block_entity_nbt, valid_entity, valid_mounted_campfire_image,
+        valid_mounted_campfire_release,
+    };
+    use pumpkin_data::item::Item;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn mounted_campfire_release_does_not_widen_ordinary_native_admission() -> Result<(), &'static str> {
+        let pos = BlockPos::new(2, 70, 4);
+        let campfire = CampfireBlockEntity::new(pos);
+        let beef = Item::from_registry_key("minecraft:beef").ok_or("beef")?;
+        *campfire.items[2].lock().map_err(|_| "cooking slot")? = ItemStack::new(1, beef);
+        campfire.cooking_times[2].store(17, Ordering::Relaxed);
+        campfire.cooking_total_times[2].store(600, Ordering::Relaxed);
+        let image = block_entity_nbt(&campfire);
+        let state = Block::CAMPFIRE.default_state.id;
+        let mut prior = BlockCellSnapshot {
+            state: BlockStateId::AIR,
+            incarnation: 0,
+            entity: None,
+        };
+        assert!(!valid_entity(state, pos, Some(&image)));
+        assert!(!valid_mounted_campfire_release(false, &prior, state, pos, Some(&image)));
+        assert!(valid_mounted_campfire_release(true, &prior, state, pos, Some(&image)));
+        assert!(valid_mounted_campfire_release(
+            true,
+            &prior,
+            Block::SOUL_CAMPFIRE.default_state.id,
+            pos,
+            Some(&image),
+        ));
+        for dry in [state, Block::SOUL_CAMPFIRE.default_state.id] {
+            let wet = CampfireBlockEntity::waterlogged_state(dry).ok_or("wet campfire state")?;
+            assert!(wet.is_waterlogged());
+            assert!(CampfireBlockEntity::valid_waterlogging_image(wet, pos, &image));
+            assert!(valid_mounted_campfire_image(dry, pos, &image));
+            assert!(!valid_mounted_campfire_image(wet, pos, &image));
+            assert!(!valid_mounted_campfire_release(true, &prior, wet, pos, Some(&image)));
+        }
+        assert!(!valid_mounted_campfire_release(
+            true,
+            &prior,
+            state,
+            BlockPos::new(3, 70, 4),
+            Some(&image),
+        ));
+        assert!(!valid_mounted_campfire_release(true, &prior, state, pos, None));
+        prior.incarnation = 1;
+        assert!(!valid_mounted_campfire_release(true, &prior, state, pos, Some(&image)));
+        prior.incarnation = 0;
+        prior.state = state;
+        assert!(!valid_mounted_campfire_release(true, &prior, state, pos, Some(&image)));
+        prior.state = BlockStateId::AIR;
+        prior.entity = Some(image.clone());
+        assert!(!valid_mounted_campfire_release(true, &prior, state, pos, Some(&image)));
+        Ok(())
     }
 }
