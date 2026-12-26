@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{
     Arc, RwLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
@@ -111,6 +111,7 @@ pub struct DynamicRegistryManager {
     base_registries: HashMap<String, Arc<DynamicRegistry>>,
     base_synced_order: Vec<String>,
     freeze_worldgen_registries: AtomicBool,
+    revision: AtomicU64,
 }
 
 impl Default for DynamicRegistryManager {
@@ -141,9 +142,15 @@ impl DynamicRegistryManager {
             base_registries: registries.clone(),
             base_synced_order: synced_order.clone(),
             freeze_worldgen_registries: AtomicBool::new(false),
+            revision: AtomicU64::new(0),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
         }
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     pub fn freeze_worldgen_registries(&self) {
@@ -223,6 +230,7 @@ impl DynamicRegistryManager {
             }
         }
         Self::publish_jukebox_songs(&reg_guard);
+        self.revision.fetch_add(1, Ordering::Release);
     }
 
     fn publish_jukebox_songs(registries: &HashMap<String, Arc<DynamicRegistry>>) {
