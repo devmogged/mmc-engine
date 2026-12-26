@@ -2008,8 +2008,20 @@ impl Registry {
     pub fn add_flower_pot(&mut self, name: &str, plant: &str) -> io::Result<()> {
         let pot = self
             .block(name)
-            .filter(|block| block.states.len() == 1)
-            .ok_or_else(|| invalid("flower pot must be a registered single-state block"))?;
+            .filter(|block| !block.states.is_empty())
+            .ok_or_else(|| invalid("flower pot must be a registered block with states"))?;
+        if pot.states.len() > 1
+            && !pot.states.iter().all(|state| {
+                self.state(state.id.as_u32()).is_some_and(|entry| {
+                    entry.physical_state.to_block() == &Block::POTTED_POPPY
+                        && entry.entity.is_none()
+                })
+            })
+        {
+            return Err(invalid(
+                "multi-state flower pot must share the native pot template",
+            ));
+        }
         let item = Item::from_registry_key(plant)
             .or_else(|| self.item_names.get(plant).copied())
             .filter(|item| item.id != Item::AIR.id)
