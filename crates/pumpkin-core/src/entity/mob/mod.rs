@@ -329,7 +329,7 @@ impl SteeredMob<'_> {
 pub(crate) struct MobCold {
     pub(crate) pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
     pub(crate) pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
-    pub(crate) sleeping_pos: std::sync::Mutex<Option<BlockPos>>,
+    sleeping_pos: std::sync::Mutex<Option<sleep::ActiveBed>>,
     pub(crate) pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     // A registered logical pet need not use a vanilla tamable carrier.
     pub(crate) logical_pet: AtomicCell<Option<(Uuid, bool)>>,

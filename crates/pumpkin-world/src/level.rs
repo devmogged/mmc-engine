@@ -61,9 +61,52 @@ pub(crate) type BeforeChunkUnload = dyn Fn(&ChunkData) + Send + Sync;
 /// reader. The lock also orders publication and save-queue admission with the
 /// reader's initial and final live-map checks. No lock is held across I/O.
 #[derive(Default)]
-pub(crate) struct SnapshotEpochs(Mutex<FxHashMap<Vector2<i32>, (usize, u64)>>);
+pub(crate) struct SnapshotEpochs(
+    Mutex<FxHashMap<Vector2<i32>, (usize, u64)>>,
+    // Separate lock: a live reader may consult admission while holding the public-map shard.
+    // The snapshot transition lock deliberately takes that shard in the opposite order.
+    Mutex<FxHashMap<Vector2<i32>, usize>>,
+);
+
+#[must_use = "keep the position closed until the old public map entry has been removed"]
+pub(crate) struct EvictingChunk<'a> {
+    epochs: &'a SnapshotEpochs,
+    pos: Vector2<i32>,
+}
+
+impl Drop for EvictingChunk<'_> {
+    fn drop(&mut self) {
+        let mut retiring = self
+            .epochs
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = retiring.get_mut(&self.pos) {
+            *count -= 1;
+            if *count == 0 {
+                retiring.remove(&self.pos);
+            }
+        }
+    }
+}
 
 impl SnapshotEpochs {
+    pub(crate) fn begin_eviction(&self, pos: Vector2<i32>) -> EvictingChunk<'_> {
+        let mut retiring = self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *retiring.entry(pos).or_default() += 1;
+        EvictingChunk { epochs: self, pos }
+    }
+
+    fn eviction_in_progress(&self, pos: Vector2<i32>) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&pos)
+    }
+
     pub(crate) fn transition<R>(&self, pos: Vector2<i32>, change: impl FnOnce() -> R) -> R {
         let mut epochs = self
             .0
@@ -1951,6 +1994,12 @@ impl Level {
         Some(positions)
     }
 
+    /// Admission fence for transient state changes that must not begin after the live
+    /// block-entity snapshot. Call inside the matching `read_chunk_sync` map guard.
+    pub fn chunk_eviction_in_progress(&self, pos: &Vector2<i32>) -> bool {
+        self.snapshot_epochs.eviction_in_progress(*pos)
+    }
+
     pub fn read_chunk_sync<R, F: FnOnce(&SyncChunk) -> R>(
         &self,
         coordinates: &Vector2<i32>,
@@ -2165,5 +2214,61 @@ impl Level {
             chunk.fluid_ticks.is_scheduled(*block_pos, fluid)
         })
         .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod transient_admission_tests {
+    use super::*;
+
+    #[test]
+    fn late_cell_writes_refuse_the_pre_unpublish_gap_then_allow_a_new_public_chunk() {
+        let epochs = SnapshotEpochs::default();
+        let pos = Vector2::new(4, -7);
+        let public = dashmap::DashMap::new();
+        let original = ChunkData::empty_sync(pos.x, pos.y);
+        let old = pumpkin_data::Block::AIR.default_state.id;
+        let changed = pumpkin_data::Block::STONE.default_state.id;
+        public.insert(pos, Arc::clone(&original));
+        let claim = || {
+            let live = public.get(&pos)?;
+            live.set_block_absolute_y_if(1, 72, 1, changed, |s| {
+                s == old && !epochs.eviction_in_progress(pos)
+            })
+        };
+        let lease = epochs.begin_eviction(pos);
+        // The old terrain is still public, as it is between pre-unload callback and removal.
+        assert!(claim().is_none());
+        assert_eq!(original.section.get_block_absolute_y(1, 72, 1), Some(old));
+        // A fallback publisher must not reopen the position before the original
+        // removal finishes, even if it installs another concrete chunk allocation.
+        let replacement = ChunkData::empty_sync(pos.x, pos.y);
+        epochs.transition(pos, || public.insert(pos, Arc::clone(&replacement)));
+        assert!(claim().is_none());
+        epochs.transition(pos, || public.remove(&pos));
+        drop(lease);
+        assert!(claim().is_none()); // an uncached old handle cannot start a world write
+        epochs.transition(pos, || public.insert(pos, Arc::clone(&replacement)));
+        assert_eq!(claim(), Some(old));
+        assert_eq!(
+            replacement.section.get_block_absolute_y(1, 72, 1),
+            Some(changed)
+        );
+        assert_eq!(original.section.get_block_absolute_y(1, 72, 1), Some(old));
+    }
+
+    #[test]
+    fn exact_position_remains_fenced_through_overlapping_departures() {
+        let epochs = SnapshotEpochs::default();
+        let departing = Vector2::new(4, -7);
+        let neighboring = Vector2::new(5, -7);
+        let first = epochs.begin_eviction(departing);
+        assert!(epochs.eviction_in_progress(departing));
+        assert!(!epochs.eviction_in_progress(neighboring));
+        let second = epochs.begin_eviction(departing);
+        drop(first);
+        assert!(epochs.eviction_in_progress(departing));
+        drop(second);
+        assert!(!epochs.eviction_in_progress(departing));
     }
 }
