@@ -7404,7 +7404,7 @@ mod fall_distance_tests {
     fn final_downward_segment_counts_in_a_ten_block_fall() {
         // Reproduction: the last airborne sample was y=150.33293275542408,
         // followed by an on-ground sample at y=150.
-        let airborne_y = 150.332_932_755_424_08_f64;
+        let airborne_y = 150.332_932_755_424_08f64;
         let accumulated = 160.0 - airborne_y;
         let landed = fall_distance_after_move(accumulated, 150.0 - airborne_y, false);
         assert!((landed - 10.0).abs() < 1.0e-6);
@@ -7416,15 +7416,15 @@ mod fall_distance_tests {
     fn only_downward_movement_accumulates_and_rounds_like_airborne_motion() {
         assert_eq!(
             fall_distance_after_move(0.0, -0.25, false).to_bits(),
-            0.25_f64.to_bits()
+            0.25f64.to_bits()
         );
         for delta in [0.0, 0.5, f64::NAN] {
             assert_eq!(
                 fall_distance_after_move(2.0, delta, false).to_bits(),
-                2.0_f64.to_bits()
+                2.0f64.to_bits()
             );
         }
-        let dy = -0.332_932_755_424_08_f64;
+        let dy = -0.332_932_755_424_08f64;
         assert_eq!(
             fall_distance_after_move(3.0, dy, false).to_bits(),
             (3.0 - f64::from(dy as f32)).to_bits()
@@ -7433,7 +7433,7 @@ mod fall_distance_tests {
 
     #[test]
     fn protected_landing_does_not_add_a_segment_or_manufacture_a_positive_distance() {
-        for accumulated in [0.0_f64, 8.5] {
+        for accumulated in [0.0f64, 8.5] {
             assert_eq!(
                 fall_distance_after_move(accumulated, -0.25, true).to_bits(),
                 accumulated.to_bits()
