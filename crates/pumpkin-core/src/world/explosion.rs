@@ -59,10 +59,14 @@ pub fn install_explosion_start_permission(permission: ExplosionStartPermission) 
     EXPLOSION_START_PERMISSION.set(permission).is_ok()
 }
 
-pub(super) fn start_permitted(world: &World, blast: &Explosion<'_>) -> bool {
+pub(super) fn start_permitted(
+    world: &World,
+    center: Vector3<f64>,
+    direct: Option<&dyn EntityBase>,
+) -> bool {
     EXPLOSION_START_PERMISSION
         .get()
-        .is_none_or(|permission| permission(world, blast.center(), blast.source()))
+        .is_none_or(|permission| permission(world, center, direct))
 }
 
 /// Snapshot additional block resistance once before each explosion ray march.
@@ -1827,7 +1831,8 @@ impl QueuedExplosion {
                 positions,
             } => {
                 if *next == 0 {
-                    if !world.allow_explosion(&blast) {
+                    // Durable requests record damage credit, not necessarily the direct actor.
+                    if !world.allow_explosion(&blast, None) {
                         return true;
                     }
                     world.emit_game_event(

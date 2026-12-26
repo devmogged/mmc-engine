@@ -8132,13 +8132,27 @@ impl World {
     }
 
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
-        if self.allow_explosion(explosion) {
+        self.run_checked_explosion(explosion, explosion.source());
+    }
+
+    /// Run a blast whose stored source is for attribution, not proof of a direct actor.
+    /// Damage, plugin event source and per-block handling retain their original attribution.
+    pub fn run_attributed_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+        self.run_checked_explosion(explosion, None);
+    }
+
+    fn run_checked_explosion(
+        self: &Arc<Self>,
+        explosion: &Explosion<'_>,
+        direct: Option<&dyn EntityBase>,
+    ) {
+        if self.allow_explosion(explosion, direct) {
             let block_count = explosion.explode(self);
             self.send_explosion(explosion, block_count);
         }
     }
 
-    fn allow_explosion(&self, explosion: &Explosion<'_>) -> bool {
+    fn allow_explosion(&self, explosion: &Explosion<'_>, direct: Option<&dyn EntityBase>) -> bool {
         let position = explosion.center();
         let power = explosion.power();
         let mut event = crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
@@ -8151,7 +8165,7 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        !event.cancelled && explosion::start_permitted(self, explosion)
+        !event.cancelled && explosion::start_permitted(self, position, direct)
     }
 
     fn send_explosion(&self, explosion: &Explosion<'_>, block_count: u32) {
