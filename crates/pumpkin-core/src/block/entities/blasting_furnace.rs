@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering},
     },
 };
 
@@ -27,8 +27,8 @@ pub struct BlastingFurnaceBlockEntity {
 
     pub cooking_time_spent: AtomicU16,
     pub cooking_total_time: AtomicU16,
-    pub lit_time_remaining: AtomicU16,
-    pub lit_total_time: AtomicU16,
+    pub lit_time_remaining: AtomicU32,
+    pub lit_total_time: AtomicU32,
 
     pub items: RwLock<[ItemStack; Self::INVENTORY_SIZE]>,
 
@@ -52,8 +52,8 @@ impl BlastingFurnaceBlockEntity {
             items: RwLock::new(from_fn(|_| ItemStack::EMPTY.clone())),
             cooking_total_time: AtomicU16::new(0),
             cooking_time_spent: AtomicU16::new(0),
-            lit_total_time: AtomicU16::new(0),
-            lit_time_remaining: AtomicU16::new(0),
+            lit_total_time: AtomicU32::new(0),
+            lit_time_remaining: AtomicU32::new(0),
             recipes_used: super::furnace_like_block_entity::RecipesUsedSlot::new(),
             cooking_preference: super::furnace_like_block_entity::CookingPreference::default(),
             metadata: super::ContainerMetadata::default(),

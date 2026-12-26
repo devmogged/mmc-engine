@@ -118,6 +118,29 @@ impl CookingPreference {
     }
 }
 
+// The native fuel provider accepts a positive signed Int. Keep the historical
+// unsigned Short image for old saves and use a precise Int for a longer burn.
+pub(crate) fn read_lit_counter(nbt: &pumpkin_nbt::compound::NbtCompound, name: &str) -> u32 {
+    use pumpkin_nbt::tag::NbtTag;
+    match nbt.get(name) {
+        Some(NbtTag::Short(value)) => u32::from(*value as u16),
+        Some(NbtTag::Int(value)) => (*value).max(0) as u32,
+        _ => 0,
+    }
+}
+
+pub(crate) fn write_lit_counter(
+    nbt: &mut pumpkin_nbt::compound::NbtCompound,
+    name: &str,
+    value: u32,
+) {
+    if let Ok(legacy) = u16::try_from(value) {
+        nbt.put_short(name, legacy as i16);
+    } else {
+        nbt.put_int(name, value.min(i32::MAX as u32) as i32);
+    }
+}
+
 /// Trait for extracting smelting experience from cooking block entities.
 pub trait CookingBlockEntityBase:
     Sync + Send + Inventory + PropertyDelegate + BlockEntity + Clearable
@@ -178,12 +201,14 @@ macro_rules! impl_cooking_block_entity_base {
                 self.cooking_total_time.load(Ordering::Relaxed)
             }
 
+            // Keep the existing narrow WASM/Host query contract. Native
+            // ticking, persistence and properties use the full counters.
             fn get_lit_time_remaining(&self) -> u16 {
-                self.lit_time_remaining.load(Ordering::Relaxed)
+                u16::try_from(self.lit_time_remaining_full()).unwrap_or(u16::MAX)
             }
 
             fn get_lit_total_time(&self) -> u16 {
-                self.lit_total_time.load(Ordering::Relaxed)
+                u16::try_from(self.lit_total_time_full()).unwrap_or(u16::MAX)
             }
 
             fn get_input_item(&self) -> ItemStack {
@@ -219,16 +244,15 @@ macro_rules! impl_cooking_block_entity_base {
             }
 
             fn set_lit_time_remaining(&self, remaining_time: u16) {
-                self.lit_time_remaining
-                    .store(remaining_time, Ordering::Relaxed);
+                self.set_lit_time_remaining_full(u32::from(remaining_time));
             }
 
             fn set_lit_total_time(&self, total_time: u16) {
-                self.lit_total_time.store(total_time, Ordering::Relaxed);
+                self.set_lit_total_time_full(u32::from(total_time));
             }
 
             fn is_burning(&self) -> bool {
-                self.get_lit_time_remaining() > 0
+                self.lit_time_remaining_full() > 0
             }
 
             fn add_recipe_used(&self, recipe: &$crate::server::recipe::CookingRecipe) {
@@ -394,6 +418,24 @@ macro_rules! impl_cooking_block_entity_base {
         }
 
         impl $struct_name {
+            fn lit_time_remaining_full(&self) -> u32 {
+                self.lit_time_remaining.load(Ordering::Relaxed)
+            }
+
+            fn lit_total_time_full(&self) -> u32 {
+                self.lit_total_time.load(Ordering::Relaxed)
+            }
+
+            fn set_lit_time_remaining_full(&self, ticks: u32) {
+                self.lit_time_remaining
+                    .store(ticks.min(i32::MAX as u32), Ordering::Relaxed);
+            }
+
+            fn set_lit_total_time_full(&self, ticks: u32) {
+                self.lit_total_time
+                    .store(ticks.min(i32::MAX as u32), Ordering::Relaxed);
+            }
+
             fn apply_cooking_choice(&self, choice: $crate::server::recipe::CookingRecipe, keep_progress: bool) {
                 let mut preference = self.cooking_preference.write();
                 if preference.as_deref() != Some(choice.id.as_ref()) {
@@ -418,8 +460,8 @@ macro_rules! impl_property_delegate_for_cooking {
         impl $crate::block::entities::PropertyDelegate for $struct_name {
             fn get_property(&self, index: i32) -> i32 {
                 match index {
-                    0 => self.get_lit_time_remaining() as i32,
-                    1 => self.get_lit_total_time() as i32,
+                    0 => self.lit_time_remaining_full() as i32,
+                    1 => self.lit_total_time_full() as i32,
                     2 => self.get_cooking_time_spent() as i32,
                     3 => self.get_cooking_total_time() as i32,
                     _ => 0,
@@ -427,12 +469,11 @@ macro_rules! impl_property_delegate_for_cooking {
             }
 
             fn set_property(&self, index: i32, value: i32) {
-                let value = value as u16;
                 match index {
-                    0 => self.set_lit_time_remaining(value),
-                    1 => self.set_lit_total_time(value),
-                    2 => self.set_cooking_time_spent(value),
-                    3 => self.set_cooking_total_time(value),
+                    0 => self.set_lit_time_remaining_full(value.max(0) as u32),
+                    1 => self.set_lit_total_time_full(value.max(0) as u32),
+                    2 => self.set_cooking_time_spent(value as u16),
+                    3 => self.set_cooking_total_time(value as u16),
                     _ => {}
                 }
             }
@@ -709,8 +750,8 @@ macro_rules! impl_block_entity_for_cooking {
             ) {
                 nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
                 nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(nbt, "lit_total_time", self.lit_total_time_full());
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(nbt, "lit_time_remaining", self.lit_time_remaining_full());
                 if let Some(recipes) = recipes
                     && !recipes.is_empty()
                 {
@@ -784,18 +825,18 @@ macro_rules! impl_block_entity_for_cooking {
                             let mut burn_event = $crate::plugin::api::events::inventory::furnace_burn::FurnaceBurnEvent::new(
                                 self.position,
                                 bottom_item.item.registry_key.to_string(),
-                                adjusted_fuel_ticks as u32,
+                                adjusted_fuel_ticks,
                             );
                             burn_event = server.plugin_manager.fire_blocking(&server, burn_event);
                             if burn_event.cancelled {
                                 burn_cancelled = true;
                             } else {
-                                burn_ticks = burn_event.burn_time as u16;
+                                burn_ticks = burn_event.burn_time;
                             }
                         }
                         if !burn_cancelled {
-                            self.set_lit_time_remaining(burn_ticks);
-                            self.set_lit_total_time(burn_ticks);
+                            self.set_lit_time_remaining_full(burn_ticks);
+                            self.set_lit_total_time_full(burn_ticks);
 
                             if self.is_burning() {
                                 is_dirty = true;
@@ -934,13 +975,11 @@ macro_rules! impl_block_entity_for_cooking {
                     nbt.get_short("cooking_time_spent")
                         .map_or(0, |cooking_time_spent| cooking_time_spent as u16),
                 );
-                let lit_total_time = AtomicU16::new(
-                    nbt.get_short("lit_total_time")
-                        .map_or(0, |lit_total_time| lit_total_time as u16),
+                let lit_total_time = AtomicU32::new(
+                    $crate::block::entities::furnace_like_block_entity::read_lit_counter(nbt, "lit_total_time"),
                 );
-                let lit_time_remaining = AtomicU16::new(
-                    nbt.get_short("lit_time_remaining")
-                        .map_or(0, |lit_time_remaining| lit_time_remaining as u16),
+                let lit_time_remaining = AtomicU32::new(
+                    $crate::block::entities::furnace_like_block_entity::read_lit_counter(nbt, "lit_time_remaining"),
                 );
                 // Load RecipesUsed from NBT (vanilla format: map of recipe ID -> craft count)
                 let mut recipes_used_map = HashMap::new();
@@ -1089,8 +1128,8 @@ macro_rules! impl_block_entity_for_cooking {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
                 nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
                 nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(&mut nbt, "lit_total_time", self.lit_total_time_full());
+                $crate::block::entities::furnace_like_block_entity::write_lit_counter(&mut nbt, "lit_time_remaining", self.lit_time_remaining_full());
 
                 if let Some(lock) = self.recipes_used.get()
                     && let Ok(recipes) = lock.lock()
@@ -1177,4 +1216,61 @@ pub fn build_furnace_actor(
         .put_short("CookTime", cook_time as i16)
         .put_short("StoredXPInt", stored_xp.clamp(0, i16::MAX as i32) as i16)
         .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::math::position::BlockPos;
+
+    fn roundtrip_lit_counters<T: CookingBlockEntityBase>() -> Result<(), &'static str> {
+        let position = BlockPos::new(0, 64, 0);
+        let mut legacy = NbtCompound::new();
+        legacy.put_short("lit_total_time", -7936);
+        legacy.put_short("lit_time_remaining", -7937);
+        let furnace = T::from_nbt(&legacy, position);
+        assert_eq!(furnace.get_lit_total_time(), 57_600);
+        assert_eq!(furnace.get_lit_time_remaining(), 57_599);
+
+        for (total, remaining) in [
+            (57_600, 57_599),
+            (65_536, 65_535),
+            (i32::MAX, i32::MAX - 201),
+        ] {
+            furnace.set_property(1, total);
+            furnace.set_property(0, remaining);
+            assert_eq!(furnace.get_property(1), total);
+            assert_eq!(furnace.get_property(0), remaining);
+            assert!(furnace.is_burning());
+            assert_eq!(
+                furnace.get_lit_total_time(),
+                u16::try_from(total).unwrap_or(u16::MAX)
+            );
+
+            let mut saved = NbtCompound::new();
+            furnace.write_nbt(&mut saved);
+            let visible = furnace.chunk_data_nbt().ok_or("missing chunk projection")?;
+            for nbt in [&saved, &visible] {
+                let expected = |value: i32| match u16::try_from(value) {
+                    Ok(legacy) => NbtTag::Short(legacy as i16),
+                    Err(_) => NbtTag::Int(value),
+                };
+                assert_eq!(nbt.get("lit_total_time"), Some(&expected(total)));
+                assert_eq!(nbt.get("lit_time_remaining"), Some(&expected(remaining)));
+            }
+            let restored = T::from_nbt(&saved, position);
+            assert_eq!(restored.get_property(1), total);
+            assert_eq!(restored.get_property(0), remaining);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_lit_counters_preserve_native_and_legacy_save_images() -> Result<(), &'static str> {
+        roundtrip_lit_counters::<FurnaceBlockEntity>()?;
+        roundtrip_lit_counters::<SmokerBlockEntity>()?;
+        roundtrip_lit_counters::<BlastingFurnaceBlockEntity>()?;
+        Ok(())
+    }
 }
