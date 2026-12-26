@@ -70,6 +70,26 @@ pub const fn player_screen_equipment_slot(screen_slot: usize) -> Option<Equipmen
         _ => None,
     }
 }
+
+// A protocol index alone is not an owned equipment slot in another menu.
+// The actual live (or paid trial) inventory and its native mapping must agree.
+fn player_swap_source_equipment(
+    window_type: Option<WindowType>,
+    screen_slot: usize,
+    source: &dyn Slot,
+    inventory: &Arc<PlayerInventory>,
+) -> Option<EquipmentSlot> {
+    if window_type.is_some() {
+        return None;
+    }
+    let equipment = player_screen_equipment_slot(screen_slot)?;
+    if inventory.equipment_slots.get(&source.get_index()) != Some(&equipment) {
+        return None;
+    }
+    let owner: Arc<dyn Inventory> = inventory.clone();
+    Arc::ptr_eq(&source.get_inventory(), &owner).then_some(equipment)
+}
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::{any::Any, collections::HashMap, sync::Arc};
@@ -1834,6 +1854,20 @@ pub trait ScreenHandler: Send + Sync {
             let source_stack = source_slot.get_cloned_stack();
             let can_put = self.get_behaviour().can_put_in_slot(slot_index as usize);
             let can_grab = self.get_behaviour().can_grab_from_slot(slot_index as usize);
+            let source_equipment = player_swap_source_equipment(
+                self.window_type(),
+                slot_index as usize,
+                source_slot.as_ref(),
+                &player_inventory,
+            )
+            .map(|slot| (slot, source_stack.clone()));
+            let offhand_before = (button as usize == PlayerInventory::OFF_HAND_SLOT
+                && player_inventory.equipment_slots.get(&PlayerInventory::OFF_HAND_SLOT)
+                    == Some(&EquipmentSlot::OFF_HAND)
+                && source_equipment
+                    .as_ref()
+                    .is_none_or(|(slot, _)| *slot != EquipmentSlot::OFF_HAND))
+            .then(|| button_stack.clone());
 
             if !button_stack.is_empty() || !source_stack.is_empty() {
                 if button_stack.is_empty() {
@@ -1875,6 +1909,22 @@ pub trait ScreenHandler: Send + Sync {
                         source_slot.set_stack(button_stack);
                         source_slot.on_take_item_with_effects(player, &source_stack, effects);
                     }
+                }
+            }
+
+            // Number-key swaps write stacks without equip callbacks. Notify
+            // from the actual changed postimage, using the existing staged
+            // effect path for trials; an unchanged or rejected swap is silent.
+            if let Some((slot, before)) = source_equipment {
+                let after = source_slot.get_cloned_stack();
+                if !before.are_equal(&after) {
+                    effects.equipment(player, &slot, &after);
+                }
+            }
+            if let Some(before) = offhand_before {
+                let after = player_inventory.get_stack(PlayerInventory::OFF_HAND_SLOT);
+                if !before.are_equal(&after) {
+                    effects.equipment(player, &EquipmentSlot::OFF_HAND, &after);
                 }
             }
         }

@@ -725,7 +725,11 @@ impl ScreenHandler for PlayerScreenHandler {
 #[cfg(test)]
 mod ordinary_projection_tests {
     use super::*;
-    use crate::{entity_equipment::EntityEquipment, sync_handler::SyncHandler};
+    use crate::{
+        entity_equipment::EntityEquipment,
+        screen_handler::SlotClickEffect,
+        sync_handler::SyncHandler,
+    };
     use pumpkin_data::{item::Item, sound::Sound, statistic::StatisticCategory};
     use pumpkin_protocol::{
         ClientPacket, ServerPacket,
@@ -750,6 +754,7 @@ mod ordinary_projection_tests {
         inventory: Arc<PlayerInventory>,
         frames: Mutex<Vec<Frame>>,
         incremental: AtomicUsize,
+        equipment: Mutex<Vec<(EquipmentSlot, ItemStack)>>,
     }
 
     impl InventoryPlayer for Capture {
@@ -820,7 +825,12 @@ mod ordinary_projection_tests {
         }
         fn enqueue_slot_set_packet(&self, _packet: &CSetPlayerInventory) {}
         fn enqueue_set_held_item_packet(&self, _packet: &CSetSelectedSlot) {}
-        fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, _stack: &ItemStack) {}
+        fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
+            self.equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((slot.clone(), stack.clone()));
+        }
         fn award_experience(&self, _amount: i32) {}
         fn increment_stat(&self, _category: StatisticCategory, _id: i32, _amount: i32) {}
         fn play_block_sound(&self, _sound: Sound, _pitch: f32) {}
@@ -855,6 +865,7 @@ mod ordinary_projection_tests {
             inventory: inventory.clone(),
             frames: Mutex::new(Vec::new()),
             incremental: AtomicUsize::new(0),
+            equipment: Mutex::new(Vec::new()),
         });
         let sync = Arc::new(SyncHandler::new());
         sync.store_player(player.clone());
@@ -892,5 +903,166 @@ mod ordinary_projection_tests {
         assert!(frame.cursor.are_equal(&carried));
         assert!(inventory.get_slot(38).is_empty());
         assert!(inventory.get_slot(0).are_equal(&shell));
+    }
+
+    fn equipment_inventory() -> Arc<PlayerInventory> {
+        Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(
+                [
+                    (36, EquipmentSlot::FEET),
+                    (37, EquipmentSlot::LEGS),
+                    (38, EquipmentSlot::CHEST),
+                    (39, EquipmentSlot::HEAD),
+                    (40, EquipmentSlot::OFF_HAND),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        ))
+    }
+
+    fn equipment_capture(inventory: &Arc<PlayerInventory>) -> Capture {
+        Capture {
+            inventory: inventory.clone(),
+            frames: Mutex::new(Vec::new()),
+            incremental: AtomicUsize::new(0),
+            equipment: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_equipment(player: &Capture) -> Vec<(EquipmentSlot, ItemStack)> {
+        std::mem::take(
+            &mut *player
+                .equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    #[test]
+    fn number_swap_notifies_only_changed_owned_equipment() {
+        let inventory = equipment_inventory();
+        let player = equipment_capture(&inventory);
+        let mut screen = PlayerScreenHandler::new(&inventory, None, 0, None);
+        let mut helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        helmet.set_damage(7);
+        let mut other = ItemStack::new(1, &Item::GOLDEN_HELMET);
+        other.set_damage(3);
+        let paper = ItemStack::new(1, &Item::PAPER);
+        let emerald = ItemStack::new(3, &Item::EMERALD);
+        inventory.set_slot(39, helmet.clone());
+
+        // The actual ordinary number key removes head equipment into the
+        // empty hotbar. The precise empty HEAD notice must already exist.
+        screen.on_slot_click(5, 0, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(39).is_empty());
+        assert!(inventory.get_slot(0).are_equal(&helmet));
+        let notices = take_equipment(&player);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, EquipmentSlot::HEAD);
+        assert!(notices[0].1.is_empty());
+
+        screen.on_slot_click(5, 0, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(39).are_equal(&helmet));
+        assert!(inventory.get_slot(0).is_empty());
+        let notices = take_equipment(&player);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, EquipmentSlot::HEAD);
+        assert!(notices[0].1.are_equal(&helmet));
+
+        // Non-armor on the button still refuses without any speculative notice.
+        inventory.set_slot(0, paper.clone());
+        screen.on_slot_click(5, 0, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(39).are_equal(&helmet));
+        assert!(inventory.get_slot(0).are_equal(&paper));
+        assert!(take_equipment(&player).is_empty());
+
+        // Button 40 can change both real equipment slots; each once and exact.
+        inventory.set_slot(40, other.clone());
+        screen.on_slot_click(5, 40, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(39).are_equal(&other));
+        assert!(inventory.get_slot(40).are_equal(&helmet));
+        let notices = take_equipment(&player);
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].0, EquipmentSlot::HEAD);
+        assert!(notices[0].1.are_equal(&other));
+        assert_eq!(notices[1].0, EquipmentSlot::OFF_HAND);
+        assert!(notices[1].1.are_equal(&helmet));
+
+        screen.on_slot_click(45, 0, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(40).are_equal(&paper));
+        assert!(inventory.get_slot(0).are_equal(&helmet));
+        let notices = take_equipment(&player);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, EquipmentSlot::OFF_HAND);
+        assert!(notices[0].1.are_equal(&paper));
+
+        inventory.set_slot(1, emerald.clone());
+        screen.on_slot_click(37, 40, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(40).are_equal(&emerald));
+        assert!(inventory.get_slot(1).are_equal(&paper));
+        let notices = take_equipment(&player);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].0, EquipmentSlot::OFF_HAND);
+        assert!(notices[0].1.are_equal(&emerald));
+
+        screen.on_slot_click(45, 40, SlotActionType::Swap, &player);
+        assert!(inventory.get_slot(40).are_equal(&emerald));
+        assert!(take_equipment(&player).is_empty());
+    }
+
+    #[test]
+    fn number_swap_distinguishes_foreign_slots_and_deferred_trials() {
+        let live = equipment_inventory();
+        let trial = equipment_inventory();
+        let foreign = equipment_inventory();
+        let player = equipment_capture(&live);
+        let live_helmet = ItemStack::new(1, &Item::GOLDEN_HELMET);
+        let mut trial_helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        trial_helmet.set_damage(5);
+        live.set_slot(39, live_helmet.clone());
+        trial.set_slot(39, trial_helmet.clone());
+        foreign.set_slot(39, trial_helmet.clone());
+
+        let mut screen = PlayerScreenHandler::new(&trial, None, 0, None);
+        let mut effects = Vec::new();
+        screen.on_slot_click_with_effects(
+            5,
+            0,
+            SlotActionType::Swap,
+            &player,
+            &mut SlotClickEffects::Staged {
+                inventory: &trial,
+                effects: &mut effects,
+            },
+        );
+        assert!(trial.get_slot(39).is_empty());
+        assert!(trial.get_slot(0).are_equal(&trial_helmet));
+        assert!(live.get_slot(39).are_equal(&live_helmet));
+        assert!(live.get_slot(0).is_empty());
+        assert!(take_equipment(&player).is_empty());
+        assert_eq!(effects.len(), 1);
+        assert!(matches!(
+            &effects[0],
+            SlotClickEffect::Equipment(slot, stack)
+                if *slot == EquipmentSlot::HEAD && stack.is_empty()
+        ));
+        // Refusing the trial drops its effects, not the live equipment.
+        drop(effects);
+
+        // Even a deliberately colliding protocol index and equipment index
+        // do not make some other inventory the player's native head slot.
+        let mut screen = PlayerScreenHandler::new(&live, None, 0, None);
+        screen.get_behaviour_mut().slots[5] = Arc::new(ArmorSlot::new(
+            foreign.clone(),
+            39,
+            EquipmentSlot::HEAD,
+        ));
+        screen.on_slot_click(5, 0, SlotActionType::Swap, &player);
+        assert!(live.get_slot(39).are_equal(&live_helmet));
+        assert!(foreign.get_slot(39).is_empty());
+        assert!(live.get_slot(0).are_equal(&trial_helmet));
+        assert!(take_equipment(&player).is_empty());
     }
 }
