@@ -6264,6 +6264,28 @@ impl Entity {
         }
     }
 
+    /// Rebase actual tracking peers after a live absolute placement. New viewers
+    /// receive normal spawn placement; detached/loading entities do not publish.
+    pub(crate) fn sync_live_placement_to_trackers(&self, world: &World) -> bool {
+        if self.is_removed()
+            || !std::ptr::eq(self.world.load_full().as_ref(), world)
+            || world
+                .get_entity_by_id(self.entity_id)
+                .is_none_or(|live| !std::ptr::eq(live.get_entity(), self))
+        {
+            return false;
+        }
+        let Some(tracked) = world
+            .entity_tracker
+            .get_tracked_entity(self.entity_id)
+            .filter(|entry| std::ptr::eq(entry.entity.get_entity(), self))
+        else {
+            return false;
+        };
+        tracked.sync_teleport_position(world);
+        true
+    }
+
     pub fn teleport(
         &self,
         position: Vector3<f64>,
@@ -6280,6 +6302,16 @@ impl Entity {
         if let Some(pitch) = pitch {
             self.set_pitch(pitch);
         }
+        // An existing viewer may be watching the old chunk, not the destination.
+        // Absolute sync must reach actual tracked viewers and clear delta prediction.
+        if self.sync_live_placement_to_trackers(world) {
+            if let Some(yaw) = yaw {
+                self.last_sent_head_yaw
+                    .store((yaw * 256.0 / 360.0).rem_euclid(256.0) as u8, Relaxed);
+            }
+            return;
+        }
+        // Preserve the original fallback when no current tracked entry exists.
         // Update cache so we don't send rubberbanding deltas
         self.last_sent_pos.store(position);
         // TODO: use `pumpkin_util::math::pack_degrees`.

@@ -238,6 +238,27 @@ impl DataAccessor for EntityDataAccessor {
             return Err(ERROR_ENTITY_INVALID.create_without_context());
         }
         self.entity.read_nbt_non_mut(tag);
+        // A full nonplayer entity data update rewrites the placement sent-cache
+        // when it contains valid Pos or Rotation, even if the values are unchanged.
+        // Match read_placement_nbt's finite/clamped admission, after the whole
+        // live command read: never hook detached construction or cold load.
+        let rebased_position = tag.get_list("Pos").is_some_and(|pos| {
+            pos.len() >= 3
+                && pos.iter()
+                    .take(3)
+                    .all(|axis| !axis.extract_double().unwrap_or(0.0).is_nan())
+        });
+        let rebased_rotation = tag.get_list("Rotation").is_some_and(|rotation| {
+            rotation.len() >= 2
+                && rotation.iter()
+                    .take(2)
+                    .all(|axis| axis.extract_float().unwrap_or(0.0).is_finite())
+        });
+        if rebased_position || rebased_rotation {
+            let entity = self.entity.get_entity();
+            let world = entity.world.load_full();
+            entity.sync_live_placement_to_trackers(&world);
+        }
         Ok(())
     }
 
