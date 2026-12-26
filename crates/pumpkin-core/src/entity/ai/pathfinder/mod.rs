@@ -11,6 +11,7 @@ use crate::entity::ai::pathfinder::node::Node;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::pathfinder::node_evaluator::{BaseNodeEvaluator, MobData, NodeEvaluator};
 use crate::entity::ai::pathfinder::path::Path;
+use crate::entity::ai::pathfinder::path_type_cache::PathTypeCache;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::ai::pathfinder::swim_node_evaluator::SwimNodeEvaluator;
 use crate::entity::ai::pathfinder::walk_node_evaluator::WalkNodeEvaluator;
@@ -312,6 +313,97 @@ impl PathFinder {
         }
     }
 
+    fn find_reachable_within(
+        &self,
+        evaluator: &mut EvaluatorKind,
+        max_path_length: f32,
+        max_visited_nodes_multiplier: f32,
+    ) -> Option<(FxHashSet<BlockPos>, bool)> {
+        let mut scratch_guard = PathSearchScratchGuard::acquire();
+        let scratch = scratch_guard.get_mut();
+        let open_set = &mut scratch.open_set;
+        let neighbors_buf = &mut scratch.neighbors_buf;
+
+        let mut from = evaluator.get_start()?;
+        from.g = 0.0;
+        from.h = 0.0;
+        from.f = 0.0;
+        from.walked_dist = 0.0;
+        from.came_from = None;
+        from.closed = false;
+        from.heap_idx = -1;
+
+        let base = evaluator.base_mut();
+        let from_idx = base.get_node_index(from.pos);
+        base.nodes_arena[from_idx as usize] = from;
+        open_set.insert(from_idx, &mut base.nodes_arena);
+
+        let mut count = 0usize;
+        let max_visited_nodes_adjusted =
+            (self.max_visited_nodes as f32 * max_visited_nodes_multiplier) as usize;
+        let mut reachable = FxHashSet::default();
+        let mut saw_positive_malus = from.cost_malus > 0.0;
+        let mut exhausted = true;
+
+        while !open_set.is_empty() {
+            count += 1;
+            if count >= max_visited_nodes_adjusted {
+                exhausted = false;
+                break;
+            }
+
+            let current = {
+                let nodes = &mut evaluator.base_mut().nodes_arena;
+                let Some(cur_idx) = open_set.pop(nodes) else {
+                    break;
+                };
+                let cur = &mut nodes[cur_idx as usize];
+                cur.closed = true;
+                *cur
+            };
+            reachable.insert(current.pos);
+
+            if current.distance_to_node(&from) < max_path_length {
+                neighbors_buf.clear();
+                evaluator.get_neighbors(&current, neighbors_buf);
+
+                let base = evaluator.base_mut();
+                for neighbor in neighbors_buf.drain(..) {
+                    let n_idx = base.get_node_index(neighbor.pos);
+                    let n = &mut base.nodes_arena[n_idx as usize];
+                    if n.closed {
+                        continue;
+                    }
+                    if n.cost_malus > 0.0 {
+                        saw_positive_malus = true;
+                    }
+                    let distance = current.distance_to_node(n);
+                    let walked_dist = current.walked_dist + distance;
+                    let tentative_g = current.g + distance + n.cost_malus;
+
+                    let in_open = n.in_open_set();
+                    let is_better = !in_open || tentative_g < n.g;
+
+                    if walked_dist < max_path_length && is_better {
+                        n.walked_dist = walked_dist;
+                        n.came_from = Some(current.pos.0);
+                        n.g = tentative_g;
+                        n.h = 0.0;
+                        n.f = tentative_g;
+
+                        if in_open {
+                            open_set.update(n_idx, &mut base.nodes_arena);
+                        } else {
+                            open_set.insert(n_idx, &mut base.nodes_arena);
+                        }
+                    }
+                }
+            }
+        }
+
+        Some((reachable, exhausted && !saw_positive_malus))
+    }
+
     fn reconstruct_path(
         closest: &Node,
         target: BlockPos,
@@ -550,6 +642,22 @@ pub trait PathNavigationTrait: Send + Sync {
         reach_range: i32,
         max_path_length: f32,
     ) -> Option<Path>;
+    /// Computes single-source bounded reachability within `max_path_length` blocks for repeated
+    /// queries from the same position within one tick.
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability>;
+    /// Checks whether `target` is reachable within `max_path_length` blocks using a
+    /// [`BoundedReachability`] snapshot from the same tick.
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool;
     fn recompute_path(&mut self, entity: &LivingEntity);
     fn should_recompute_path(&self, entity: &LivingEntity, position: BlockPos) -> bool;
     fn set_avoid_sun(&mut self, avoid_sun: bool);
@@ -574,6 +682,37 @@ pub trait PathNavigationTrait: Send + Sync {
 
     fn is_stable_destination(&self, world: &World, pos: &BlockPos) -> bool {
         world.get_block_state(&pos.down()).is_solid_render()
+    }
+}
+
+/// Single-source bounded reachability snapshot within `max_path_length` blocks.
+pub struct BoundedReachability {
+    reachable: FxHashSet<BlockPos>,
+    complete: bool,
+    walk_surface_snap: bool,
+    active_path_override: Option<(BlockPos, bool)>,
+    path_type_cache: Option<PathTypeCache>,
+}
+
+impl BoundedReachability {
+    /// Returns `true` when `target` is proven walkable within the bounded radius without
+    /// requiring a per-target A* search.
+    #[must_use]
+    pub fn is_definitely_reachable(&self, world: &World, target: BlockPos) -> bool {
+        if !self.complete {
+            return false;
+        }
+        let surface = if self.walk_surface_snap {
+            PathNavigation::find_surface_position(world, target)
+        } else {
+            target
+        };
+        if let Some((active_target, can_reach)) = self.active_path_override
+            && active_target == surface
+        {
+            return can_reach;
+        }
+        self.reachable.contains(&surface)
     }
 }
 
@@ -825,7 +964,123 @@ impl PathNavigation {
         path
     }
 
+    pub fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        let world = entity.entity.world.load_full();
+        if entity.entity.pos.load().y < f64::from(world.get_bottom_y())
+            || !self.can_update_path(entity)
+        {
+            return None;
+        }
+
+        self.path_length_override = Some(max_path_length);
+        self.prepare_evaluator_with_cache(entity, None);
+
+        let effective_max_length = self.mob_max_follow_range(entity);
+        let finder = self.path_finder.get_or_insert_with(|| {
+            Box::new(PathFinder::new(
+                (entity.get_attribute_base(&Attributes::FOLLOW_RANGE)
+                    * f64::from(MAX_VISITED_NODES_MULTIPLIER))
+                .floor() as usize,
+            ))
+        });
+        if self.update_pathfinder_max_visited_nodes {
+            finder.set_max_visited_nodes(
+                (effective_max_length * MAX_VISITED_NODES_MULTIPLIER).floor() as usize,
+            );
+            self.update_pathfinder_max_visited_nodes = false;
+        }
+        let result = finder.find_reachable_within(
+            &mut self.evaluator,
+            effective_max_length,
+            self.max_visited_nodes_multiplier,
+        );
+        let path_type_cache = self
+            .evaluator
+            .base_mut()
+            .context
+            .as_deref_mut()
+            .and_then(PathfindingContext::take_path_type_cache);
+        self.evaluator.done();
+        if let Some(on_done) = self.on_pathfinding_done {
+            on_done(entity, self);
+        }
+        self.path_length_override = None;
+
+        let (reachable, complete) = result?;
+        let walk_surface_snap = matches!(self.evaluator, EvaluatorKind::Walk(_))
+            && !self.can_path_to_targets_below_surface;
+        let active_path_override = self.target_pos.and_then(|target| {
+            self.path
+                .as_ref()
+                .filter(|path| !path.is_done())
+                .map(|path| (target, path.can_reach()))
+        });
+        Some(BoundedReachability {
+            reachable,
+            complete,
+            walk_surface_snap,
+            active_path_override,
+            path_type_cache,
+        })
+    }
+
+    pub fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        let world = entity.entity.world.load_full();
+        let surface = if cache.walk_surface_snap {
+            Self::find_surface_position(&world, target)
+        } else {
+            target
+        };
+        if self.target_pos == Some(surface)
+            && let Some(path) = &self.path
+            && !path.is_done()
+        {
+            return path.can_reach();
+        }
+        if cache.complete {
+            self.target_pos = Some(surface);
+            self.reach_range = 0;
+            self.reset_stuck_timeout();
+            return cache.reachable.contains(&surface);
+        }
+
+        self.path_length_override = Some(max_path_length);
+        let (path, returned_cache) = self.compute_path_to_targets_inner(
+            entity,
+            &[surface],
+            0,
+            cache.path_type_cache.take(),
+            true,
+        );
+        cache.path_type_cache = returned_cache;
+        self.path_length_override = None;
+        if let Some(path) = &path {
+            self.target_pos = Some(path.get_target());
+            self.reach_range = 0;
+            self.reset_stuck_timeout();
+        }
+        path.is_some_and(|path| path.can_reach())
+    }
+
     fn prepare_evaluator(&mut self, entity: &LivingEntity) -> (uuid::Uuid, u64) {
+        self.prepare_evaluator_with_cache(entity, None)
+    }
+
+    fn prepare_evaluator_with_cache(
+        &mut self,
+        entity: &LivingEntity,
+        cached_path_types: Option<PathTypeCache>,
+    ) -> (uuid::Uuid, u64) {
         if let Some(on_start) = self.on_pathfinding_start {
             on_start(entity, self);
         }
@@ -836,7 +1091,11 @@ impl PathNavigation {
             world.navigation_change_sequence.load(Ordering::Acquire),
         );
         let mut mob_data = MobData::from_entity(entity, &world);
-        let context = PathfindingContext::new(BlockPos::floored_v(mob_data.position).0, world);
+        let mob_block = BlockPos::floored_v(mob_data.position).0;
+        let context = match cached_path_types {
+            Some(cache) => PathfindingContext::with_cache(mob_block, world, cache),
+            None => PathfindingContext::new(mob_block, world),
+        };
         mob_data.can_swim = self.can_float;
 
         mob_data.set_pathfinding_malus(PathType::DangerFire, 16.0);
@@ -916,7 +1175,19 @@ impl PathNavigation {
         targets: &[BlockPos],
         reach_range: i32,
     ) -> Option<Path> {
-        let world_change = self.prepare_evaluator(entity);
+        self.compute_path_to_targets_inner(entity, targets, reach_range, None, false)
+            .0
+    }
+
+    fn compute_path_to_targets_inner(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+        cached_path_types: Option<PathTypeCache>,
+        retain_cache: bool,
+    ) -> (Option<Path>, Option<PathTypeCache>) {
+        let world_change = self.prepare_evaluator_with_cache(entity, cached_path_types);
 
         let max_path_length = self.mob_max_follow_range(entity);
         // Vanilla sizes the search from the base follow range until the first update request.
@@ -941,6 +1212,15 @@ impl PathNavigation {
             reach_range,
             self.max_visited_nodes_multiplier,
         );
+        let returned_cache = if retain_cache {
+            self.evaluator
+                .base_mut()
+                .context
+                .as_deref_mut()
+                .and_then(PathfindingContext::take_path_type_cache)
+        } else {
+            None
+        };
         self.evaluator.done();
         if let Some(on_done) = self.on_pathfinding_done {
             on_done(entity, self);
@@ -948,7 +1228,7 @@ impl PathNavigation {
         if let Some(path) = &mut path {
             path.world_change = Some(world_change);
         }
-        path
+        (path, returned_cache)
     }
 
     fn can_update_path(&self, entity: &LivingEntity) -> bool {
@@ -1577,6 +1857,26 @@ impl PathNavigationTrait for GroundPathNavigation {
             .create_path_with_max_length(entity, destination, reach_range, max_path_length)
     }
 
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        self.inner
+            .compute_bounded_reachability(entity, max_path_length)
+    }
+
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        self.inner
+            .is_reachable_within_cached(entity, target, max_path_length, cache)
+    }
+
     fn create_path_to_targets(
         &mut self,
         entity: &LivingEntity,
@@ -1895,6 +2195,26 @@ impl PathNavigationTrait for FlyingPathNavigation {
     ) -> Option<Path> {
         self.inner
             .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        self.inner
+            .compute_bounded_reachability(entity, max_path_length)
+    }
+
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        self.inner
+            .is_reachable_within_cached(entity, target, max_path_length, cache)
     }
 
     fn create_path_to_targets(
@@ -2241,6 +2561,26 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
             .create_path_with_max_length(entity, destination, reach_range, max_path_length)
     }
 
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        self.inner
+            .compute_bounded_reachability(entity, max_path_length)
+    }
+
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        self.inner
+            .is_reachable_within_cached(entity, target, max_path_length, cache)
+    }
+
     fn create_path_to_targets(
         &mut self,
         entity: &LivingEntity,
@@ -2516,6 +2856,26 @@ impl PathNavigationTrait for WallClimberNavigation {
     ) -> Option<Path> {
         self.inner
             .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        self.inner
+            .compute_bounded_reachability(entity, max_path_length)
+    }
+
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        self.inner
+            .is_reachable_within_cached(entity, target, max_path_length, cache)
     }
 
     fn create_path_to_targets(
@@ -2844,6 +3204,26 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
     ) -> Option<Path> {
         self.inner
             .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn compute_bounded_reachability(
+        &mut self,
+        entity: &LivingEntity,
+        max_path_length: f32,
+    ) -> Option<BoundedReachability> {
+        self.inner
+            .compute_bounded_reachability(entity, max_path_length)
+    }
+
+    fn is_reachable_within_cached(
+        &mut self,
+        entity: &LivingEntity,
+        target: BlockPos,
+        max_path_length: f32,
+        cache: &mut BoundedReachability,
+    ) -> bool {
+        self.inner
+            .is_reachable_within_cached(entity, target, max_path_length, cache)
     }
 
     fn create_path_to_targets(
