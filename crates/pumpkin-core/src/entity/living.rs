@@ -604,19 +604,19 @@ impl EffectParticle {
             (effect.effect_type == effect_type).then_some(particle)
         });
 
-        match own_particle {
-            Some(particle) => Self {
-                particle_id: VarInt(particle as i32),
-                color: None,
-            },
-            None => Self {
+        own_particle.map_or(
+            Self {
                 particle_id: VarInt(Particle::EntityEffect as i32),
                 color: Some(
                     (((if effect.ambient { 38 } else { 255 }) as u32) << 24
                         | effect.effect_type.color as u32) as i32,
                 ),
             },
-        }
+            |particle| Self {
+                particle_id: VarInt(particle as i32),
+                color: None,
+            },
+        )
     }
 }
 
