@@ -1,5 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -98,6 +98,13 @@ pub struct PoiRegion {
     sections: FxHashMap<SectionPos, FxHashMap<(i32, i32, i32), PoiEntry>>,
     /// Non-empty section positions indexed by chunk `(chunk_x, chunk_z)` for O(local) radius scans.
     chunk_sections: FxHashMap<(i32, i32), Vec<SectionPos>>,
+    /// Per-type entry counts across this region for O(1) absent-type query skips.
+    type_counts: FxHashMap<String, usize>,
+    /// Total POI entries across all sections in this region.
+    entry_count: usize,
+    /// Cached Zlib-compressed chunk payloads and MCA timestamps keyed by chunk index (0..1024),
+    /// so `save` only re-serializes and re-compresses chunks modified since the last load/save.
+    cached_chunks: FxHashMap<usize, (Vec<u8>, u32)>,
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
@@ -147,10 +154,30 @@ impl PoiRegion {
         self.sections.get_mut(&section)?.get_mut(&key)
     }
 
-    pub fn add(&mut self, entry: PoiEntry) -> Option<PoiEntry> {
-        self.mark_dirty(entry.x >> 4, entry.z >> 4);
+    fn increment_type_count(&mut self, poi_type: &str) {
+        if let Some(count) = self.type_counts.get_mut(poi_type) {
+            *count += 1;
+        } else {
+            self.type_counts.insert(poi_type.to_string(), 1);
+        }
+        self.entry_count += 1;
+    }
+
+    fn decrement_type_count(&mut self, poi_type: &str) {
+        if let Some(count) = self.type_counts.get_mut(poi_type) {
+            if *count <= 1 {
+                self.type_counts.remove(poi_type);
+            } else {
+                *count -= 1;
+            }
+        }
+        self.entry_count = self.entry_count.saturating_sub(1);
+    }
+
+    fn insert_loaded(&mut self, entry: PoiEntry) {
         let section = SectionPos::of(&entry.pos());
         let key = (entry.x, entry.y, entry.z);
+        let poi_type = entry.poi_type.clone();
         let entries = self.sections.entry(section).or_insert_with(|| {
             self.chunk_sections
                 .entry((section.x, section.z))
@@ -158,7 +185,31 @@ impl PoiRegion {
                 .push(section);
             FxHashMap::default()
         });
-        entries.insert(key, entry)
+        let prev = entries.insert(key, entry);
+        if let Some(old) = prev {
+            self.decrement_type_count(&old.poi_type);
+        }
+        self.increment_type_count(&poi_type);
+    }
+
+    pub fn add(&mut self, entry: PoiEntry) -> Option<PoiEntry> {
+        self.mark_dirty(entry.x >> 4, entry.z >> 4);
+        let section = SectionPos::of(&entry.pos());
+        let key = (entry.x, entry.y, entry.z);
+        let poi_type = entry.poi_type.clone();
+        let entries = self.sections.entry(section).or_insert_with(|| {
+            self.chunk_sections
+                .entry((section.x, section.z))
+                .or_default()
+                .push(section);
+            FxHashMap::default()
+        });
+        let prev = entries.insert(key, entry);
+        if let Some(old) = &prev {
+            self.decrement_type_count(&old.poi_type);
+        }
+        self.increment_type_count(&poi_type);
+        prev
     }
 
     pub fn remove(&mut self, pos: &BlockPos) -> Option<PoiEntry> {
@@ -168,7 +219,8 @@ impl PoiRegion {
             .sections
             .get_mut(&section)
             .and_then(|entries| entries.remove(&key));
-        if removed.is_some() {
+        if let Some(old) = &removed {
+            self.decrement_type_count(&old.poi_type);
             self.mark_dirty(pos.0.x >> 4, pos.0.z >> 4);
             if self.sections.get(&section).is_some_and(FxHashMap::is_empty) {
                 self.sections.remove(&section);
@@ -181,6 +233,81 @@ impl PoiRegion {
             }
         }
         removed
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entry_count
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entry_count == 0
+    }
+
+    #[must_use]
+    pub fn has_type(&self, poi_type: &str) -> bool {
+        self.type_counts.contains_key(poi_type)
+    }
+
+    /// Visits every entry whose chunk lies inside `[min_chunk_x..=max_chunk_x]` and
+    /// `[min_chunk_z..=max_chunk_z]` within this region, choosing between direct chunk lookup
+    /// and populated-chunk iteration in `O(min(query_chunks, populated_chunks))`.
+    fn for_each_entry_in_chunk_bounds(
+        &self,
+        region_coords: (i32, i32),
+        chunk_bounds: (i32, i32, i32, i32),
+        mut visitor: impl FnMut(&PoiEntry),
+    ) {
+        if self.chunk_sections.is_empty() {
+            return;
+        }
+        let (rx, rz) = region_coords;
+        let (min_chunk_x, max_chunk_x, min_chunk_z, max_chunk_z) = chunk_bounds;
+        let region_min_cx = rx << 5;
+        let region_max_cx = region_min_cx + 31;
+        let region_min_cz = rz << 5;
+        let region_max_cz = region_min_cz + 31;
+
+        let start_cx = min_chunk_x.max(region_min_cx);
+        let end_cx = max_chunk_x.min(region_max_cx);
+        let start_cz = min_chunk_z.max(region_min_cz);
+        let end_cz = max_chunk_z.min(region_max_cz);
+        if start_cx > end_cx || start_cz > end_cz {
+            return;
+        }
+
+        let query_chunks = usize::try_from(end_cx - start_cx + 1).unwrap_or(0)
+            * usize::try_from(end_cz - start_cz + 1).unwrap_or(0);
+
+        if self.chunk_sections.len() <= query_chunks {
+            for (&(cx, cz), section_list) in &self.chunk_sections {
+                if cx < start_cx || cx > end_cx || cz < start_cz || cz > end_cz {
+                    continue;
+                }
+                for &section_pos in section_list {
+                    if let Some(entries) = self.sections.get(&section_pos) {
+                        for entry in entries.values() {
+                            visitor(entry);
+                        }
+                    }
+                }
+            }
+        } else {
+            for cx in start_cx..=end_cx {
+                for cz in start_cz..=end_cz {
+                    if let Some(section_list) = self.chunk_sections.get(&(cx, cz)) {
+                        for &section_pos in section_list {
+                            if let Some(entries) = self.sections.get(&section_pos) {
+                                for entry in entries.values() {
+                                    visitor(entry);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -203,19 +330,23 @@ impl PoiRegion {
 
     /// Group entries by chunk, then create chunk NBT data
     fn get_chunk_data(&self, chunk_x: i32, chunk_z: i32) -> Option<PoiChunkData> {
-        let mut sections: FxHashMap<String, PoiSectionData> = FxHashMap::default();
+        let section_list = self.chunk_sections.get(&(chunk_x, chunk_z))?;
+        let mut sections: FxHashMap<String, PoiSectionData> =
+            FxHashMap::with_capacity_and_hasher(section_list.len(), rustc_hash::FxBuildHasher);
 
-        for (section_pos, entries) in &self.sections {
-            if section_pos.x != chunk_x || section_pos.z != chunk_z {
+        for &section_pos in section_list {
+            let Some(entries) = self.sections.get(&section_pos) else {
+                continue;
+            };
+            if entries.is_empty() {
                 continue;
             }
-
             let section_key = section_pos.y.to_string();
             let section = sections
                 .entry(section_key)
                 .or_insert_with(|| PoiSectionData {
                     valid: 1,
-                    records: Vec::new(),
+                    records: Vec::with_capacity(entries.len()),
                 });
             section.records.extend(entries.values().cloned());
         }
@@ -317,93 +448,88 @@ impl PoiRegion {
             return Ok(());
         }
 
-        if self.sections.values().all(FxHashMap::is_empty) {
+        if self.entry_count == 0 {
             // Don't save empty regions, delete the file if it exists
             if path.exists() {
                 std::fs::remove_file(path)?;
             }
+            self.cached_chunks.clear();
             self.dirty = false;
             self.dirty_chunks.clear();
             return Ok(());
         }
 
-        // Build all chunk data
-        let mut chunk_data_map: FxHashMap<usize, Vec<u8>> = FxHashMap::default();
-
-        // Collect all unique chunks that have entries
-        let mut chunks_with_data: rustc_hash::FxHashSet<(i32, i32)> =
-            rustc_hash::FxHashSet::default();
-        for section in self.sections.keys() {
-            chunks_with_data.insert((section.x, section.z));
-        }
-
-        for (chunk_x, chunk_z) in &chunks_with_data {
-            if let Some(chunk_data) = self.get_chunk_data(*chunk_x, *chunk_z) {
-                let compressed = Self::compress_chunk_data(&chunk_data)?;
-                let index = Self::chunk_index(*chunk_x, *chunk_z);
-                chunk_data_map.insert(index, compressed);
-            }
-        }
-
-        // Build MCA file
-        let mut location_table = [0u32; CHUNK_COUNT];
-        let mut timestamp_table = [0u32; CHUNK_COUNT];
-        let mut sector_data: Vec<Vec<u8>> = Vec::new();
-
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as u32);
 
-        // Start after header (2 sectors)
-        let mut current_sector: u32 = 2;
-
-        for index in 0..CHUNK_COUNT {
-            if let Some(compressed) = chunk_data_map.get(&index) {
-                // Calculate sector count needed
-                let data_len = compressed.len() + 5; // 4 bytes length + 1 byte compression + data
-                let sector_count = data_len.div_ceil(SECTOR_SIZE) as u32;
-
-                // Build padded sector data
-                let mut padded = Vec::with_capacity(sector_count as usize * SECTOR_SIZE);
-                let length = (compressed.len() + 1) as u32; // +1 for compression byte
-                padded.extend_from_slice(&length.to_be_bytes());
-                padded.push(COMPRESSION_ZLIB);
-                padded.extend_from_slice(compressed);
-                // Pad to sector boundary
-                padded.resize(sector_count as usize * SECTOR_SIZE, 0);
-
-                location_table[index] = (current_sector << 8) | sector_count;
-                timestamp_table[index] = timestamp;
-                sector_data.push(padded);
-
-                current_sector += sector_count;
+        // Re-serialize and compress only chunks dirtied since the last load/save.
+        let mut chunks_to_encode: FxHashSet<(i32, i32)> = std::mem::take(&mut self.dirty_chunks);
+        // Safety guard: if a caller invoked `mark_clean` before saving, ensure every populated
+        // chunk has a cached compressed payload.
+        for &(chunk_x, chunk_z) in self.chunk_sections.keys() {
+            let index = Self::chunk_index(chunk_x, chunk_z);
+            if !self.cached_chunks.contains_key(&index) {
+                chunks_to_encode.insert((chunk_x, chunk_z));
             }
         }
 
-        // Write file
+        for (chunk_x, chunk_z) in chunks_to_encode {
+            let index = Self::chunk_index(chunk_x, chunk_z);
+            if let Some(chunk_data) = self.get_chunk_data(chunk_x, chunk_z) {
+                let compressed = Self::compress_chunk_data(&chunk_data)?;
+                self.cached_chunks.insert(index, (compressed, timestamp));
+            } else {
+                self.cached_chunks.remove(&index);
+            }
+        }
+
+        // Build MCA header in a single 8 KiB buffer and stream padded chunks via BufWriter.
+        let mut header = [0u8; HEADER_SIZE];
+        let mut ordered_indices: Vec<usize> = self.cached_chunks.keys().copied().collect();
+        ordered_indices.sort_unstable();
+
+        // Start after header (2 sectors)
+        let mut current_sector: u32 = 2;
+        for &index in &ordered_indices {
+            let (compressed, chunk_ts) = &self.cached_chunks[&index];
+            let data_len = compressed.len() + 5; // 4 bytes length + 1 byte compression + data
+            let sector_count = data_len.div_ceil(SECTOR_SIZE) as u32;
+            let loc = (current_sector << 8) | sector_count;
+            let loc_offset = index * 4;
+            header[loc_offset..loc_offset + 4].copy_from_slice(&loc.to_be_bytes());
+            let ts_offset = SECTOR_SIZE + loc_offset;
+            header[ts_offset..ts_offset + 4].copy_from_slice(&chunk_ts.to_be_bytes());
+            current_sector += sector_count;
+        }
+
+        // Write file through a single buffered writer instead of 3,000+ unbuffered syscalls.
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
 
-        let mut file = std::fs::File::create(path)?;
+        let file = std::fs::File::create(path)?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        writer.write_all(&header)?;
 
-        // Write location table
-        for loc in &location_table {
-            file.write_all(&loc.to_be_bytes())?;
+        let zero_pad = [0u8; SECTOR_SIZE];
+        for index in ordered_indices {
+            let (compressed, _) = &self.cached_chunks[&index];
+            let data_len = compressed.len() + 5;
+            let sector_count = data_len.div_ceil(SECTOR_SIZE);
+            let padded_len = sector_count * SECTOR_SIZE;
+            let length = (compressed.len() + 1) as u32; // +1 for compression byte
+            writer.write_all(&length.to_be_bytes())?;
+            writer.write_all(&[COMPRESSION_ZLIB])?;
+            writer.write_all(compressed)?;
+            let pad_len = padded_len - data_len;
+            if pad_len > 0 {
+                writer.write_all(&zero_pad[..pad_len])?;
+            }
         }
-
-        // Write timestamp table
-        for ts in &timestamp_table {
-            file.write_all(&ts.to_be_bytes())?;
-        }
-
-        // Write chunk data
-        for data in &sector_data {
-            file.write_all(data)?;
-        }
+        writer.flush()?;
 
         self.dirty = false;
-        self.dirty_chunks.clear();
         Ok(())
     }
 
@@ -462,26 +588,27 @@ impl PoiRegion {
             }
 
             let compressed = &chunk_bytes[5..5 + length - 1];
+            let ts_offset = SECTOR_SIZE + offset;
+            let timestamp = u32::from_be_bytes([
+                file_data[ts_offset],
+                file_data[ts_offset + 1],
+                file_data[ts_offset + 2],
+                file_data[ts_offset + 3],
+            ]);
 
             match Self::decompress_chunk_data(compressed) {
                 Ok(chunk_data) => {
+                    let mut had_entries = false;
                     for (_section_key, section) in chunk_data.sections {
                         for entry in section.records {
-                            let section_pos = SectionPos::of(&entry.pos());
-                            let key = (entry.x, entry.y, entry.z);
-                            region
-                                .sections
-                                .entry(section_pos)
-                                .or_insert_with(|| {
-                                    region
-                                        .chunk_sections
-                                        .entry((section_pos.x, section_pos.z))
-                                        .or_default()
-                                        .push(section_pos);
-                                    FxHashMap::default()
-                                })
-                                .insert(key, entry);
+                            had_entries = true;
+                            region.insert_loaded(entry);
                         }
+                    }
+                    if had_entries {
+                        region
+                            .cached_chunks
+                            .insert(index, (compressed.to_vec(), timestamp));
                     }
                 }
                 Err(e) => {
@@ -1247,31 +1374,48 @@ impl PoiStorage {
         let max_x = center.0.x + radius;
         let min_z = center.0.z - radius;
         let max_z = center.0.z + radius;
+        let min_cx = min_x >> 4;
+        let max_cx = max_x >> 4;
+        let min_cz = min_z >> 4;
+        let max_cz = max_z >> 4;
 
         // Calculate which regions we need to check
-        let min_rx = (min_x >> 4) >> 5;
-        let max_rx = (max_x >> 4) >> 5;
-        let min_rz = (min_z >> 4) >> 5;
-        let max_rz = (max_z >> 4) >> 5;
+        let min_rx = min_cx >> 5;
+        let max_rx = max_cx >> 5;
+        let min_rz = min_cz >> 5;
+        let max_rz = max_cz >> 5;
 
         let mut results = Vec::new();
 
         for rx in min_rx..=max_rx {
             for rz in min_rz..=max_rz {
                 let region = self.get_or_load_region(rx, rz);
-                for entry in region.get_all() {
-                    if let Some(filter_type) = poi_type
-                        && entry.poi_type != filter_type
-                    {
-                        continue;
-                    }
-
-                    let dx = (entry.x - center.0.x).abs();
-                    let dz = (entry.z - center.0.z).abs();
-                    if dx <= radius && dz <= radius {
-                        results.push(entry.pos());
-                    }
+                if region.is_empty() {
+                    continue;
                 }
+                if let Some(filter_type) = poi_type
+                    && !region.has_type(filter_type)
+                {
+                    continue;
+                }
+                region.for_each_entry_in_chunk_bounds(
+                    (rx, rz),
+                    (min_cx, max_cx, min_cz, max_cz),
+                    |entry| {
+                        if let Some(filter_type) = poi_type
+                            && entry.poi_type != filter_type
+                        {
+                            return;
+                        }
+                        if entry.x >= min_x
+                            && entry.x <= max_x
+                            && entry.z >= min_z
+                            && entry.z <= max_z
+                        {
+                            results.push(entry.pos());
+                        }
+                    },
+                );
             }
         }
 
@@ -1299,33 +1443,51 @@ impl PoiStorage {
         radius: i32,
         matches: impl Fn(&str, BlockPos) -> bool,
     ) -> Option<(BlockPos, String)> {
-        let min_rx = ((center.0.x - radius) >> 4) >> 5;
-        let max_rx = ((center.0.x + radius) >> 4) >> 5;
-        let min_rz = ((center.0.z - radius) >> 4) >> 5;
-        let max_rz = ((center.0.z + radius) >> 4) >> 5;
+        let min_x = center.0.x - radius;
+        let max_x = center.0.x + radius;
+        let min_z = center.0.z - radius;
+        let max_z = center.0.z + radius;
+        let min_cx = min_x >> 4;
+        let max_cx = max_x >> 4;
+        let min_cz = min_z >> 4;
+        let max_cz = max_z >> 4;
+
+        let min_rx = min_cx >> 5;
+        let max_rx = max_cx >> 5;
+        let min_rz = min_cz >> 5;
+        let max_rz = max_cz >> 5;
 
         let mut best: Option<(BlockPos, String, i64)> = None;
 
         for rx in min_rx..=max_rx {
             for rz in min_rz..=max_rz {
                 let region = self.get_or_load_region(rx, rz);
-                for entry in region.get_all() {
-                    if (entry.x - center.0.x).abs() > radius
-                        || (entry.z - center.0.z).abs() > radius
-                        || !matches(&entry.poi_type, entry.pos())
-                    {
-                        continue;
-                    }
-
-                    let dx = i64::from(entry.x - center.0.x);
-                    let dy = i64::from(entry.y - center.0.y);
-                    let dz = i64::from(entry.z - center.0.z);
-                    let distance_sq = dx * dx + dy * dy + dz * dz;
-
-                    if best.as_ref().is_none_or(|(_, _, d)| distance_sq < *d) {
-                        best = Some((entry.pos(), entry.poi_type.clone(), distance_sq));
-                    }
+                if region.is_empty() {
+                    continue;
                 }
+                region.for_each_entry_in_chunk_bounds(
+                    (rx, rz),
+                    (min_cx, max_cx, min_cz, max_cz),
+                    |entry| {
+                        if entry.x < min_x
+                            || entry.x > max_x
+                            || entry.z < min_z
+                            || entry.z > max_z
+                            || !matches(&entry.poi_type, entry.pos())
+                        {
+                            return;
+                        }
+
+                        let dx = i64::from(entry.x - center.0.x);
+                        let dy = i64::from(entry.y - center.0.y);
+                        let dz = i64::from(entry.z - center.0.z);
+                        let distance_sq = dx * dx + dy * dy + dz * dz;
+
+                        if best.as_ref().is_none_or(|(_, _, d)| distance_sq < *d) {
+                            best = Some((entry.pos(), entry.poi_type.clone(), distance_sq));
+                        }
+                    },
+                );
             }
         }
 
@@ -1359,6 +1521,96 @@ impl PoiStorage {
     /// Get total POI count across all loaded regions
     #[must_use]
     pub fn total_poi_count(&self) -> usize {
-        self.regions.values().map(|r| r.get_all().len()).sum()
+        self.regions.values().map(PoiRegion::len).sum()
+    }
+}
+
+#[cfg(test)]
+mod incremental_save_tests {
+    use super::*;
+
+    #[test]
+    fn incremental_save_preserves_untouched_chunks_and_removes_emptied_chunks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("r.0.0.mca");
+
+        let mut region = PoiRegion::new();
+        for cx in 0..8 {
+            for cz in 0..8 {
+                let pos = BlockPos::new(cx * 16 + 3, 64, cz * 16 + 5);
+                region.add(PoiEntry {
+                    x: pos.0.x,
+                    y: pos.0.y,
+                    z: pos.0.z,
+                    poi_type: "minecraft:home".to_string(),
+                    free_tickets: 1,
+                    parsed_type: PoiType::from_name("minecraft:home"),
+                });
+            }
+        }
+        assert_eq!(region.len(), 64);
+        region.save(&path).expect("initial save");
+
+        let mut reloaded = PoiRegion::load(&path).expect("reload");
+        assert_eq!(reloaded.len(), 64);
+        assert_eq!(reloaded.cached_chunks.len(), 64);
+
+        let portal_pos = BlockPos::new(1, 72, 1);
+        reloaded.add(PoiEntry::new_portal(portal_pos));
+        let removed_pos = BlockPos::new(2 * 16 + 3, 64, 3 * 16 + 5);
+        assert!(reloaded.remove(&removed_pos).is_some());
+        assert_eq!(reloaded.len(), 64);
+
+        reloaded.save(&path).expect("incremental save");
+        let final_region = PoiRegion::load(&path).expect("final reload");
+        assert_eq!(final_region.len(), 64);
+        assert!(final_region.entry_at(&removed_pos).is_none());
+        assert_eq!(
+            final_region
+                .entry_at(&portal_pos)
+                .map(|e| e.poi_type.as_str()),
+            Some(POI_TYPE_NETHER_PORTAL)
+        );
+        for cx in 0..8 {
+            for cz in 0..8 {
+                let pos = BlockPos::new(cx * 16 + 3, 64, cz * 16 + 5);
+                if pos == removed_pos {
+                    continue;
+                }
+                assert!(final_region.entry_at(&pos).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_queries_match_across_negative_and_positive_region_boundaries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut storage = PoiStorage::new(dir.path().to_path_buf());
+        let entries = [
+            (BlockPos::new(-5, 64, -5), "minecraft:home"),
+            (BlockPos::new(4, 64, 4), "minecraft:home"),
+            (BlockPos::new(10, 70, -10), "minecraft:lightning_rod"),
+            (BlockPos::new(600, 64, 600), "minecraft:home"),
+        ];
+        for (pos, ty) in entries {
+            storage.add(pos, ty);
+        }
+        assert_eq!(storage.total_poi_count(), 4);
+
+        let rods =
+            storage.get_in_square(BlockPos::new(0, 64, 0), 32, Some("minecraft:lightning_rod"));
+        assert_eq!(rods, vec![BlockPos::new(10, 70, -10)]);
+        assert!(
+            storage
+                .get_in_square(BlockPos::new(0, 64, 0), 32, Some(POI_TYPE_NETHER_PORTAL))
+                .is_empty()
+        );
+
+        let closest_home =
+            storage.find_closest_matching(BlockPos::new(0, 64, 0), 32, |ty| ty == "minecraft:home");
+        assert_eq!(
+            closest_home,
+            Some((BlockPos::new(4, 64, 4), "minecraft:home".to_string()))
+        );
     }
 }
