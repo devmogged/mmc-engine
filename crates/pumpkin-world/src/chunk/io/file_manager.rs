@@ -576,7 +576,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         // Stage and flush one region at a time so multi-region saves never hold staged chunks
         // and columnar encode buffers for every region simultaneously in Peak RSS.
         for entry in entries {
-            if !entry.has_pending_writes(true) {
+            // A synchronous flush must cross save_lock even when the pending map
+            // is empty. Its contents may be out for encoding and not staged yet.
+            if !sync && !entry.has_pending_writes(true) {
                 continue;
             }
             if let Err(err) = entry
@@ -584,6 +586,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
                 .await
             {
                 first_err.get_or_insert_with(|| err.to_string());
+            }
+            if sync && !entry.has_pending_writes(true) {
+                continue;
             }
             let entry = entry.clone();
             match run_blocking(move || -> std::io::Result<bool> {
@@ -1413,6 +1418,38 @@ mod tests {
         fn position(&self) -> (i32, i32) {
             self.chunk.position()
         }
+    }
+
+    #[tokio::test]
+    async fn synchronous_flush_waits_for_a_drained_batch_to_be_staged() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let path = dir.path().join(PumpFile::file_name(pos));
+        let manager = ChunkFileManager::<PumpFile, ChunkEntityData>::new(());
+        let entry = manager.entry(pos, path.clone());
+        entry.open().await.unwrap();
+
+        // Model save_pending after it has taken the batch but before staging it.
+        let save = entry.save_lock.lock().await;
+        let mut flush = Box::pin(manager.flush_all());
+        assert!(futures::poll!(&mut flush).is_pending());
+        let bytes = entity_chunk(0).to_bytes().unwrap();
+        let encoded = PumpFile::encode_chunk(bytes.clone(), &()).unwrap();
+        entry
+            .state()
+            .unwrap()
+            .write()
+            .unwrap()
+            .file
+            .stage_chunk(0, encoded);
+        drop(save);
+        drop(entry);
+
+        flush.await.unwrap();
+        assert!(manager.entries().is_empty());
+        let reopened = PumpFile::open(&path, pos).unwrap();
+        let raw = reopened.read_chunk_exact(0).unwrap().unwrap();
+        assert_eq!(PumpFile::decode_chunk(raw).unwrap(), bytes);
     }
 
     #[tokio::test]

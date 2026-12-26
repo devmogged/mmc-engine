@@ -307,6 +307,7 @@ pub enum AdvancementCondition {
     InventoryChangedTag(&'static str),
     RecipeUnlocked(&'static str),
     RecipeCrafted(&'static str),
+    RecipeCraftedWithContext(&'static str),
     PlayerGeneratesContainerLoot(&'static str),
     ChangedDimension(&'static ChangedDimensionCondition),
     ConsumeItem(&'static ItemCondition),

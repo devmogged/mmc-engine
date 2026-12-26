@@ -805,6 +805,7 @@ mod view_tests {
             vehicle.get_entity().entity_id,
             TeleportCause::EndPortal,
             TeleportTransition::absolute(destination.clone(), target, Some(45.0), None),
+            crate::world::portal::PortalChunks::default(),
         );
         assert!(source.get_entity_by_uuid(id).is_some());
         assert!(destination.get_entity_by_uuid(id).is_none());

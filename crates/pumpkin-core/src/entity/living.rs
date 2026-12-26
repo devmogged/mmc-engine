@@ -186,6 +186,95 @@ fn actual_armor_slot_refuses_replaced_damage_component_and_breaks_only_its_curre
     assert_eq!(gear.get(&EquipmentSlot::FEET).item.id, Item::IRON_BOOTS.id);
 }
 
+/// Use the same bounds for ordinary health changes and an already-observed NBT reload.
+const fn bounded_living_health(value: f32, maximum: f32) -> f32 {
+    value.max(0.0).min(maximum)
+}
+
+/// Restore one bounded value to both native storage and Java tracking metadata.
+fn restore_living_health(
+    health: &AtomicCell<f32>,
+    metadata: &super::synched_entity_data::SynchedEntityData,
+    nbt: &NbtCompound,
+    maximum: f32,
+) {
+    let saved = nbt.get_numeric_float("Health").unwrap_or(maximum);
+    let value = bounded_living_health(saved, maximum);
+    health.store(value);
+    metadata.set(tracked_data::living_entity::DATA_HEALTH_ID, value);
+}
+
+#[test]
+fn restored_living_health_keeps_exact_native_value_and_tracking_snapshot()
+-> Result<(), WritingError> {
+    use pumpkin_protocol::java::client::play::Metadata;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    let version = JavaMinecraftVersion::V_26_3;
+    let tracked = tracked_data::living_entity::DATA_HEALTH_ID;
+    let expected = |value: f32| -> Result<Vec<u8>, WritingError> {
+        let mut packet = Vec::new();
+        Metadata::new(tracked, value).write(&mut packet, &version)?;
+        packet.push(255);
+        Ok(packet)
+    };
+
+    let health = AtomicCell::new(16.0f32);
+    let metadata = super::synched_entity_data::SynchedEntityData::new();
+    metadata.define(tracked, 16.0f32);
+    let mut nbt = NbtCompound::new();
+    // The loaded cap is 30, not the carrier/tracker's initial 16. Alternate values
+    // so every iteration also verifies an actual dirty update to an existing observer.
+    for (tag, value) in [
+        (NbtTag::Float(30.0), 30.0f32),
+        (NbtTag::Float(23.0), 23.0),
+        (NbtTag::Float(0.0), 0.0),
+        (NbtTag::Int(99), 30.0),
+        (NbtTag::Float(-3.0), 0.0),
+        (NbtTag::String("42".into()), 30.0),
+        (NbtTag::Float(f32::NAN), 0.0),
+        (NbtTag::Float(f32::INFINITY), 30.0),
+        (NbtTag::Float(f32::NEG_INFINITY), 0.0),
+    ] {
+        nbt.put("Health", tag);
+        restore_living_health(&health, &metadata, &nbt, 30.0);
+        assert_eq!(health.load().to_bits(), value.to_bits());
+        let packet = expected(value)?;
+        assert_eq!(
+            metadata.pack_dirty_for_version(&version).as_deref(),
+            Some(packet.as_slice())
+        );
+        metadata.clear_dirty();
+        assert!(!metadata.is_dirty());
+        assert_eq!(
+            metadata
+                .get_non_default_values_for_version(&version)
+                .as_deref(),
+            Some(packet.as_slice())
+        );
+    }
+
+    // A fresh tracker on cold load must publish the actual persisted value,
+    // not a carrier default; a missing Health still uses the existing fallback.
+    let cold = super::synched_entity_data::SynchedEntityData::new();
+    nbt.put("Health", NbtTag::Float(23.0));
+    restore_living_health(&health, &cold, &nbt, 30.0);
+    let packet = expected(23.0)?;
+    assert_eq!(health.load().to_bits(), 23.0f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    restore_living_health(&health, &cold, &NbtCompound::new(), 12.5);
+    let packet = expected(12.5)?;
+    assert_eq!(health.load().to_bits(), 12.5f32.to_bits());
+    assert_eq!(
+        cold.get_non_default_values_for_version(&version).as_deref(),
+        Some(packet.as_slice())
+    );
+    Ok(())
+}
+
 /// A hit that passed native active-item, direction, damage-type and piercing checks.
 pub struct ItemBlockingHit<'a> {
     pub defender: &'a dyn EntityBase,
@@ -529,6 +618,35 @@ impl EffectParticle {
             },
         )
     }
+}
+
+/// Apply the native entity-pushing rules for lightweight team collision snapshots.
+#[must_use]
+pub fn is_allowed_by_team_collision_rules(
+    own_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+    their_team: Option<&crate::world::scoreboard::TeamCollisionInfo>,
+) -> bool {
+    use crate::world::scoreboard::CollisionRule;
+
+    let own_rule = own_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+    let their_rule = their_team.map_or(CollisionRule::Always, |team| team.collision_rule);
+
+    if own_rule == CollisionRule::Never || their_rule == CollisionRule::Never {
+        return false;
+    }
+
+    let same_team = own_team
+        .zip(their_team)
+        .is_some_and(|(own, their)| own.name == their.name);
+
+    if (own_rule == CollisionRule::PushOwnTeam || their_rule == CollisionRule::PushOwnTeam)
+        && same_team
+    {
+        return false;
+    }
+
+    (own_rule != CollisionRule::PushOtherTeams && their_rule != CollisionRule::PushOtherTeams)
+        || same_team
 }
 
 /// Apply the native entity-pushing rules for the two scoreboard teams.
@@ -1996,7 +2114,7 @@ impl LivingEntity {
         let _mutation = self.entity.checkpoint_mutation();
         // Clamp to [0, max_health]
         let max_health = self.get_max_health();
-        let clamped = health.max(0.0).min(max_health);
+        let clamped = bounded_living_health(health, max_health);
         self.health.store(clamped);
         // tell everyone entities health changed
         self.entity
@@ -2820,6 +2938,15 @@ impl LivingEntity {
         for pos in pos_iter {
             let block = world.get_block(&pos);
 
+            // Players report their own bounce. Reset the approach over slime
+            // without protecting adjacent landings or changing mob restitution.
+            if block == &Block::SLIME_BLOCK
+                && pos == block_pos
+                && self.entity.entity_type == &EntityType::PLAYER
+            {
+                return true;
+            }
+
             if Self::PREVENT_AREA_FALL_DAMAGE_BLOCKS.contains(&block) {
                 let block_center = Vector3::new(
                     f64::from(pos.0.x) + 0.5,
@@ -3043,7 +3170,7 @@ impl LivingEntity {
         if !world.has_other_entity_or_player_in_box(&entity_bb, self.entity.entity_id) {
             return;
         }
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        let mut own_team: Option<Option<crate::world::scoreboard::TeamCollisionInfo>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -3057,8 +3184,11 @@ impl LivingEntity {
                 {
                     return false;
                 }
-                let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                let own = own_team.get_or_insert_with(|| dyn_self.get_team_collision_info());
+                is_allowed_by_team_collision_rules(
+                    own.as_ref(),
+                    entity.get_team_collision_info().as_ref(),
+                )
             })
             .collect();
 
@@ -3181,11 +3311,8 @@ impl LivingEntity {
 
         let mut velo = self.entity.velocity.load();
 
-        let can_powder_snow_climb = if self.entity.was_in_powder_snow.load(Relaxed) {
-            crate::block::blocks::powder_snow::can_entity_walk_on_powder_snow(caller)
-        } else {
-            false
-        };
+        let can_powder_snow_climb = self.entity.was_in_powder_snow.load(Relaxed)
+            && crate::block::blocks::powder_snow::can_entity_walk_on_powder_snow(caller);
 
         if (self.entity.horizontal_collision.load(SeqCst) || self.jumping.load(SeqCst))
             && (caller.on_climbable() || can_powder_snow_climb)
@@ -3598,21 +3725,20 @@ impl LivingEntity {
         }
         let reset = self.should_prevent_fall_damage();
         let prevent_fall_damage = reset || self.should_prevent_fall_damage_in_area();
-        // Vanilla `Entity.checkFallDamage` counts the landing move too.
-        if height_difference < 0.0 {
-            if !prevent_fall_damage {
-                let distance = self.entity.fall_distance.load();
-                self.entity
-                    .fall_distance
-                    .store(distance - f64::from(height_difference as f32));
-            } else if !ground {
-                self.entity.fall_distance.store(0.0);
-            }
-        }
         if !ground {
+            let distance = if prevent_fall_damage {
+                0.0
+            } else {
+                fall_distance_after_move(self.entity.fall_distance.load(), height_difference, false)
+            };
+            self.entity.fall_distance.store(distance);
             return;
         }
-        let fall_distance = self.entity.fall_distance.swap(0.0);
+        let fall_distance = fall_distance_after_move(
+            self.entity.fall_distance.swap(0.0),
+            height_difference,
+            prevent_fall_damage,
+        );
         if fall_distance > 0.0 {
             self.on_changed_block(caller, self.entity.block_pos.load());
             if let Some(player) = caller.get_player() {
@@ -5592,9 +5718,11 @@ impl LivingEntity {
         // Vanilla LivingEntity.readAdditionalSaveData defaults to the mob's own max health,
         // not a flat 20; a hoglin (40 max) or iron golem (100 max) with no saved Health would
         // otherwise be silently reset to 20 here.
-        self.health.store(
-            nbt.get_numeric_float("Health")
-                .unwrap_or_else(|| self.get_max_health()),
+        restore_living_health(
+            &self.health,
+            &self.entity.synched_data,
+            nbt,
+            self.get_max_health(),
         );
         if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
@@ -6894,18 +7022,18 @@ impl LivingEntity {
         if let Some(player) = player {
             player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
         }
-        self.complete_consumption(caller, item);
+        self.complete_consumption(caller, item, item);
         Some(Self::detached_use_remainder(
             item,
             player.is_some_and(super::player::Player::is_creative),
         ))
     }
 
-    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    fn complete_consumption(&self, caller: &dyn EntityBase, item: &ItemStack, potion: &ItemStack) {
         if caller.get_player().is_some() && item.get_data_component::<FoodImpl>().is_none() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_food_and_effects(caller, item);
+        self.consume_food_and_effects_from(caller, item, potion);
         self.notify_consumption(caller, item);
     }
 
@@ -6982,16 +7110,33 @@ impl LivingEntity {
                 .put(&slot, updated.clone());
             self.send_equipment_changes(&[(slot, updated)]);
         }
-        self.complete_consumption(caller, expected);
+        // The native hand/remainder write above is complete. Preserve the actual item for
+        // sound, hunger and notifications; the registered drink chooses its completion effects.
+        let use_registered = player.is_some()
+            && crate::item::registry::ItemRegistry::fixed_potion_at_hand_finish(expected.item.id);
+        if use_registered && let Some(player) = player {
+            player.increment_stat(StatisticCategory::Used, i32::from(expected.item.id), 1);
+        }
+        let potion = completed_hand_potion_source(expected, use_registered);
+        self.complete_consumption(caller, expected, &potion);
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_food_and_effects_from(caller, item, item);
+    }
+
+    fn consume_food_and_effects_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.on_consume_food(caller, item);
 
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.consume_effects_without_food(caller, item);
+        self.consume_effects_without_food_from(caller, item, potion);
     }
 
     /// Effects that can be resumed from the player's own checkpoint.
@@ -7031,13 +7176,24 @@ impl LivingEntity {
     }
 
     pub(crate) fn consume_effects_without_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.consume_effects_without_food_from(caller, item, item);
+    }
+
+    fn consume_effects_without_food_from(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        potion: &ItemStack,
+    ) {
         self.apply_consumable_effects(caller, item);
 
-        if item
+        // A registered fixed drink overrides only PotionContents. Independent
+        // consumable, ominous-bottle and stew components belong to the real stack.
+        if potion
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
             .is_some()
         {
-            let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            let effects = crate::item::potion::PotionContents::read_potion_effects(potion);
             crate::item::potion::PotionContents::apply_effects_to(
                 self,
                 effects,
@@ -7643,6 +7799,29 @@ const fn consume_effect_probability_applies(probability: f32, random: f32) -> bo
     random < probability
 }
 
+/// Both airborne and landing moves use the same float-rounded actual downward delta.
+/// A protected landing retains the old completed distance, rather than manufacturing a
+/// new landing callback or advancement from the protected final segment.
+fn fall_distance_after_move(accumulated: f64, height_difference: f64, protected: bool) -> f64 {
+    if height_difference < 0.0 && !protected {
+        accumulated - f64::from(height_difference as f32)
+    } else {
+        accumulated
+    }
+}
+
+/// The shadow stack is only a default-component view, never an inventory item or packet.
+const fn completed_hand_potion_source(
+    expected: &ItemStack,
+    use_registered: bool,
+) -> std::borrow::Cow<'_, ItemStack> {
+    if use_registered {
+        std::borrow::Cow::Owned(ItemStack::static_new_java(1, expected.item))
+    } else {
+        std::borrow::Cow::Borrowed(expected)
+    }
+}
+
 pub(crate) fn prevents_armor_change(stack: &ItemStack) -> bool {
     stack
         .get_data_component::<EnchantmentsImpl>()
@@ -7843,5 +8022,96 @@ mod equipment_enchantment_tests {
         bow.enchant(&Enchantment::PUNCH, 2);
         assert_eq!(EnchantmentHelper::modify_melee_knockback(&bow, 0.0), 0.0);
         assert!(EnchantmentHelper::modify_knockback(&bow, 0.0) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod completed_hand_potion_tests {
+    use super::completed_hand_potion_source;
+    use pumpkin_data::{
+        data_component_impl::PotionContentsImpl, item::Item, item_stack::ItemStack,
+    };
+
+    #[test]
+    fn fixed_source_reads_defaults_without_rewriting_the_submitted_stack() {
+        let mut submitted = ItemStack::new(1, &Item::POTION);
+        let baseline = submitted
+            .get_data_component::<PotionContentsImpl>()
+            .cloned();
+        let override_ = PotionContentsImpl {
+            potion_id: Some(i32::from(pumpkin_data::potion::Potion::POISON.id)),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: Some("caller-supplied".into()),
+        };
+        submitted.set_data_component(override_.clone());
+        let fixed = completed_hand_potion_source(&submitted, true);
+        assert_eq!(
+            fixed.get_data_component::<PotionContentsImpl>(),
+            baseline.as_ref()
+        );
+        assert_eq!(
+            submitted.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let ordinary = completed_hand_potion_source(&submitted, false);
+        assert!(std::ptr::eq(ordinary.as_ref(), &raw const submitted));
+        assert_eq!(
+            ordinary.get_data_component::<PotionContentsImpl>(),
+            Some(&override_)
+        );
+        let has_poison = |source: &ItemStack| {
+            crate::item::potion::PotionContents::read_potion_effects(source)
+                .iter()
+                .any(|(effect, ..)| effect.id == pumpkin_data::effect::StatusEffect::POISON.id)
+        };
+        assert!(has_poison(&ordinary));
+        assert!(!has_poison(&fixed));
+    }
+}
+
+#[cfg(test)]
+mod fall_distance_tests {
+    use super::fall_distance_after_move;
+
+    #[test]
+    fn final_downward_segment_counts_in_a_ten_block_fall() {
+        // Reproduction: the last airborne sample was y=150.33293275542408,
+        // followed by an on-ground sample at y=150.
+        let airborne_y = 150.332_932_755_424_08f64;
+        let accumulated = 160.0 - airborne_y;
+        let landed = fall_distance_after_move(accumulated, 150.0 - airborne_y, false);
+        assert!((landed - 10.0).abs() < 1.0e-6);
+        assert!(((accumulated + 1.0e-6 - 3.0).floor() - 6.0).abs() < f64::EPSILON);
+        assert!(((landed + 1.0e-6 - 3.0).floor() - 7.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn only_downward_movement_accumulates_and_rounds_like_airborne_motion() {
+        assert_eq!(
+            fall_distance_after_move(0.0, -0.25, false).to_bits(),
+            0.25f64.to_bits()
+        );
+        for delta in [0.0, 0.5, f64::NAN] {
+            assert_eq!(
+                fall_distance_after_move(2.0, delta, false).to_bits(),
+                2.0f64.to_bits()
+            );
+        }
+        let dy = -0.332_932_755_424_08f64;
+        assert_eq!(
+            fall_distance_after_move(3.0, dy, false).to_bits(),
+            (3.0 - f64::from(dy as f32)).to_bits()
+        );
+    }
+
+    #[test]
+    fn protected_landing_does_not_add_a_segment_or_manufacture_a_positive_distance() {
+        for accumulated in [0.0f64, 8.5] {
+            assert_eq!(
+                fall_distance_after_move(accumulated, -0.25, true).to_bits(),
+                accumulated.to_bits()
+            );
+        }
     }
 }

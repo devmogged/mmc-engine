@@ -73,10 +73,12 @@ pub struct ShipwreckGenerator {
     pub is_beached: bool,
 }
 
-impl StructureGenerator for ShipwreckGenerator {
-    fn get_structure_position(
+impl ShipwreckGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let center_x = get_center_x(context.chunk_x);
         let center_z = get_center_z(context.chunk_z);
@@ -94,6 +96,11 @@ impl StructureGenerator for ShipwreckGenerator {
                     s.estimate_ocean_floor_height(center_x, center_z)
                 })
         };
+
+        let start_pos = BlockPos::new(center_x, center_y, center_z);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
 
         let rotation_idx = context.random.next_bounded_i32(4) as u8;
         let rotation = Rotation::from_index(rotation_idx);
@@ -141,9 +148,18 @@ impl StructureGenerator for ShipwreckGenerator {
         collector.add_piece(Box::new(piece));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(center_x, center_y, center_z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for ShipwreckGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 

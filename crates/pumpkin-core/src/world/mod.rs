@@ -726,6 +726,16 @@ struct PendingPortalTeleport {
     entity_id: i32,
     cause: TeleportCause,
     transition: portal::TeleportTransition,
+    chunks: portal::PortalChunks,
+}
+
+/// The player's transfer can outlive the vehicle's portal lookup. Keep the
+/// vehicle and its seat resident through the destination's next mount tick.
+pub(crate) struct PendingMount {
+    vehicle_id: i32,
+    player_uuid: Uuid,
+    vehicle_chunk: ChunkLoadTicket,
+    _seat_chunk: Option<ChunkLoadTicket>,
 }
 
 /// Only the primary mining action fires player mining callbacks. Distant
@@ -888,7 +898,7 @@ pub struct World {
     block_game_event_listener_count: std::sync::atomic::AtomicUsize,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
-    pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
+    pending_mounts: crossbeam::queue::SegQueue<PendingMount>,
     wet_vein_retries: crossbeam::queue::SegQueue<ChunkPos>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
@@ -951,6 +961,48 @@ pub fn install_item_spawn_replacement(hook: ItemSpawnReplacement) -> bool {
 
 /// A marked entity record is not live while its external transaction owns it.
 pub const DURABLE_ENTITY_MARKER: &str = "PumpkinPendingPublication";
+
+/// A host-created passive native marker containing exactly one named owned payload.
+pub const DURABLE_OWNED_MARKER_KEY: &str = "PumpkinOwnedMarkerPublicationKey";
+
+/// Tests whether a fresh, bounded passive native marker is eligible for replay.
+///
+/// The Host authenticates the namespace and constructs the entire native record
+/// containing named saved geometry; never treat supplied generic entity NBT as
+/// an output.
+#[must_use]
+pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
+    let Some(key) = record.get_string(DURABLE_OWNED_MARKER_KEY) else {
+        return false;
+    };
+    let Some((namespace, path)) = key.split_once(':') else {
+        return false;
+    };
+    if record.get_string("id") != Some("minecraft:marker")
+        || record.get_bool(DURABLE_ENTITY_MARKER) != Some(true)
+        || record.get("Passengers").is_some()
+        || key.len() > 64
+        || namespace.is_empty()
+        || path.is_empty()
+        || !namespace.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.')
+        })
+        || !path.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-' | b'.' | b'/')
+        })
+    {
+        return false;
+    }
+    record.get_compound("data").is_some_and(|data| {
+        data.child_tags.len() == 1
+            && data.get_compound(key).is_some_and(|payload| {
+                pumpkin_nbt::Nbt::from(payload.clone())
+                    .write_canonical()
+                    .len()
+                    <= 64 * 1024
+            })
+    })
+}
 
 /// Only lease-controlled native types with exact reloadable motion are admitted.
 #[must_use]
@@ -1552,7 +1604,7 @@ impl World {
         let weak = Arc::downgrade(&world);
         world.level.before_chunk_unload(move |chunk| {
             if let Some(world) = weak.upgrade() {
-                world.snapshot_block_entities(chunk);
+                world.snapshot_block_entities_inner(chunk, true);
             }
         });
         world
@@ -2538,6 +2590,7 @@ impl World {
         }
 
         self.level.shutdown().await;
+        self.discard_closed_transfers();
         self.large_explosions.checkpoint_after_shutdown();
     }
 
@@ -2748,6 +2801,10 @@ impl World {
 
     /// Copies live block entities into the pending NBT alongside the saved block states.
     fn snapshot_block_entities(&self, chunk: &ChunkData) {
+        self.snapshot_block_entities_inner(chunk, false);
+    }
+
+    fn snapshot_block_entities_inner(&self, chunk: &ChunkData, before_eviction: bool) {
         let _mutation = self.block_mutation();
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let Some(block_entities) = self
@@ -2759,6 +2816,19 @@ impl World {
         };
 
         for block_entity in block_entities {
+            if before_eviction
+                && let Some(bed) = block_entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::bed::BedBlockEntity>()
+                && let Some(cells) = self.block_entities.get(&chunk_pos)
+                && cells
+                    .get(&bed.position)
+                    .is_some_and(|current| Arc::ptr_eq(current, &block_entity))
+                && bed.release_ordered_before_eviction(chunk)
+            {
+                self.bump_block_change_gen(&bed.position);
+                chunk.mark_dirty(true);
+            }
             self.persist_current_block_entity(chunk, &block_entity);
         }
     }
@@ -8843,14 +8913,12 @@ impl World {
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
                 java_client.send_packet_now(data).await;
             }
-            if let Some(chunks) = server
+            if let Some(packets) = server
                 .recipe_manager
-                .encode_recipe_book_chunks(true, java_client.version.load())
+                .encoded_recipe_book_packets(true, java_client.version.load())
             {
-                for chunk in &chunks {
-                    if let Ok(data) = java_client.serialize_packet(chunk) {
-                        java_client.send_packet_now(data).await;
-                    }
+                for data in packets.iter() {
+                    java_client.send_packet_now(data.clone()).await;
                 }
             }
         }
@@ -9165,6 +9233,13 @@ impl World {
         let Ok(_respawn) = player.respawn_in_progress.try_lock() else {
             return;
         };
+        // CRespawn rebuilds the client's player inventory even when its
+        // world and live Player Arc do not change. Retire exactly the custom
+        // paid Worn view (or its outstanding offer) before taking the world
+        // gate, since inventory-close listeners may request a transition.
+        if !player.can_change_world(self, self) || !player.prepare_worn_cargo_respawn() {
+            return;
+        }
         let source_transition = {
             let Ok(transfer) = player.dimension_transfer.try_lock() else {
                 return;
@@ -9803,6 +9878,7 @@ impl World {
                         == record.get_uuid("Owner"))
                 || crate::entity::projectile::firework_rocket::FireworkRocketEntity::is_durable_machine_record(record)
                 || crate::entity::projectile::mounted_payload::is_durable_mounted_record(record)
+                || is_durable_owned_marker_record(record)
                 || (record.get_string("id") == Some("minecraft:splash_potion")
                     && crate::entity::projectile::splash_potion::SplashPotionEntity::is_fixed_impact_record(
                         record,
@@ -10841,16 +10917,51 @@ impl World {
         entity_id: i32,
         cause: TeleportCause,
         transition: portal::TeleportTransition,
+        chunks: portal::PortalChunks,
     ) {
+        if transition.new_world.level.cancel_token.is_cancelled() {
+            return;
+        }
         self.pending_portal_teleports.push(PendingPortalTeleport {
             entity_id,
             cause,
             transition,
+            chunks,
         });
+        self.discard_closed_transfers();
     }
 
-    pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player_uuid: Uuid) {
-        self.pending_mounts.push((vehicle_id, player_uuid));
+    pub(crate) fn prepare_mount(
+        self: &Arc<Self>,
+        vehicle: &Entity,
+        player_uuid: Uuid,
+        position: Vector3<f64>,
+    ) -> PendingMount {
+        let vehicle_pos = vehicle.chunk_pos.load();
+        let seat = BlockPos::floored_v(position).chunk_position();
+        PendingMount {
+            vehicle_id: vehicle.entity_id,
+            player_uuid,
+            vehicle_chunk: self.chunk_load_ticket(vehicle_pos, false),
+            _seat_chunk: (seat != vehicle_pos).then(|| self.chunk_load_ticket(seat, false)),
+        }
+    }
+
+    pub(crate) fn queue_pending_mount(&self, mount: PendingMount) {
+        // A plugin may have redirected the player to a different world.
+        if std::ptr::eq(self, mount.vehicle_chunk.world.as_ref()) {
+            self.pending_mounts.push(mount);
+            self.discard_closed_transfers();
+        }
+    }
+
+    // An async lookup or arrival can race the last tick. Check after pushing
+    // as well as on shutdown so a late ticket cannot keep its own world alive.
+    fn discard_closed_transfers(&self) {
+        if self.level.cancel_token.is_cancelled() {
+            while self.pending_portal_teleports.pop().is_some() {}
+            while self.pending_mounts.pop().is_some() {}
+        }
     }
 
     pub(crate) fn drain_pending_portal_teleports(self: &Arc<Self>) {
@@ -10858,13 +10969,22 @@ impl World {
             let Some(entity_arc) = self.get_entity_by_id(pending.entity_id) else {
                 continue;
             };
-            Entity::complete_portal_teleport(self, &entity_arc, pending.cause, pending.transition);
+            Entity::complete_portal_teleport(
+                self,
+                &entity_arc,
+                pending.cause,
+                pending.transition,
+                pending.chunks,
+            );
         }
-        while let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() {
-            let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
+        while let Some(mount) = self.pending_mounts.pop() {
+            if self.level.cancel_token.is_cancelled() {
+                continue;
+            }
+            let Some(vehicle) = self.get_entity_by_id(mount.vehicle_id) else {
                 continue;
             };
-            let Some(player) = self.get_player_by_uuid(player_uuid) else {
+            let Some(player) = self.get_player_by_uuid(mount.player_uuid) else {
                 continue;
             };
             if vehicle.get_entity().is_removed()
@@ -12179,6 +12299,63 @@ impl World {
         } else {
             Some(self.on_block_state_set(position, written?, block_state_id, flags, false))
         }
+    }
+
+    /// Keep the live identity stable while we change the physical half. Both ordinary and
+    /// opted-in owners supersede their predecessor inside the exact same chunk-section CAS.
+    /// Match the existing map-to-cell order used by restore; release the map before callbacks.
+    pub(crate) fn set_bed_half_if(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected_object: Option<&Weak<dyn BlockEntity>>,
+        starting_ordered_use: bool,
+        next: BlockStateId,
+        flags: BlockFlags,
+        condition: impl Fn(BlockStateId, Option<&crate::block::entities::bed::BedBlockEntity>) -> bool,
+    ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
+        if !self.is_in_build_limit(*pos) {
+            return None;
+        }
+        let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+        // read_chunk_sync borrows its loaded-map shard for the callback. Acquire it
+        // first, as in normal block-entity restoration, never from within the object map.
+        let previous = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let cells = self.block_entities.entry(chunk_pos).or_default();
+            let live = cells.get(pos);
+            if expected_object.is_some_and(|expected| {
+                live.is_none_or(|entity| !expected.ptr_eq(&Arc::downgrade(entity)))
+            }) {
+                return None;
+            }
+            let bed = live.and_then(|entity| {
+                entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::bed::BedBlockEntity>()
+            });
+            let previous = chunk.set_bed_half_state_if(
+                [relative.x as usize, relative.z as usize],
+                relative.y,
+                next,
+                starting_ordered_use,
+                |current| {
+                    // This check must be inside the physical CAS after taking the live-object
+                    // map, not just after read_chunk_sync: otherwise the snapshot can finish
+                    // between the admission check and a queued writer obtaining those guards.
+                    (!starting_ordered_use || !self.level.chunk_eviction_in_progress(&chunk_pos))
+                        && ordinary_cell_write_allowed(current, next)
+                        && condition(current, bed)
+                },
+            )?;
+            if previous != next {
+                self.bump_block_change_gen(pos);
+                if !chunk.is_dirty() {
+                    chunk.mark_dirty(true);
+                }
+            }
+            Some(previous)
+        })??;
+        Some(self.on_block_state_set(pos, previous, next, flags, false))
     }
 
     fn enter_chunk_lookup_cache(&self) -> ChunkLookupCacheGuard {
@@ -15879,6 +16056,7 @@ impl World {
                     .get(&block_pos)
                     .is_some_and(|old| Arc::ptr_eq(old, block_entity))
                 {
+                    chunk.retire_ordered_bed_save_identity(&block_pos);
                     self.native_block_entity_identities.remove(&block_pos);
                     if !preserve_metadata {
                         self.custom_block_entity_data.remove(&block_pos);
@@ -16094,6 +16272,7 @@ impl World {
                 let removed_pending = !pending.is_empty() && pending.remove(block_pos).is_some();
                 let removed = remove_live() || removed_pending;
                 if removed {
+                    chunk.retire_ordered_bed_save_identity(block_pos);
                     self.clear_block_entity_metadata(block_pos);
                     if !chunk.is_dirty() {
                         chunk.mark_dirty(true);
@@ -17759,4 +17938,29 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     block_entity.write_internal(&mut nbt);
     nbt
+}
+
+#[cfg(test)]
+mod durable_owned_marker_tests {
+    use super::{DURABLE_ENTITY_MARKER, DURABLE_OWNED_MARKER_KEY, is_durable_owned_marker_record};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    #[test]
+    fn one_owned_passive_marker_payload_is_the_entire_admitted_shape() {
+        let key = "fixture:passive_geometry";
+        let mut record = NbtCompound::new();
+        record.put("id", NbtTag::String("minecraft:marker".into()));
+        record.put_bool(DURABLE_ENTITY_MARKER, true);
+        let mut payload = NbtCompound::new();
+        payload.put_int("Geometry", 17);
+        let mut data = NbtCompound::new();
+        data.put_compound(key, payload.clone());
+        record.put_compound("data", data.clone());
+        assert!(!is_durable_owned_marker_record(&record));
+        record.put(DURABLE_OWNED_MARKER_KEY, NbtTag::String(key.into()));
+        assert!(is_durable_owned_marker_record(&record));
+        data.put_compound("foreign:another", payload);
+        record.put_compound("data", data);
+        assert!(!is_durable_owned_marker_record(&record));
+    }
 }

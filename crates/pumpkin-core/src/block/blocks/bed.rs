@@ -501,10 +501,18 @@ impl BedBlock {
     ) {
         let mut bed_props = BedProperties::from_state_id(state_id);
         bed_props.occupied = occupied;
-        world.set_block_state(
+        let _ = world.set_bed_half_if(
             block_pos,
+            None,
+            false,
             bed_props.to_state_id(block),
             BlockFlags::NOTIFY_LISTENERS,
+            |_state, bed| {
+                if let Some(bed) = bed {
+                    bed.supersede_ordered();
+                }
+                true
+            },
         );
 
         let other_half_pos = if bed_props.part == BedPart::Head {
@@ -517,10 +525,18 @@ impl BedBlock {
         } else {
             BedPart::Head
         };
-        world.set_block_state(
+        let _ = world.set_bed_half_if(
             &other_half_pos,
+            None,
+            false,
             bed_props.to_state_id(block),
             BlockFlags::NOTIFY_LISTENERS,
+            |_state, bed| {
+                if let Some(bed) = bed {
+                    bed.supersede_ordered();
+                }
+                true
+            },
         );
     }
 }

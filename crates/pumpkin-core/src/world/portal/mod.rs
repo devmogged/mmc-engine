@@ -8,7 +8,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 
-use super::World;
+use super::{ChunkLoadTicket, World};
 
 pub mod end;
 pub mod nether;
@@ -16,6 +16,43 @@ pub mod poi;
 
 pub use nether::{NetherPortal, PortalSearchResult};
 pub use poi::PortalPoiStorage;
+
+/// A fetch ticket ends as soon as its chunk arrives. Keep the destination
+/// resident across the rest of the lookup, the tick queue and player transfer.
+#[derive(Default)]
+pub(crate) struct PortalChunks(Vec<ChunkLoadTicket>);
+
+impl PortalChunks {
+    async fn load(&mut self, world: &Arc<World>, pos: Vector2<i32>) -> Option<()> {
+        if self.0.iter().any(|ticket| ticket.pos == pos) {
+            return Some(());
+        }
+        let ticket = world.chunk_load_ticket(pos, false);
+        world.level.try_get_or_fetch_chunk(pos, |_| ()).await?;
+        self.0.push(ticket);
+        Some(())
+    }
+
+    /// Switch from the search area to the frame without releasing their overlap.
+    async fn load_area(
+        &mut self,
+        world: &Arc<World>,
+        start: BlockPos,
+        end: BlockPos,
+    ) -> Option<()> {
+        let min = start.chunk_position();
+        let max = end.chunk_position();
+        for x in min.x..=max.x {
+            for z in min.y..=max.y {
+                self.load(world, Vector2::new(x, z)).await?;
+            }
+        }
+        self.0.retain(|ticket| {
+            (min.x..=max.x).contains(&ticket.pos.x) && (min.y..=max.y).contains(&ticket.pos.y)
+        });
+        Some(())
+    }
+}
 
 #[derive(Clone)]
 pub struct SourcePortalInfo {
@@ -69,7 +106,6 @@ impl PortalType {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     pub async fn get_portal_destination(
         &self,
         current_level: &World,
@@ -77,6 +113,27 @@ impl PortalType {
         caller: &dyn crate::entity::EntityBase,
         entry_pos: BlockPos,
         source_portal: Option<&SourcePortalInfo>,
+    ) -> Option<TeleportTransition> {
+        self.prepare_destination(
+            current_level,
+            dest_world,
+            caller,
+            entry_pos,
+            source_portal,
+            &mut PortalChunks::default(),
+        )
+        .await
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) async fn prepare_destination(
+        &self,
+        current_level: &World,
+        dest_world: Arc<World>,
+        caller: &dyn crate::entity::EntityBase,
+        entry_pos: BlockPos,
+        source_portal: Option<&SourcePortalInfo>,
+        chunks: &mut PortalChunks,
     ) -> Option<TeleportTransition> {
         match self {
             Self::EndGateway(entry) => {
@@ -109,12 +166,13 @@ impl PortalType {
 
                         let platform_pos = BlockPos::new(100, 49, 0);
 
-                        // Ensure chunks covering the platform are loaded/generated
-                        let center = platform_pos.chunk_position();
-                        let north = platform_pos.add(0, 0, -2).chunk_position();
-                        for pos in [center, north] {
-                            dest_world.level.try_get_or_fetch_chunk(pos, |_| ()).await?;
-                        }
+                        chunks
+                            .load_area(
+                                &dest_world,
+                                platform_pos.add(-2, 0, -2),
+                                platform_pos.add(2, 0, 2),
+                            )
+                            .await?;
 
                         // Generate/regenerate the obsidian platform (5x5 obsidian at Y=48, and 5x5x3 air above it)
                         for dx in -2..=2 {
@@ -236,60 +294,29 @@ impl PortalType {
                     HorizontalAxis::X
                 };
 
-                let mut exit_portal =
-                    NetherPortal::search_for_portal(&dest_world, approximate_exit_pos).await;
-
-                if exit_portal.is_none() {
-                    let center_chunk =
-                        Vector2::new(approximate_exit_pos.0.x >> 4, approximate_exit_pos.0.z >> 4);
-                    for dx in -1..=1 {
-                        for dz in -1..=1 {
-                            let chunk_pos = Vector2::new(center_chunk.x + dx, center_chunk.y + dz);
-                            dest_world
-                                .level
-                                .try_get_or_fetch_chunk(chunk_pos, |_| ())
-                                .await?;
-                        }
-                    }
-
-                    if let Some((build_pos, axis, is_fallback)) = NetherPortal::find_safe_location(
-                        &dest_world,
-                        approximate_exit_pos,
-                        source_portal_axis,
-                    ) {
-                        NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
-                        exit_portal = Some(PortalSearchResult {
-                            lower_corner: build_pos,
-                            axis,
-                            width: 2,
-                            height: 3,
-                        });
-                    }
-                }
-
-                let (final_pos, yaw) = exit_portal.map_or_else(
-                    || (approximate_exit_pos.0.to_f64(), None),
-                    |exit_portal| {
-                        let relative_offset = source_portal.map_or_else(
-                            || Vector3::new(0.5, 0.0, 0.0),
-                            |source| {
-                                let source_result = PortalSearchResult {
-                                    lower_corner: source.lower_corner,
-                                    axis: source.axis,
-                                    width: source.width,
-                                    height: source.height,
-                                };
-                                source_result.entity_pos_in_portal(pos, &dimensions)
-                            },
-                        );
-                        let target_pos =
-                            exit_portal.calculate_exit_position(relative_offset, &dimensions);
-                        let collision_free_pos =
-                            exit_portal.find_open_position(&dest_world, target_pos, &dimensions);
-                        let yaw = exit_portal.teleport_yaw_turn(source_portal_axis);
-                        (collision_free_pos, Some(yaw))
+                let exit_portal = NetherPortal::resolve_exit(
+                    &dest_world,
+                    approximate_exit_pos,
+                    source_portal_axis,
+                    chunks,
+                )
+                .await?;
+                let relative_offset = source_portal.map_or_else(
+                    || Vector3::new(0.5, 0.0, 0.0),
+                    |source| {
+                        let source_result = PortalSearchResult {
+                            lower_corner: source.lower_corner,
+                            axis: source.axis,
+                            width: source.width,
+                            height: source.height,
+                        };
+                        source_result.entity_pos_in_portal(pos, &dimensions)
                     },
                 );
+                let target_pos = exit_portal.calculate_exit_position(relative_offset, &dimensions);
+                let final_pos =
+                    exit_portal.try_find_open_position(&dest_world, target_pos, &dimensions)?;
+                let yaw = Some(exit_portal.teleport_yaw_turn(source_portal_axis));
 
                 Some(TeleportTransition {
                     new_world: dest_world,

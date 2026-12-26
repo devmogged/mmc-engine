@@ -310,7 +310,7 @@ impl AbstractMinecart {
             return;
         }
 
-        let own_team = caller.get_team();
+        let own_team = caller.get_team_collision_info();
         for other in world.get_all_at_box(&hitbox) {
             if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref()) {
                 continue;

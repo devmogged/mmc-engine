@@ -372,9 +372,9 @@ pub(super) struct PumpIndices {
 }
 
 impl PumpIndices {
-    pub(super) fn write(
+    pub(super) fn write<'a>(
         out: &mut Vec<u8>,
-        blocks: &[BlockPalette],
+        blocks: impl Iterator<Item = std::borrow::Cow<'a, BlockPalette>>,
         biomes: &[BiomePalette],
         block_ticks: &[ScheduledTick<&'static Block>],
         fluid_ticks: &[ScheduledTick<&'static Fluid>],

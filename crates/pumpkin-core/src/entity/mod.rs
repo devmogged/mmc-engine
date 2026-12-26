@@ -373,13 +373,10 @@ impl dyn EntityBase + '_ {
 
     #[must_use]
     pub fn do_teams_allow_damage(&self, other: &dyn EntityBase) -> bool {
-        let Some(team) = self.get_team_name() else {
+        let Some((team, allow_friendly_fire)) = self.get_team_friendly_fire() else {
             return true;
         };
-        other.get_team_name().as_ref() != Some(&team)
-            || self
-                .get_team()
-                .is_some_and(|team| team.is_allow_friendly_fire())
+        allow_friendly_fire || other.get_team_name().as_ref() != Some(&team)
     }
 }
 
@@ -823,6 +820,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -830,9 +833,55 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if scoreboard.get_teams().is_empty() {
             return None;
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        scoreboard.get_entity_team(key).cloned()
+    }
+
+    fn get_team_collision_info(&self) -> Option<crate::world::scoreboard::TeamCollisionInfo> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision_info();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_collision_info(key)
+    }
+
+    fn get_team_friendly_fire(&self) -> Option<(String, bool)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_friendly_fire();
+        }
+        let world = self.get_entity().world.load();
+        if !world.scoreboard_has_teams.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scoreboard.get_teams().is_empty() {
+            return None;
+        }
+        scoreboard.get_entity_team_friendly_fire(key)
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -846,6 +895,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if !world.scoreboard_has_teams.load(Ordering::Acquire) {
             return None;
         }
+        let mut uuid_buf = Uuid::encode_buffer();
+        let key = self
+            .get_entity()
+            .entity_uuid
+            .hyphenated()
+            .encode_lower(&mut uuid_buf);
         let scoreboard = world
             .scoreboard
             .lock()
@@ -854,7 +909,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             return None;
         }
         scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
+            .get_entity_team(key)
             .map(|team| team.name.clone())
     }
 
@@ -3781,6 +3836,10 @@ impl Entity {
                 let chunk_pos = self.chunk_pos.load();
                 if sx != chunk_pos.x || sz != chunk_pos.y {
                     self.chunk_pos.store(Vector2::new(sx, sz));
+                    self.world
+                        .load()
+                        .entity_tracker
+                        .on_entity_chunk_changed(self.entity_id);
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -5592,13 +5651,15 @@ impl Entity {
                         {
                             return;
                         }
+                        let mut chunks = crate::world::portal::PortalChunks::default();
                         let transition = portal_type
-                            .get_portal_destination(
+                            .prepare_destination(
                                 &world_clone,
                                 dest_world_opt,
                                 entity_arc.as_ref(),
                                 entry_pos,
                                 src_portal.as_ref(),
+                                &mut chunks,
                             )
                             .await;
 
@@ -5608,7 +5669,7 @@ impl Entity {
                                 PortalType::End => TeleportCause::EndPortal,
                                 PortalType::EndGateway(_) => TeleportCause::EndGateway,
                             };
-                            world_clone.queue_portal_teleport(entity_id, cause, transition);
+                            world_clone.queue_portal_teleport(entity_id, cause, transition, chunks);
                         }
                     });
                 }
@@ -5630,8 +5691,11 @@ impl Entity {
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: crate::world::portal::TeleportTransition,
+        chunks: crate::world::portal::PortalChunks,
     ) {
-        if !entity_arc.can_use_portal()
+        if source_world.level.cancel_token.is_cancelled()
+            || transition.new_world.level.cancel_token.is_cancelled()
+            || !entity_arc.can_use_portal()
             || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
         {
             return;
@@ -5675,6 +5739,7 @@ impl Entity {
                     player_arc
                         .teleport_world_with_vehicle(destination, cause, None)
                         .await;
+                    drop(chunks);
                 });
             }
             return;
@@ -7163,6 +7228,12 @@ impl Entity {
             }
         }
 
+        // A teleport or dismount callback may have closed either world.
+        if source_world.level.cancel_token.is_cancelled()
+            || dest_world.level.cancel_token.is_cancelled()
+        {
+            return None;
+        }
         if self
             .removal_reason
             .compare_exchange(None, Some(RemovalReason::ChangedDimension))
@@ -7300,7 +7371,7 @@ impl Entity {
                     passenger_yaw,
                     passenger_pitch,
                     cause,
-                    new_base.entity_id,
+                    dest_world.prepare_mount(new_base, player.gameprofile.id, passenger_position),
                 );
             } else {
                 passenger.teleport_with_cause(
@@ -10474,6 +10545,82 @@ mod cross_dimension_teleport_tests {
     }
 
     #[tokio::test]
+    async fn pending_mount_holds_both_chunks_until_drain_or_shutdown() -> TestResult {
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk_system::ChunkLoading;
+
+        let dir = tempfile::tempdir()?;
+        let world = world_in_dimension(&dir, Dimension::THE_NETHER);
+        let vehicle = from_type(
+            &EntityType::SPIDER,
+            Vector3::new(15.75, 70.0, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
+        let seat = Vector3::new(16.25, 71.0, 0.5);
+        let prepare = || world.prepare_mount(vehicle.get_entity(), Uuid::new_v4(), seat);
+        let tickets = || {
+            world
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ticket
+                .clone()
+        };
+        let mount = prepare();
+        let held = tickets();
+        assert_eq!(held.len(), 2);
+        for x in 0..=1 {
+            assert_eq!(held[&Vector2::new(x, 0)], [ChunkLoading::FULL_CHUNK_LEVEL]);
+        }
+        // A failed player transfer drops its reservation before queueing.
+        drop(mount);
+        assert!(tickets().is_empty());
+        world.queue_pending_mount(prepare());
+        assert_eq!(tickets(), held);
+        // The vehicle disappeared before the destination's mount tick.
+        world.drain_pending_portal_teleports();
+        assert!(tickets().is_empty());
+        let late = prepare();
+        world.queue_pending_mount(prepare());
+        world.close_storage().await;
+        assert_eq!(tickets(), held);
+        world.queue_pending_mount(late);
+        assert!(tickets().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queued_portal_keeps_vehicle_when_destination_closes() -> TestResult {
+        let source_dir = tempfile::tempdir()?;
+        let dest_dir = tempfile::tempdir()?;
+        let source = world_in_dimension(&source_dir, Dimension::OVERWORLD);
+        let dest = world_in_dimension(&dest_dir, Dimension::THE_NETHER);
+        let id = Uuid::new_v4();
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let vehicle = from_type(&EntityType::SPIDER, start, &source, id);
+        assert!(source.add_entity_silent(vehicle.clone()));
+        source.queue_portal_teleport(
+            vehicle.get_entity().entity_id,
+            TeleportCause::NetherPortal,
+            TeleportTransition::absolute(dest.clone(), Vector3::new(-1.5, 72.0, -36.5), None, None),
+            crate::world::portal::PortalChunks::default(),
+        );
+        dest.level.shutdown().await;
+        source.drain_pending_portal_teleports();
+        assert!(Arc::ptr_eq(
+            &source.get_entity_by_uuid(id).ok_or("lost source vehicle")?,
+            &vehicle,
+        ));
+        assert!(!vehicle.get_entity().is_removed());
+        assert_eq!(vehicle.get_entity().pos.load(), start);
+        assert!(dest.get_entity_by_uuid(id).is_none());
+        source.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn teleport_moves_non_player_entity_across_worlds() -> TestResult {
         let overworld_dir = tempfile::tempdir()?;
         let end_dir = tempfile::tempdir()?;
@@ -10635,6 +10782,7 @@ mod cross_dimension_teleport_tests {
                 relative_rotation: true,
                 missing_respawn_block: false,
             },
+            crate::world::portal::PortalChunks::default(),
         );
 
         assert_eq!(vehicle.get_entity().pos.load(), dest);

@@ -887,8 +887,8 @@ pub(crate) fn resolve_with_flags(
             Vec::new()
         };
         if any_pushable {
-            let parallel_ok = if pushable_indices.len() >= 512 {
-                resolve_pushables_parallel(
+            let parallel_ok = pushable_indices.len() >= 512
+                && resolve_pushables_parallel(
                     &reports,
                     &conservative_indices,
                     &pushable_indices,
@@ -896,10 +896,7 @@ pub(crate) fn resolve_with_flags(
                     knockback_reach,
                     probe_pad,
                     &mut pushable_extra,
-                )?
-            } else {
-                false
-            };
+                )?;
             if !parallel_ok {
                 let mut query = Query::new(conservative_indices.len() + pushable_indices.len());
                 let threat_boxes = &threats.boxes;
@@ -921,16 +918,13 @@ pub(crate) fn resolve_with_flags(
                     };
                     let threatened = if has_threats {
                         let probe = grown_body(audited, pushes + probe_pad);
-                        if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds)) {
-                            if threat_boxes.len() <= 32 {
+                        threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
+                            && if threat_boxes.len() <= 32 {
                                 threat_boxes.iter().any(|b| overlaps(&probe, b))
                             } else {
                                 budget.spend(1)?;
                                 threats.any_overlapping(&probe)
                             }
-                        } else {
-                            false
-                        }
                     } else {
                         false
                     };

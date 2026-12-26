@@ -599,14 +599,16 @@ pub fn convert_world(
     remove_source: bool,
 ) -> Result<ConversionStats, ChunkConversionError> {
     let mut total = ConversionStats::default();
-    if matches!(target, ChunkConfig::Pump) {
-        total.add(upgrade_pump_world(root_folder)?);
-    }
     for dim_folder in discover_dimension_folders(root_folder)? {
         for subfolder in ["region", "entities"] {
             let folder = dim_folder.join(subfolder);
             total.add(convert_folder(&folder, target, remove_source)?);
         }
+    }
+    // A v4 rewrite changes the destination mtime. Resolve overlaps with other
+    // formats first, while the timestamps still reflect the original saves.
+    if matches!(target, ChunkConfig::Pump) {
+        total.add(upgrade_pump_world(root_folder)?);
     }
     Ok(total)
 }
@@ -666,6 +668,57 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"untouched");
             std::fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn pump_upgrade_keeps_newer_anvil_chunks_in_mixed_regions() {
+        use pumpkin_data::Block;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let root = TempDir::new().unwrap();
+        let folder = root.path().join("region");
+        fs::create_dir_all(&folder).unwrap();
+        let pos = Vector2::new(0, 0);
+        let pump_path = folder.join(PumpFile::file_name(pos));
+        let mca_path = folder.join(AnvilRegion::file_name(pos));
+        let mut pump = PumpFile::open(&pump_path, pos).unwrap();
+        for x in 0..2 {
+            let legacy = ChunkData::empty(x, 0).internal_to_pump_bytes();
+            pump.stage_chunk(x as usize, PumpFile::encode_chunk(legacy, &()).unwrap());
+        }
+        pump.flush(true).unwrap();
+        drop(pump);
+
+        let newer = ChunkData::empty(0, 0);
+        let state = Block::DIAMOND_ORE.default_state.id;
+        newer.section.set_block_absolute_y(2, 64, 4, state);
+        let mut anvil = AnvilRegion::open(&mca_path, pos).unwrap();
+        let bytes = AnvilRegion::serialize_chunk(&newer).unwrap();
+        anvil.stage_chunk(
+            0,
+            AnvilRegion::encode_chunk(bytes, &AnvilChunkConfig::default()).unwrap(),
+        );
+        anvil.flush(true).unwrap();
+        drop(anvil);
+
+        for (path, seconds) in [(&pump_path, 1_600_000_000), (&mca_path, 1_600_000_100)] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+
+        convert_world(root.path(), &ChunkConfig::Pump, true).unwrap();
+        assert!(!mca_path.exists());
+        let pump = PumpFile::open(&pump_path, pos).unwrap();
+        let read =
+            |slot| PumpFile::decode_chunk(pump.read_chunk_exact(slot).unwrap().unwrap()).unwrap();
+        let restored = ChunkData::from_bytes(&read(0), pos).unwrap();
+        assert_eq!(restored.section.get_block_absolute_y(2, 64, 4), Some(state));
+        // The pre-existing slot that Anvil did not replace is still upgraded.
+        assert_eq!(read(1)[4], PUMP_CHUNK_VERSION);
     }
 
     #[test]

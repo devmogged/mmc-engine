@@ -576,7 +576,7 @@ impl AbstractMinecart {
             return false;
         }
         let world = entity.world.load();
-        let own_team = caller.get_team();
+        let own_team = caller.get_team_collision_info();
         for other in world.get_all_at_box(&hitbox) {
             if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
                 && !entity.has_passengers()
@@ -599,7 +599,7 @@ impl AbstractMinecart {
         let world = entity.world.load();
         let mut pushed = false;
         if self.minecart_type() == MinecartType::Rideable {
-            let own_team = caller.get_team();
+            let own_team = caller.get_team_collision_info();
             for other in world.get_all_at_box(&hitbox) {
                 if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
                     && (entity.has_passengers() || !can_be_picked_up(other.as_ref()))

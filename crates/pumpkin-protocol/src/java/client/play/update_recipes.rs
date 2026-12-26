@@ -240,6 +240,7 @@ mod tests {
         let cut = |id: &str, ingredient, output: &str, count| {
             DynamicRecipe::Stonecutting(OwnedStonecutterRecipe {
                 recipe_id: id.into(),
+                show_notification: true,
                 group: None,
                 ingredient,
                 result: OwnedRecipeResult {

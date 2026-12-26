@@ -142,12 +142,20 @@ impl ScoreboardTarget for crate::server::Server {
     }
 }
 
+/// Lightweight snapshot of team identity and collision rule for hot-path entity pushing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamCollisionInfo {
+    pub name: String,
+    pub collision_rule: CollisionRule,
+}
+
 #[derive(Debug)]
 pub struct Scoreboard {
     objectives: FxHashMap<String, ScoreboardObjective>,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    entity_to_team: FxHashMap<String, (String, usize)>,
     retained_fields: persistence::RetainedFields,
     has_teams: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -159,6 +167,7 @@ impl Default for Scoreboard {
             display_slots: FxHashMap::default(),
             scores: FxHashMap::default(),
             teams: FxHashMap::default(),
+            entity_to_team: FxHashMap::default(),
             retained_fields: persistence::RetainedFields::default(),
             has_teams: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -172,6 +181,7 @@ impl Clone for Scoreboard {
             display_slots: self.display_slots.clone(),
             scores: self.scores.clone(),
             teams: self.teams.clone(),
+            entity_to_team: self.entity_to_team.clone(),
             retained_fields: self.retained_fields.clone(),
             has_teams: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 !self.teams.is_empty(),
@@ -270,9 +280,60 @@ impl Scoreboard {
 
     #[must_use]
     pub fn get_entity_team(&self, entity_name: &str) -> Option<&Team> {
-        self.teams
-            .values()
-            .find(|team| team.players.iter().any(|p| p == entity_name))
+        let (team_name, _) = self.entity_to_team.get(entity_name)?;
+        self.teams.get(team_name)
+    }
+
+    #[must_use]
+    pub fn get_entity_team_collision_info(&self, entity_name: &str) -> Option<TeamCollisionInfo> {
+        let team = self.get_entity_team(entity_name)?;
+        Some(TeamCollisionInfo {
+            name: team.name.clone(),
+            collision_rule: team.collision_rule,
+        })
+    }
+
+    #[must_use]
+    pub fn get_entity_team_friendly_fire(&self, entity_name: &str) -> Option<(String, bool)> {
+        let team = self.get_entity_team(entity_name)?;
+        Some((team.name.clone(), team.is_allow_friendly_fire()))
+    }
+
+    pub(super) fn index_team_members(&mut self, team_name: &str, members: &[String]) {
+        for (idx, member) in members.iter().enumerate() {
+            if let Some((prev_team, prev_idx)) = self.entity_to_team.remove(member)
+                && prev_team != team_name
+            {
+                self.swap_remove_player_entry(&prev_team, prev_idx);
+            }
+            self.entity_to_team
+                .insert(member.clone(), (team_name.to_string(), idx));
+        }
+    }
+
+    fn unindex_team_members(&mut self, team_name: &str, members: &[String]) {
+        for member in members {
+            if let Some((indexed_team, _)) = self.entity_to_team.get(member)
+                && indexed_team == team_name
+            {
+                self.entity_to_team.remove(member);
+            }
+        }
+    }
+
+    fn swap_remove_player_entry(&mut self, team_name: &str, idx: usize) {
+        let Some(team) = self.teams.get_mut(team_name) else {
+            return;
+        };
+        if idx >= team.players.len() {
+            return;
+        }
+        team.players.swap_remove(idx);
+        if let Some(swapped) = team.players.get(idx)
+            && let Some(entry) = self.entity_to_team.get_mut(swapped)
+        {
+            entry.1 = idx;
+        }
     }
 
     pub fn add_objective(
@@ -598,7 +659,10 @@ impl Scoreboard {
             players: team.players.clone().into(),
         });
 
-        self.teams.insert(team.name.clone(), team);
+        let team_name = team.name.clone();
+        let initial_players = team.players.clone();
+        self.teams.insert(team_name.clone(), team);
+        self.index_team_members(&team_name, &initial_players);
         self.sync_has_teams();
     }
 
@@ -629,7 +693,12 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.insert(team.name.clone(), team);
+        let team_name = team.name.clone();
+        let new_players = team.players.clone();
+        if let Some(old_team) = self.teams.insert(team_name.clone(), team) {
+            self.unindex_team_members(&team_name, &old_team.players);
+        }
+        self.index_team_members(&team_name, &new_players);
         self.sync_has_teams();
     }
 
@@ -646,7 +715,9 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.remove(name);
+        if let Some(removed) = self.teams.remove(name) {
+            self.unindex_team_members(name, &removed.players);
+        }
         self.retained_fields.teams.remove(name);
         self.sync_has_teams();
     }
@@ -666,12 +737,15 @@ impl Scoreboard {
         }
 
         // Vanilla removes the current membership before adding, even for a same-team join.
-        if let Some(previous_team) = self.get_entity_team(&player).map(|team| team.name.clone()) {
+        if let Some((previous_team, _)) = self.entity_to_team.get(&player).cloned() {
             self.remove_player_from_team(target, &previous_team, &player);
         }
 
         if let Some(team) = self.teams.get_mut(team_name) {
+            let idx = team.players.len();
             team.players.push(player.clone());
+            self.entity_to_team
+                .insert(player.clone(), (team_name.to_string(), idx));
             target.send_je(&CSetPlayerTeam {
                 team_name: team_name.to_string(),
                 method: TeamMethod::AddPlayers,
@@ -687,17 +761,21 @@ impl Scoreboard {
         team_name: &str,
         player: &str,
     ) {
-        let Some(team) = self.teams.get_mut(team_name) else {
+        if !self.teams.contains_key(team_name) {
             warn!(
                 "Tried to remove player from Team which does not exist, {}",
                 team_name
             );
             return;
-        };
+        }
 
-        if !team.players.contains(&player.to_string()) {
+        let Some((indexed_team, idx)) = self.entity_to_team.get(player) else {
+            return;
+        };
+        if indexed_team != team_name {
             return;
         }
+        let idx = *idx;
 
         target.send_je(&CSetPlayerTeam {
             team_name: team_name.to_string(),
@@ -706,7 +784,8 @@ impl Scoreboard {
             players: vec![player.to_string()].into(),
         });
 
-        team.players.retain(|p| p != player);
+        self.entity_to_team.remove(player);
+        self.swap_remove_player_entry(team_name, idx);
     }
 
     pub fn clear_team_players(&mut self, target: &impl ScoreboardTarget, team_name: &str) {
@@ -722,15 +801,14 @@ impl Scoreboard {
             return;
         }
 
-        let players_to_remove = team.players.clone();
+        let players_to_remove = std::mem::take(&mut team.players);
+        self.unindex_team_members(team_name, &players_to_remove);
         target.send_je(&CSetPlayerTeam {
             team_name: team_name.to_string(),
             method: TeamMethod::RemovePlayers,
             parameters: None,
             players: players_to_remove.into(),
         });
-
-        team.players.clear();
     }
 
     pub(crate) fn remove_from_java_player(&self, player: &Player) {
@@ -1479,7 +1557,13 @@ impl ScoreboardBuilder {
 
     #[must_use]
     pub fn team(mut self, team: Team) -> Self {
-        self.scoreboard.teams.insert(team.name.clone(), team);
+        let team_name = team.name.clone();
+        let players = team.players.clone();
+        if let Some(old_team) = self.scoreboard.teams.insert(team_name.clone(), team) {
+            self.scoreboard
+                .unindex_team_members(&team_name, &old_team.players);
+        }
+        self.scoreboard.index_team_members(&team_name, &players);
         self.scoreboard.sync_has_teams();
         self
     }

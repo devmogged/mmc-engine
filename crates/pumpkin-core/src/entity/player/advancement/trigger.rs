@@ -349,6 +349,21 @@ impl Player {
         }
     }
 
+    /// Publish an exact recipe ID without inferring an ingredient image or
+    /// player-specific loot predicate from an already committed result.
+    pub fn trigger_recipe_crafted_id_only(&self, recipe_id: &str) {
+        self.trigger_criterion_event("minecraft:recipe_crafted", |cond| match cond {
+            CriterionConditions::RecipeCrafted(predicate) => {
+                predicate.matches_id_only_crafting(recipe_id)
+            }
+            CriterionConditions::Custom { conditions, .. } => {
+                predicate::RecipePredicate::from_value(conditions)
+                    .matches_id_only_crafting(recipe_id)
+            }
+            _ => false,
+        });
+    }
+
     /// Evaluates `minecraft:effects_changed` against the player's current effects and source.
     pub fn trigger_effects_changed(&self, source: Option<&dyn crate::entity::EntityBase>) {
         let effects = self.get_active_effects();

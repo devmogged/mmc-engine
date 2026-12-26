@@ -17,12 +17,12 @@ use uuid::Uuid;
 use super::new_behavior::{self, NewMinecartBehavior};
 use super::{AbstractMinecart, MinecartKind, is_minecart};
 use crate::block::blocks::redstone::rails::rail_shape;
-use crate::entity::living::is_allowed_by_team_rules;
+use crate::entity::living::is_allowed_by_team_collision_rules;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
-use crate::world::scoreboard::Team;
+use crate::world::scoreboard::TeamCollisionInfo;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
 const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
@@ -228,11 +228,15 @@ pub fn normalize(vector: Vector3<f64>) -> Vector3<f64> {
 }
 
 /// Vanilla `EntitySelector.pushableBy`.
-pub(super) fn pushable_by(own_id: i32, own_team: Option<&Team>, other: &dyn EntityBase) -> bool {
+pub(super) fn pushable_by(
+    own_id: i32,
+    own_team: Option<&TeamCollisionInfo>,
+    other: &dyn EntityBase,
+) -> bool {
     other.get_entity().entity_id != own_id
         && !other.is_spectator()
         && other.is_pushable()
-        && is_allowed_by_team_rules(own_team, other.get_team().as_ref())
+        && is_allowed_by_team_collision_rules(own_team, other.get_team_collision_info().as_ref())
 }
 
 /// The entities a rideable cart picks up instead of pushing: boats too (MC-113871) and mobs

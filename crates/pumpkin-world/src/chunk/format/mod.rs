@@ -627,6 +627,7 @@ fn decode_sections(
     let section = ChunkSections {
         count: block_palettes.len(),
         block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+        save_beds: super::SaveBeds::default(),
         random_tick_sections: RwLock::new(random_tick_sections),
         randomly_ticking_mask,
         contact_hazard_known: std::sync::atomic::AtomicU64::new(0),
@@ -914,6 +915,7 @@ impl ChunkData {
             .block_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved_beds = self.section.save_beds.snapshot();
         drop(entities_guard);
         let biome_lock = self
             .section
@@ -978,7 +980,7 @@ impl ChunkData {
             section_comp.put_byte("Y", y_val);
 
             // block_states
-            let block_states_nbt = block_lock[i].to_disk_nbt();
+            let block_states_nbt = saved_beds.palette(i, &block_lock[i]).to_disk_nbt();
             let mut bs_comp = NbtCompound::new();
             if let Some(ref data_arr) = block_states_nbt.data {
                 bs_comp.put("data", NbtTag::LongArray(data_arr.to_vec()));
@@ -1139,6 +1141,7 @@ impl ChunkData {
             .block_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved_beds = self.section.save_beds.snapshot();
         drop(entities_guard);
         let biome_lock = self
             .section
@@ -1239,7 +1242,10 @@ impl ChunkData {
             write_heightmaps(&mut out, [ws, mb, mbnl]);
             Some(PumpIndices::write(
                 &mut out,
-                &block_lock,
+                block_lock
+                    .iter()
+                    .enumerate()
+                    .map(|(i, section)| saved_beds.palette(i, section)),
                 &biome_lock,
                 &block_ticks,
                 &fluid_ticks,
@@ -1256,8 +1262,9 @@ impl ChunkData {
 
         out.put_u16(self.section.count as u16);
         for i in 0..self.section.count {
+            let blocks = saved_beds.palette(i, &block_lock[i]);
             if let Some(tables) = &tables {
-                block_lock[i].write_pump_binary_v4(&mut out, &tables.states);
+                blocks.write_pump_binary_v4(&mut out, &tables.states);
                 biome_lock[i].write_pump_binary_v4(&mut out, &tables.biomes);
                 write_lights(
                     &mut out,
@@ -1266,7 +1273,7 @@ impl ChunkData {
                 );
                 continue;
             }
-            block_lock[i].write_pump_binary(&mut out);
+            blocks.write_pump_binary(&mut out);
             biome_lock[i].write_pump_binary(&mut out);
 
             let bl = light_lock.block_light.get(i).filter(|lc| lc.is_full());
@@ -1587,6 +1594,7 @@ impl ChunkData {
         let section = ChunkSections {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+            save_beds: super::SaveBeds::default(),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask,
             contact_hazard_known: std::sync::atomic::AtomicU64::new(0),

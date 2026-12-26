@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::server::recipe::RecipeOwner;
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::loot_table::DynamicLootTable;
@@ -14,10 +15,10 @@ use tracing::warn;
 #[cfg(feature = "gametest")]
 use super::test_loader;
 use super::{
-    PackContentAccumulators, PackContentCounts, advancement_loader, context_provider_loader,
-    damage_type_loader, dynamic_registry_loader, function_loader, loot_modifier_loader,
-    parse_resource_filters, recipe_loader, strip_json_ext, structure_loader, tag_loader,
-    trade_loader,
+    PackContentAccumulators, PackContentCounts, TrackedRecipe, advancement_loader,
+    context_provider_loader, damage_type_loader, dynamic_registry_loader, function_loader,
+    loot_modifier_loader, parse_resource_filters, recipe_loader, strip_json_ext, structure_loader,
+    tag_loader, trade_loader,
 };
 
 /// Namespaced inputs captured once for one built-in datapack load.
@@ -114,6 +115,7 @@ pub(super) fn load_virtual_pack_contents(
     files: &[(String, Vec<u8>)],
     acc: &mut PackContentAccumulators<'_>,
     deferred: &mut DeferredVirtualStructures,
+    recipe_owner: Option<&RecipeOwner>,
 ) -> PackContentCounts {
     let mut counts = PackContentCounts::default();
 
@@ -179,6 +181,7 @@ pub(super) fn load_virtual_pack_contents(
         &predicate_map,
         acc,
         &mut counts,
+        recipe_owner,
     );
 
     for (ns, cat, rest, bytes) in other_entries {
@@ -195,6 +198,7 @@ fn load_parallel_batches(
     predicate_map: &HashMap<(&str, &str), &str>,
     acc: &mut PackContentAccumulators<'_>,
     counts: &mut PackContentCounts,
+    recipe_owner: Option<&RecipeOwner>,
 ) {
     if !recipe_entries.is_empty() {
         let parsed: Vec<DynamicRecipe> = recipe_entries
@@ -202,7 +206,11 @@ fn load_parallel_batches(
             .filter_map(|&(ns, stem, content)| recipe_loader::parse_recipe(ns, stem, content))
             .collect();
         counts.recipes += parsed.len();
-        acc.recipes.extend(parsed);
+        acc.recipes
+            .extend(parsed.into_iter().map(|recipe| TrackedRecipe {
+                recipe,
+                owner: recipe_owner.cloned(),
+            }));
     }
 
     if !loot_table_entries.is_empty() {
@@ -687,7 +695,7 @@ mod tests {
         };
         let mut deferred = DeferredVirtualStructures::default();
         let all = archive.read_all();
-        let counts = load_virtual_pack_contents("mod/vtest", &all, &mut acc, &mut deferred);
+        let counts = load_virtual_pack_contents("mod/vtest", &all, &mut acc, &mut deferred, None);
         assert_eq!(counts.recipes, 1);
         assert_eq!(counts.loot_tables, 1);
         assert_eq!(counts.functions, 1);
@@ -718,5 +726,256 @@ mod tests {
                 .is_some()
         );
         let _ = DatapackManager::new();
+    }
+    fn with_recipe_acc<T>(check: impl FnOnce(&mut PackContentAccumulators<'_>) -> T) -> T {
+        let mut recipes = Vec::new();
+        let mut functions = HashMap::new();
+        let mut function_tags = HashMap::new();
+        #[cfg(feature = "gametest")]
+        let mut test_instances = test_loader::TestInstanceRegistry::new();
+        let mut damage_types = HashMap::new();
+        let mut context_int_providers = context_provider_loader::ContextProviderRegistry::new();
+        let mut context_float_providers = context_provider_loader::ContextProviderRegistry::new();
+        let mut loot_tables = HashMap::new();
+        let mut dynamic_registries = HashMap::new();
+        let mut trade_registry = trade_loader::TradeRegistry::default();
+        let mut advancements = HashMap::new();
+        let mut predicates = HashMap::new();
+        let mut item_modifiers = HashMap::new();
+        let mut slot_sources = HashMap::new();
+        let mut tags = HashMap::new();
+
+        let mut acc = PackContentAccumulators {
+            filters: Vec::new(),
+            recipes: &mut recipes,
+            functions: &mut functions,
+            function_tags: &mut function_tags,
+            #[cfg(feature = "gametest")]
+            test_instances: &mut test_instances,
+            damage_types: &mut damage_types,
+            context_int_providers: &mut context_int_providers,
+            context_float_providers: &mut context_float_providers,
+            loot_tables: &mut loot_tables,
+            dynamic_registries: &mut dynamic_registries,
+            dimension_definitions: None,
+            trade_registry: &mut trade_registry,
+            advancements: &mut advancements,
+            predicates: &mut predicates,
+            item_modifiers: &mut item_modifiers,
+            slot_sources: &mut slot_sources,
+            tags: &mut tags,
+        };
+        check(&mut acc)
+    }
+
+    fn owned_archive(
+        recipes: &[(&str, &str)],
+        owner: &RecipeOwner,
+    ) -> (String, crate::data::datapack::BuiltinPackSource) {
+        let files = recipes
+            .iter()
+            .map(|(name, json)| {
+                (
+                    format!("data/vtest/recipe/{name}.json"),
+                    json.as_bytes().to_vec(),
+                )
+            })
+            .collect();
+        // Reusing the display id deliberately cannot confer another token's ownership.
+        (
+            "mod/same_name".to_owned(),
+            crate::data::datapack::BuiltinPackSource::Archive {
+                archive: Arc::new(MemoryArchive(files)),
+                recipe_owner: Some(owner.clone()),
+            },
+        )
+    }
+
+    fn install_catalog(
+        manager: &crate::server::recipe::RecipeManager,
+        acc: &PackContentAccumulators<'_>,
+    ) {
+        let (recipes, owners) =
+            crate::data::datapack::resolve_recipe_overrides(acc.recipes.clone());
+        let blocked = crate::data::datapack::blocked_generated_recipes(&acc.filters);
+        manager.set_datapack_recipes_with_owners(recipes, blocked, owners);
+    }
+
+    fn result_id<'a>(
+        snapshot: &'a crate::server::recipe::RecipeOriginSnapshot,
+        key: &str,
+    ) -> Option<&'a str> {
+        snapshot.recipes().iter().find_map(|recipe| {
+            use pumpkin_protocol::codec::recipe::OwnedCraftingRecipe;
+            match recipe {
+                DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless {
+                    recipe_id: Some(id),
+                    result,
+                    ..
+                }) if id.as_ref() == key => Some(result.item_id.as_ref()),
+                _ => None,
+            }
+        })
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn winning_recipe_ownership_follows_actual_archive_priority_and_world_filters()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::data::datapack::{load_builtin_datapacks_from, load_pack_contents};
+        use crate::server::recipe::RecipeManager;
+
+        const IRON: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:iron_ingot","count":1}}"#;
+        const GOLD: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:gold_ingot","count":1}}"#;
+        const DIAMOND: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:diamond","count":1}}"#;
+
+        let first = RecipeOwner::new();
+        let second = RecipeOwner::new();
+        assert!(!first.same(&second));
+
+        // Exercise the actual single built-in fast path.
+        with_recipe_acc(|acc| {
+            let manager = RecipeManager::new();
+            let mut loaded = Vec::new();
+            load_builtin_datapacks_from(
+                vec![owned_archive(&[("ingot", IRON)], &first)],
+                acc,
+                &mut loaded,
+            );
+            assert_eq!(loaded.len(), 1);
+            install_catalog(&manager, acc);
+            let snapshot = manager.recipe_origin_snapshot();
+            assert_eq!(
+                result_id(&snapshot, "vtest:ingot"),
+                Some("minecraft:iron_ingot")
+            );
+            assert!(snapshot.owned_by("vtest:ingot", &first));
+            assert!(!snapshot.owned_by("vtest:ingot", &second));
+        });
+
+        // Exercise the real parallel built-in parse + ordered merge and then
+        // a real higher-priority world directory. No global registration state.
+        with_recipe_acc(|acc| {
+            let manager = RecipeManager::new();
+            let mut loaded = Vec::new();
+            load_builtin_datapacks_from(
+                vec![
+                    owned_archive(
+                        &[("ingot", IRON), ("retained", IRON), ("filterable", IRON)],
+                        &first,
+                    ),
+                    owned_archive(&[("ingot", GOLD), ("retained", "not-json")], &second),
+                ],
+                acc,
+                &mut loaded,
+            );
+            assert_eq!(loaded.len(), 2);
+            install_catalog(&manager, acc);
+            let old = manager.recipe_origin_snapshot();
+            assert_eq!(result_id(&old, "vtest:ingot"), Some("minecraft:gold_ingot"));
+            assert!(old.owned_by("vtest:ingot", &second));
+            assert!(!old.owned_by("vtest:ingot", &first));
+            assert!(old.owned_by("vtest:retained", &first));
+            assert!(old.owned_by("vtest:filterable", &first));
+
+            let world_pack = tempfile::tempdir()?;
+            let recipe_dir = world_pack.path().join("data/vtest/recipe");
+            std::fs::create_dir_all(&recipe_dir)?;
+            std::fs::write(recipe_dir.join("ingot.json"), DIAMOND)?;
+            std::fs::write(
+                world_pack.path().join("pack.mcmeta"),
+                r#"{"pack":{"pack_format":61,"description":"world override"},"filter":{"block":[{"namespace":"vtest","path":"recipe/filterable.json"},{"namespace":"minecraft","path":"recipe/.*"}]}}"#,
+            )?;
+            assert_eq!(load_pack_contents(world_pack.path(), acc).recipes, 1);
+            install_catalog(&manager, acc);
+            let world = manager.recipe_origin_snapshot();
+            assert!(world.revision() > old.revision());
+            assert!(old.blocked_vanilla().is_none());
+            assert!(world.blocked_vanilla().is_some_and(|keys| !keys.is_empty()));
+            assert_eq!(result_id(&world, "vtest:ingot"), Some("minecraft:diamond"));
+            assert!(!world.owned_by("vtest:ingot", &first));
+            assert!(!world.owned_by("vtest:ingot", &second));
+            assert!(world.owned_by("vtest:retained", &first));
+            assert!(result_id(&world, "vtest:filterable").is_none());
+            assert!(!world.owned_by("vtest:filterable", &first));
+            // The old receipt is immutable and not a fresh ownership query.
+            assert!(old.owned_by("vtest:ingot", &second));
+            assert_eq!(result_id(&old, "vtest:ingot"), Some("minecraft:gold_ingot"));
+
+            let external = recipe_loader::parse_recipe("vtest", "retained", GOLD)
+                .ok_or("missing valid direct external recipe")?;
+            manager.add_recipes([external]);
+            let after_add = manager.recipe_origin_snapshot();
+            assert!(after_add.revision() > world.revision());
+            assert!(!after_add.owned_by("vtest:retained", &first));
+            assert!(world.owned_by("vtest:retained", &first));
+            assert_eq!(after_add.blocked_vanilla(), world.blocked_vanilla());
+
+            install_catalog(&manager, acc);
+            assert!(
+                manager
+                    .recipe_origin_snapshot()
+                    .owned_by("vtest:retained", &first)
+            );
+            manager.clear();
+            let empty = manager.recipe_origin_snapshot();
+            assert!(empty.recipes().is_empty());
+            assert!(!empty.owned_by("vtest:retained", &first));
+            assert!(empty.blocked_vanilla().is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn direct_recipe_additions_revoke_only_the_existing_wire_key_aliases()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::server::recipe::RecipeManager;
+        use pumpkin_protocol::codec::recipe::OwnedCraftingRecipe;
+
+        const JSON: &str = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:iron_ingot","count":1}}"#;
+        let owner = RecipeOwner::new();
+        let manager = RecipeManager::new();
+        let vanilla = recipe_loader::parse_recipe("minecraft", "owned", JSON)
+            .ok_or("missing vanilla recipe")?;
+        let managed = recipe_loader::parse_recipe("vtest", "retained", JSON)
+            .ok_or("missing managed recipe")?;
+        let other = recipe_loader::parse_recipe("vtest", "other", JSON)
+            .ok_or("missing unrelated recipe")?;
+        manager.set_datapack_recipes_with_owners(
+            vec![vanilla.clone(), managed, other],
+            std::collections::HashSet::new(),
+            ["minecraft:owned", "vtest:retained", "vtest:other"]
+                .into_iter()
+                .map(|key| (key.to_owned(), owner.clone()))
+                .collect(),
+        );
+        let before = manager.recipe_origin_snapshot();
+        assert!(before.owned_by("minecraft:owned", &owner));
+        assert!(before.owned_by("vtest:retained", &owner));
+
+        // Direct plugin APIs need not pass through the canonical loader.
+        let mut unqualified = vanilla;
+        let DynamicRecipe::Crafting(OwnedCraftingRecipe::Shapeless { recipe_id, .. }) =
+            &mut unqualified
+        else {
+            return Err("expected a shapeless recipe".into());
+        };
+        *recipe_id = Some("owned".into());
+        manager.add_recipe(unqualified);
+        assert!(
+            !manager
+                .recipe_origin_snapshot()
+                .owned_by("minecraft:owned", &owner)
+        );
+        assert!(before.owned_by("minecraft:owned", &owner));
+
+        let malformed = recipe_loader::parse_recipe("minecraft", "vtest:retained", JSON)
+            .ok_or("missing synthetic malformed alias")?;
+        manager.add_recipe(malformed);
+        let after = manager.recipe_origin_snapshot();
+        assert!(!after.owned_by("vtest:retained", &owner));
+        assert!(after.owned_by("vtest:other", &owner));
+        assert!(before.owned_by("vtest:retained", &owner));
+        Ok(())
     }
 }

@@ -155,12 +155,20 @@ impl PoolAliasLookup {
         }
     }
 
+    /// Resolve a selected alias chain, or refuse it if it revisits a key.
     #[must_use]
-    pub fn lookup<'a>(&'a self, mut id: &'a str, _random: &mut RandomGenerator) -> &'a str {
-        while let Some(target) = self.aliases.get(id) {
+    pub fn lookup<'a>(&'a self, mut id: &'a str, _random: &mut RandomGenerator) -> Option<&'a str> {
+        let original = id;
+        // An acyclic chain cannot follow more edges than there are keys.
+        // Includes one extra lookup to accept a terminal, non-aliased ID.
+        for _ in 0..=self.aliases.len() {
+            let Some(target) = self.aliases.get(id) else {
+                return Some(id);
+            };
             id = target.as_str();
         }
-        id
+        tracing::debug!("Cyclic jigsaw pool alias chain from {original}");
+        None
     }
 }
 
@@ -302,7 +310,9 @@ impl Placer {
             let source_jigsaw_local_y = source_jigsaw_pos.0.y - source_box_y;
             let mut source_jigsaw_base_height = i32::MIN;
 
-            let pool_name = pool_alias_lookup.lookup(&source_jigsaw.pool, random);
+            let Some(pool_name) = pool_alias_lookup.lookup(&source_jigsaw.pool, random) else {
+                continue;
+            };
             if pool_name == "minecraft:empty" || pool_name.is_empty() {
                 continue;
             }
@@ -316,8 +326,9 @@ impl Placer {
                 continue;
             }
 
-            let fallback_pool_name = pool_alias_lookup.lookup(&target_pool.fallback, random);
-            let fallback_pool = TemplatePool::discover(fallback_pool_name);
+            let fallback_pool = pool_alias_lookup
+                .lookup(&target_pool.fallback, random)
+                .and_then(TemplatePool::discover);
 
             let attach_inside_source = source_bb.contains(
                 target_jigsaw_pos.0.x,
@@ -387,16 +398,17 @@ impl Placer {
                                 continue;
                             }
 
-                            let child_pool_name =
-                                pool_alias_lookup.lookup(&target_jigsaw_x.pool, random);
-                            let child_pool = TemplatePool::discover(child_pool_name);
+                            let child_pool = pool_alias_lookup
+                                .lookup(&target_jigsaw_x.pool, random)
+                                .and_then(TemplatePool::discover);
                             let child_pool_size =
                                 child_pool.as_ref().map_or(0, |p| p.get_max_size());
                             let child_fallback_size = child_pool
                                 .as_ref()
                                 .and_then(|p| {
-                                    let fb_name = pool_alias_lookup.lookup(&p.fallback, random);
-                                    TemplatePool::discover(fb_name)
+                                    pool_alias_lookup
+                                        .lookup(&p.fallback, random)
+                                        .and_then(TemplatePool::discover)
                                 })
                                 .map_or(0, |p| p.get_max_size());
 
@@ -565,6 +577,7 @@ impl JigsawPlacement {
             dimension_padding,
             liquid_settings,
             pool_alias_lookup,
+            |_, _| true,
             |_| true,
         )
     }
@@ -583,6 +596,7 @@ impl JigsawPlacement {
         dimension_padding: DimensionPadding,
         liquid_settings: LiquidSettings,
         pool_alias_lookup: &PoolAliasLookup,
+        mut can_column_match_biome: impl FnMut(i32, i32) -> bool,
         is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         if max_distance_from_center.horizontal > MAX_TOTAL_STRUCTURE_RANGE {
@@ -591,7 +605,7 @@ impl JigsawPlacement {
 
         let max_depth = max_depth.clamp(MIN_DEPTH, MAX_DEPTH);
 
-        let actual_start_pool_id = pool_alias_lookup.lookup(start_pool_id, &mut context.random);
+        let actual_start_pool_id = pool_alias_lookup.lookup(start_pool_id, &mut context.random)?;
         let pool = TemplatePool::discover(actual_start_pool_id)?;
         let center_rotation = Rotation::from_index(context.random.next_bounded_i32(4) as u8);
         let center_element = pool.get_random_element(&mut context.random);
@@ -639,6 +653,10 @@ impl JigsawPlacement {
 
         let center_x = i32::midpoint(box_.max.x, box_.min.x);
         let center_z = i32::midpoint(box_.max.z, box_.min.z);
+
+        if project_start_to_heightmap && !can_column_match_biome(center_x, center_z) {
+            return None;
+        }
 
         let bottom_y = if project_start_to_heightmap {
             position.0.y
@@ -842,4 +860,88 @@ fn can_attach(source: &JigsawBlock, target: &JigsawBlock) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod pool_alias_tests {
+    use super::PoolAliasLookup;
+    use pumpkin_util::random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand};
+    use pumpkin_worldgen_model::structure::StructureStruct;
+
+    #[test]
+    fn lookup_preserves_valid_chains_and_refuses_cycles_without_rng_draws() {
+        let mut lookup = PoolAliasLookup::new();
+        lookup.add_direct("minecraft:alias_a".to_owned(), "alias_b".to_owned());
+        lookup.add_direct("alias_b".to_owned(), "demo:pool".to_owned());
+        lookup.add_direct("demo:tail".to_owned(), "minecraft:alias_a".to_owned());
+        lookup.add_direct("demo:self".to_owned(), "demo:self".to_owned());
+        lookup.add_direct("minecraft:cycle_a".to_owned(), "cycle_b".to_owned());
+        lookup.add_direct("cycle_b".to_owned(), "minecraft:cycle_a".to_owned());
+        lookup.add_direct("demo:into_cycle".to_owned(), "cycle_a".to_owned());
+
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+        let mut control = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+        for id in ["alias_a", "minecraft:alias_a", "alias_b", "demo:tail"] {
+            assert_eq!(lookup.lookup(id, &mut random), Some("demo:pool"));
+        }
+        assert_eq!(
+            lookup.lookup("demo:unmapped", &mut random),
+            Some("demo:unmapped")
+        );
+        for id in [
+            "demo:self",
+            "cycle_a",
+            "minecraft:cycle_a",
+            "cycle_b",
+            "demo:into_cycle",
+        ] {
+            assert_eq!(lookup.lookup(id, &mut random), None);
+        }
+        assert_eq!(
+            random.next_bounded_i32(1000),
+            control.next_bounded_i32(1000)
+        );
+    }
+
+    #[test]
+    fn selected_random_and_group_bindings_from_raw_structure_refuse_cycles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // This is the same raw deserialization and runtime builder used by
+        // WorldgenOverrides, not a manually assembled alias map. No global
+        // registry installation or generation worker is required.
+        let raw: StructureStruct = serde_json::from_value(serde_json::json!({
+            "type": "minecraft:jigsaw",
+            "biomes": "minecraft:plains",
+            "step": "surface_structures",
+            "start_pool": "demo:a",
+            "size": 1,
+            "pool_aliases": [
+                {
+                    "type": "minecraft:random",
+                    "alias": "demo:a",
+                    "targets": [{"data": "demo:b", "weight": 1}]
+                },
+                {
+                    "type": "minecraft:random_group",
+                    "groups": [{
+                        "weight": 1,
+                        "data": [
+                            {"type": "minecraft:direct", "alias": "demo:b", "target": "demo:a"},
+                            {"type": "minecraft:direct", "alias": "demo:unrelated", "target": "demo:pool"}
+                        ]
+                    }]
+                }
+            ]
+        }))?;
+        let structure = raw.build()?;
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(42));
+        let lookup = PoolAliasLookup::from_bindings(structure.pool_aliases, &mut random);
+        assert_eq!(lookup.lookup("demo:a", &mut random), None);
+        assert_eq!(lookup.lookup("demo:b", &mut random), None);
+        assert_eq!(
+            lookup.lookup("demo:unrelated", &mut random),
+            Some("demo:pool")
+        );
+        Ok(())
+    }
 }
