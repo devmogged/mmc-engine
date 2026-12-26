@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, LazyLock, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -14,7 +14,7 @@ use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, Semaphore, mpsc};
 use tracing::error;
 use xxhash_rust::xxh64::xxh64;
 
@@ -35,6 +35,32 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_b
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Share the expensive flush admission across dimensions and both region savers. Tokio's
+// blocking pool and Rayon alone do not bound how many decoded regions can wait for encoding.
+static REGION_FLUSH_ADMISSION: LazyLock<Semaphore> = LazyLock::new(|| {
+    Semaphore::new(std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(2)))
+});
+
+async fn run_admitted_region_flush<T, F>(
+    admission: &'static Semaphore,
+    task: F,
+) -> std::io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    // Acquire before spawning or taking the region state lock. Keep the permit inside
+    // the blocking task: cancellation of its async waiter must not admit more work early.
+    let permit = admission.acquire().await.map_err(std::io::Error::other)?;
+    run_blocking(move || {
+        let _permit = permit;
+        task()
+    })
+    .await
+    .map_err(std::io::Error::other)
+}
+
 type ChunkDecoder<D> = fn(&bytes::Bytes, Vector2<i32>) -> Result<D, ChunkReadingError>;
 
 pub(crate) trait PathFromLevelFolder {
@@ -544,18 +570,24 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
                 .map(|entry| entry.save_pending(self.config.clone(), self.encode_entities)),
         )
         .await;
-        let result = run_blocking(move || {
-            let mut result = Ok(());
-            for entry in entries {
+        let flush_results = join_all(entries.into_iter().map(|entry| {
+            run_admitted_region_flush(&REGION_FLUSH_ADMISSION, move || {
                 if let Err(err) = entry.flush(sync, only_due) {
                     error!("Failed writing region file: {err}");
-                    result = Err(err.to_string());
+                    return Err(err.to_string());
                 }
-            }
-            result
-        })
+                Ok(())
+            })
+        }))
         .await;
-        let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
+        let mut flushed = Ok(());
+        for res in flush_results {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => flushed = Err(err),
+                Err(_) => return Err("Region flush task failed".to_owned()),
+            }
+        }
         pending
             .into_iter()
             .find_map(Result::err)
@@ -743,9 +775,9 @@ where
         entry
             .save_pending(self.config.clone(), self.encode_entities)
             .await?;
-        run_blocking(move || entry.flush(true, false))
+        run_admitted_region_flush(&REGION_FLUSH_ADMISSION, move || entry.flush(true, false))
             .await
-            .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err)))?
+            .map_err(ChunkWritingError::IoError)?
             .map_err(ChunkWritingError::IoError)
     }
 
@@ -1157,6 +1189,73 @@ where
 #[cfg(test)]
 mod region_status_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_flush_waiter_keeps_admission_until_blocking_exit() {
+        static ADMISSION: Semaphore = Semaphore::const_new(1);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let task = tokio::spawn(run_admitted_region_flush(&ADMISSION, move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }));
+        started_rx.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(ADMISSION.available_permits(), 0);
+        release_tx.send(()).unwrap();
+        run_admitted_region_flush(&ADMISSION, || ()).await.unwrap();
+        assert_eq!(ADMISSION.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn parallel_flush_reopens_more_dirty_regions_than_the_cache_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let entities = ChunkFileManager::<PumpFile, ChunkData>::new(());
+        let slot_payload = |folder: &str, x: usize, slot: usize| {
+            bytes::Bytes::from(format!("{folder}/{x}/{slot}"))
+        };
+        let slots = [0, 8, 16, 24, 256];
+        for (manager, folder) in [(&chunks, "region"), (&entities, "entities")] {
+            for x in 0..=PumpFile::CACHE_CAPACITY {
+                let region = Vector2::new(i32::try_from(x).unwrap(), 0);
+                let path = dir.path().join(folder).join(PumpFile::file_name(region));
+                let entry = manager.entry(region, path);
+                entry.open().await.unwrap();
+                let mut state = entry.state().unwrap().write().unwrap();
+                for slot in slots {
+                    state.file.stage_chunk(
+                        slot,
+                        PumpFile::encode_chunk(slot_payload(folder, x, slot), &()).unwrap(),
+                    );
+                }
+                state.staged_since = Some(Instant::now());
+            }
+            manager.evict();
+            assert_eq!(manager.entries().len(), PumpFile::CACHE_CAPACITY + 1);
+        }
+        let (chunk_result, entity_result) = tokio::join!(chunks.flush_all(), entities.flush_all());
+        chunk_result.unwrap();
+        entity_result.unwrap();
+        drop(chunks);
+        drop(entities);
+        for folder in ["region", "entities"] {
+            for x in 0..=PumpFile::CACHE_CAPACITY {
+                let region = Vector2::new(i32::try_from(x).unwrap(), 0);
+                let path = dir.path().join(folder).join(PumpFile::file_name(region));
+                let file = PumpFile::open(&path, region).unwrap();
+                for slot in slots {
+                    let encoded = file.read_chunk(slot).unwrap().unwrap();
+                    assert_eq!(
+                        PumpFile::decode_chunk(encoded).unwrap(),
+                        slot_payload(folder, x, slot)
+                    );
+                }
+                assert!(!file.has_chunk(1));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn retained_write_survives_failed_open_and_later_flush() {
