@@ -131,12 +131,6 @@ struct PossibleJump {
     weight: i32,
 }
 
-enum ReachabilityState {
-    Uncomputed,
-    Unavailable,
-    Ready(BoundedReachability),
-}
-
 struct JumpArcParams {
     mob_pos: Vector3<f64>,
     gravity: f64,
@@ -300,12 +294,17 @@ impl LongJumpToRandomPos {
                 * f64::from(self.max_jump_velocity_multiplier))
                 as f32,
         };
-        let mut reachability = ReachabilityState::Uncomputed;
+        let mut reachability = tick
+            .mob
+            .get_mob_entity()
+            .steered()
+            .navigator()
+            .begin_bounded_reachability(living, MIN_PATHFIND_DISTANCE_TO_VALID_JUMP);
         let mut deferred_look_candidates: Vec<BlockPos> = Vec::new();
 
         while self.remaining_candidates > 0 {
             let Some(jump) = self.get_jump_candidate(tick) else {
-                continue;
+                break;
             };
             let target_pos = jump.target_pos;
             if (body_pos.0.x == target_pos.0.x && body_pos.0.z == target_pos.0.z)
@@ -313,17 +312,8 @@ impl LongJumpToRandomPos {
             {
                 continue;
             }
-            if matches!(reachability, ReachabilityState::Uncomputed) {
-                reachability = tick
-                    .mob
-                    .get_mob_entity()
-                    .steered()
-                    .navigator()
-                    .compute_bounded_reachability(living, MIN_PATHFIND_DISTANCE_TO_VALID_JUMP)
-                    .map_or(ReachabilityState::Unavailable, ReachabilityState::Ready);
-            }
-            if let ReachabilityState::Ready(cache) = &reachability
-                && cache.is_definitely_reachable(tick.world, target_pos)
+            if let Some(cache) = &reachability
+                && cache.is_within_bounded_reach(tick.world, target_pos)
             {
                 deferred_look_candidates.push(target_pos);
                 continue;
@@ -338,20 +328,14 @@ impl LongJumpToRandomPos {
             };
             let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(target_pos));
             tick.state.set(types::LOOK_TARGET, tracker);
-            let is_reachable = match &mut reachability {
-                ReachabilityState::Ready(cache) => tick
-                    .mob
+            let promote_flood_fill = self.remaining_candidates > 0;
+            let is_reachable = reachability.as_mut().is_some_and(|cache| {
+                tick.mob
                     .get_mob_entity()
                     .steered()
                     .navigator()
-                    .is_reachable_within_cached(
-                        living,
-                        target_pos,
-                        MIN_PATHFIND_DISTANCE_TO_VALID_JUMP,
-                        cache,
-                    ),
-                ReachabilityState::Uncomputed | ReachabilityState::Unavailable => false,
-            };
+                    .is_reachable_within_cached(living, target_pos, promote_flood_fill, cache)
+            });
             if !is_reachable {
                 self.chosen_jump = Some(jump_vector);
                 self.prepare_jump_start = tick.time;
@@ -359,7 +343,7 @@ impl LongJumpToRandomPos {
             }
         }
 
-        if let ReachabilityState::Ready(cache) = &mut reachability {
+        if let Some(cache) = &mut reachability {
             Self::restore_last_walkable_look_target(
                 tick,
                 &arc_params,
@@ -392,12 +376,7 @@ impl LongJumpToRandomPos {
                     .get_mob_entity()
                     .steered()
                     .navigator()
-                    .is_reachable_within_cached(
-                        living,
-                        target_pos,
-                        MIN_PATHFIND_DISTANCE_TO_VALID_JUMP,
-                        cache,
-                    );
+                    .is_reachable_within_cached(living, target_pos, false, cache);
                 break;
             }
         }
@@ -553,11 +532,13 @@ pub fn default_acceptable_landing_spot(mob: &dyn Mob, target_pos: BlockPos) -> b
 pub fn lands_on_trapdoor(mob: &dyn Mob, target_pos: BlockPos) -> bool {
     let entity = mob.get_entity();
     let world = entity.world.load_full();
-    let target_is_air = world.get_block_state(&target_pos).is_air();
+    let check_pos = if world.get_block_state(&target_pos).is_air() {
+        target_pos.down().0
+    } else {
+        target_pos.0
+    };
     let context = PathfindingContext::without_cache(entity.block_pos.load().0, world);
-    context.compute_path_type_from_state(target_pos.0) == PathType::Trapdoor
-        || (target_is_air
-            && context.compute_path_type_from_state(target_pos.down().0) == PathType::Trapdoor)
+    context.compute_path_type_from_state(check_pos) == PathType::Trapdoor
 }
 
 /// Launch velocity reaching `target` at `angle` degrees, if one exists below the cap.
@@ -831,6 +812,7 @@ mod tests {
             assert!(brain.get(types::LOOK_TARGET).is_none());
             assert_eq!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS), Some(&20));
         });
+        flat_world.level.shutdown().await;
 
         let gap_folder = tempfile::tempdir()?;
         let gap_world = fixture_world(&gap_folder);
@@ -854,6 +836,7 @@ mod tests {
             assert_eq!(look, Some(BlockPos::new(10, 64, 7)));
             assert!(brain.get(types::LONG_JUMP_COOLDOWN_TICKS).is_none());
         });
+        gap_world.level.shutdown().await;
         Ok(())
     }
 }

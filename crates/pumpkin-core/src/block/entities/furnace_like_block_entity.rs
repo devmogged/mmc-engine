@@ -844,7 +844,7 @@ macro_rules! impl_block_entity_for_cooking {
                             },
                         );
                     }
-                    if was_burning && !self.is_burning() {
+                    if was_burning {
                         self.update_lit_block_state(world, false);
                         self.mark_dirty();
                     }
@@ -1506,6 +1506,7 @@ mod tests {
             smelting.extract_experience_from_recipes(&get_recipe_experience),
             1
         );
+        world.level.shutdown().await;
         Ok(())
     }
 }
