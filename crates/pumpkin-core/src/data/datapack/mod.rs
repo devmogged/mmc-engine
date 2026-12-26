@@ -44,7 +44,7 @@ use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
 use crate::server::Server;
-use crate::server::recipe::RecipeManager;
+use crate::server::recipe::{RecipeManager, RecipeOwner};
 use crate::world::loot::LootTableHandle;
 
 use self::context_provider_loader::ContextProviderRegistry;
@@ -367,7 +367,7 @@ impl DatapackManager {
         let datapacks_dir = world_path.join("datapacks");
         structure_loader::clear_dynamic_worldgen_data();
         let mut loaded_packs_vec = Vec::new();
-        let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
+        let mut all_recipes: Vec<TrackedRecipe> = Vec::new();
         let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
         let function_count = function_loader::load_test_functions(&mut all_functions);
         if function_count > 0 {
@@ -461,10 +461,8 @@ impl DatapackManager {
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        recipe_manager.set_datapack_recipes(
-            resolve_recipe_overrides(all_recipes),
-            blocked_vanilla_recipes,
-        );
+        let (recipes, owners) = resolve_recipe_overrides(all_recipes);
+        recipe_manager.set_datapack_recipes_with_owners(recipes, blocked_vanilla_recipes, owners);
         pumpkin_protocol::codec::recipe::clear_recipe_str_interner();
         let all_functions = share_function_bodies(all_functions);
         *self
@@ -2228,9 +2226,21 @@ fn build_damage_type_registry(
     damage_type_registry
 }
 
+#[derive(Clone)]
+struct TrackedRecipe {
+    recipe: DynamicRecipe,
+    owner: Option<RecipeOwner>,
+}
+
+impl TrackedRecipe {
+    fn recipe_id(&self) -> Option<&str> {
+        self.recipe.recipe_id()
+    }
+}
+
 struct PackContentAccumulators<'a> {
     filters: Vec<ResourceFilter>,
-    recipes: &'a mut Vec<DynamicRecipe>,
+    recipes: &'a mut Vec<TrackedRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
     function_tags: &'a mut HashMap<String, Vec<String>>,
     #[cfg(feature = "gametest")]
@@ -2301,7 +2311,10 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
 #[derive(Clone)]
 enum BuiltinPackSource {
     Dir(PathBuf),
-    Archive(Arc<dyn DatapackArchive>),
+    Archive {
+        archive: Arc<dyn DatapackArchive>,
+        recipe_owner: Option<RecipeOwner>,
+    },
 }
 
 static BUILTIN_DATAPACKS: RwLock<Vec<(String, BuiltinPackSource)>> = RwLock::new(Vec::new());
@@ -2341,10 +2354,39 @@ pub fn register_builtin_datapack(id: String, path: PathBuf) {
 /// Adds a virtual/archive-backed datapack that loads with every world without extracting loose
 /// files to disk. Call it before the server starts.
 pub fn register_builtin_datapack_archive(id: String, archive: Arc<dyn DatapackArchive>) {
+    register_builtin_archive(id, archive, None);
+}
+
+/// Register an archive whose successfully parsed, winning recipes can be
+/// distinguished from other packages or higher-priority world datapacks.
+///
+/// An opaque token represents this registration, not its display name or
+/// resource namespace, and survives the archive's immutable load snapshots.
+#[must_use]
+pub fn register_owned_builtin_datapack_archive(
+    id: String,
+    archive: Arc<dyn DatapackArchive>,
+) -> RecipeOwner {
+    let owner = RecipeOwner::new();
+    register_builtin_archive(id, archive, Some(owner.clone()));
+    owner
+}
+
+fn register_builtin_archive(
+    id: String,
+    archive: Arc<dyn DatapackArchive>,
+    recipe_owner: Option<RecipeOwner>,
+) {
     BUILTIN_DATAPACKS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((id, BuiltinPackSource::Archive(archive)));
+        .push((
+            id,
+            BuiltinPackSource::Archive {
+                archive,
+                recipe_owner,
+            },
+        ));
 }
 
 struct OwnedPackLoad {
@@ -2356,7 +2398,7 @@ struct OwnedPackLoad {
     known_packs: Vec<KnownPackData>,
     counts: PackContentCounts,
     filters: Vec<ResourceFilter>,
-    recipes: Vec<DynamicRecipe>,
+    recipes: Vec<TrackedRecipe>,
     functions: HashMap<String, Vec<String>>,
     function_tags: HashMap<String, Vec<String>>,
     #[cfg(feature = "gametest")]
@@ -2402,7 +2444,7 @@ fn pin_builtin_archives(packs: &mut [(String, BuiltinPackSource)]) {
     for (_, source) in packs {
         // The registry lock is already released. Select once before either parsing
         // path and retain this very same Arc in LoadedDatapack for later reads.
-        if let BuiltinPackSource::Archive(archive) = source
+        if let BuiltinPackSource::Archive { archive, .. } = source
             && let Some(snapshot) = archive.snapshot_for_load(&mut memo)
         {
             *archive = snapshot;
@@ -2447,7 +2489,7 @@ mod archive_snapshot_tests {
         packs
             .iter()
             .map(|(_, source)| match source {
-                BuiltinPackSource::Archive(archive) => archive,
+                BuiltinPackSource::Archive { archive, .. } => archive,
                 BuiltinPackSource::Dir(_) => panic!("expected archive fixture"),
             })
             .collect()
@@ -2477,14 +2519,21 @@ mod archive_snapshot_tests {
     fn reload_keeps_the_same_archive_for_parse_and_retained_reads() {
         let rewriting = Arc::new(Dynamic(AtomicU8::new(7)));
         let unchanged: Arc<dyn DatapackArchive> = Arc::new(Snapshot(42));
+        let owner = RecipeOwner::new();
         let registered = [
             (
                 "dynamic".to_owned(),
-                BuiltinPackSource::Archive(rewriting.clone()),
+                BuiltinPackSource::Archive {
+                    archive: rewriting.clone(),
+                    recipe_owner: Some(owner.clone()),
+                },
             ),
             (
                 "static".to_owned(),
-                BuiltinPackSource::Archive(unchanged.clone()),
+                BuiltinPackSource::Archive {
+                    archive: unchanged.clone(),
+                    recipe_owner: None,
+                },
             ),
         ];
         let mut old_generation = registered.clone();
@@ -2499,6 +2548,13 @@ mod archive_snapshot_tests {
         let next = archives(&next_generation);
         assert_eq!(next[0].read(&listed[0].0), Some(vec![9]));
         assert_eq!(old[0].read(&listed[0].0), Some(vec![7]));
+        for generation in [&old_generation, &next_generation] {
+            assert!(matches!(
+                &generation[0].1,
+                BuiltinPackSource::Archive { recipe_owner: Some(actual), .. }
+                    if actual.same(&owner)
+            ));
+        }
     }
 }
 
@@ -2507,10 +2563,19 @@ fn load_builtin_datapacks(
     acc: &mut PackContentAccumulators<'_>,
     loaded_packs_vec: &mut Vec<LoadedDatapack>,
 ) {
-    let mut packs = BUILTIN_DATAPACKS
+    let packs = BUILTIN_DATAPACKS
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    load_builtin_datapacks_from(packs, acc, loaded_packs_vec);
+}
+
+#[allow(clippy::too_many_lines)]
+fn load_builtin_datapacks_from(
+    mut packs: Vec<(String, BuiltinPackSource)>,
+    acc: &mut PackContentAccumulators<'_>,
+    loaded_packs_vec: &mut Vec<LoadedDatapack>,
+) {
     pin_builtin_archives(&mut packs);
     if packs.len() <= 1 {
         for (id, source) in packs {
@@ -2527,7 +2592,10 @@ fn load_builtin_datapacks(
                         counts,
                     )
                 }
-                BuiltinPackSource::Archive(archive) => {
+                BuiltinPackSource::Archive {
+                    archive,
+                    recipe_owner,
+                } => {
                     let files = archive.read_all();
                     let (description, pack_format, known_packs) = files
                         .iter()
@@ -2538,8 +2606,13 @@ fn load_builtin_datapacks(
                             |text| parse_pack_mcmeta(text.strip_prefix('\u{feff}').unwrap_or(text)),
                         );
                     let mut deferred = virtual_pack::DeferredVirtualStructures::default();
-                    let mut counts =
-                        virtual_pack::load_virtual_pack_contents(&id, &files, acc, &mut deferred);
+                    let mut counts = virtual_pack::load_virtual_pack_contents(
+                        &id,
+                        &files,
+                        acc,
+                        &mut deferred,
+                        recipe_owner.as_ref(),
+                    );
                     deferred.register_all(&mut counts);
                     (
                         PathBuf::new(),
@@ -2640,7 +2713,10 @@ fn load_builtin_datapacks(
                         counts,
                     )
                 }
-                BuiltinPackSource::Archive(archive) => {
+                BuiltinPackSource::Archive {
+                    archive,
+                    recipe_owner,
+                } => {
                     let files = archive.read_all();
                     let (description, pack_format, known_packs) = files
                         .iter()
@@ -2655,6 +2731,7 @@ fn load_builtin_datapacks(
                         &files,
                         &mut local_acc,
                         &mut virtual_structures,
+                        recipe_owner.as_ref(),
                     );
                     (
                         PathBuf::new(),
@@ -2963,7 +3040,13 @@ fn load_pack_contents_inner(
             .filter_map(|&(ns, stem, content)| recipe_loader::parse_recipe(ns, stem, content))
             .collect();
         counts.recipes += parsed.len();
-        acc.recipes.extend(parsed);
+        // A directory/world pack is not a registered archive owner, even
+        // when it defines the same canonical resource key or pack name.
+        acc.recipes
+            .extend(parsed.into_iter().map(|recipe| TrackedRecipe {
+                recipe,
+                owner: None,
+            }));
     }
 
     if !loot_table_entries.is_empty() {
@@ -4012,19 +4095,25 @@ fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
 
 /// Keep the last definition of each datapack recipe id (highest pack priority).
 /// Unnamed recipes remain independent.
-fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
-    let mut seen = std::collections::HashSet::new();
-    let mut resolved = recipes
-        .into_iter()
-        .rev()
-        .filter(|recipe| {
-            recipe
-                .recipe_id()
-                .is_none_or(|id| seen.insert(id.to_owned()))
-        })
-        .collect::<Vec<_>>();
+fn resolve_recipe_overrides(
+    recipes: Vec<TrackedRecipe>,
+) -> (Vec<DynamicRecipe>, HashMap<String, RecipeOwner>) {
+    let mut seen = HashSet::new();
+    let mut owners = HashMap::new();
+    let mut resolved = Vec::new();
+    for entry in recipes.into_iter().rev() {
+        if let Some(id) = entry.recipe_id() {
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            if let Some(owner) = entry.owner.as_ref() {
+                owners.insert(id.to_owned(), owner.clone());
+            }
+        }
+        resolved.push(entry.recipe);
+    }
     resolved.reverse();
-    resolved
+    (resolved, owners)
 }
 
 #[cfg(test)]

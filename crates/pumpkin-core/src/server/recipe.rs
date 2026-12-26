@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -69,9 +69,62 @@ pub fn cooking_recipe(
     })
 }
 
+/// Opaque identity of a particular archive registration. The pack's id or
+/// namespace is not an owner token, and a fresh immutable archive view retains
+/// the same token supplied by the loader.
+#[derive(Clone)]
+pub struct RecipeOwner(Arc<()>);
+
+impl RecipeOwner {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(()))
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub(crate) type RecipeOwners = HashMap<String, RecipeOwner>;
+
+/// One consistent active recipe catalog, including the actual winner's
+/// ownership. Later registry updates cannot change this receipt.
+pub struct RecipeOriginSnapshot {
+    pub(crate) recipes: Arc<[DynamicRecipe]>,
+    pub(crate) blocked_vanilla: Option<Arc<HashSet<&'static str>>>,
+    owners: Option<Arc<RecipeOwners>>,
+    revision: u64,
+}
+
+impl RecipeOriginSnapshot {
+    #[must_use]
+    pub fn owned_by(&self, key: &str, owner: &RecipeOwner) -> bool {
+        self.owners
+            .as_ref()
+            .and_then(|owners| owners.get(key))
+            .is_some_and(|actual| actual.same(owner))
+    }
+
+    #[must_use]
+    pub fn recipes(&self) -> &[DynamicRecipe] {
+        &self.recipes
+    }
+
+    #[must_use]
+    pub fn blocked_vanilla(&self) -> Option<&HashSet<&'static str>> {
+        self.blocked_vanilla.as_deref()
+    }
+
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 pub struct RecipeManager {
     dynamic_recipes: RwLock<Option<Arc<[DynamicRecipe]>>>,
     blocked_vanilla_recipes: RwLock<Option<Arc<HashSet<&'static str>>>>,
+    recipe_owners: RwLock<Option<Arc<RecipeOwners>>>,
     revision: AtomicU64,
     java_inputs: Mutex<Option<(u64, Arc<JavaRecipeInputs>)>>,
 }
@@ -88,6 +141,7 @@ impl RecipeManager {
         Self {
             dynamic_recipes: RwLock::new(None),
             blocked_vanilla_recipes: RwLock::new(None),
+            recipe_owners: RwLock::new(None),
             revision: AtomicU64::new(1),
             java_inputs: Mutex::new(None),
         }
@@ -300,6 +354,13 @@ impl RecipeManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next = recipes.as_deref().map_or_else(Vec::new, ToOwned::to_owned);
+        Self::invalidate_recipe_owner(
+            &mut self
+                .recipe_owners
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            &recipe,
+        );
         next.push(recipe);
         *recipes = Some(Arc::from(next));
         self.revision.fetch_add(1, Ordering::Release);
@@ -311,7 +372,14 @@ impl RecipeManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next = recipes.as_deref().map_or_else(Vec::new, ToOwned::to_owned);
-        next.extend(new_recipes);
+        let mut owners = self
+            .recipe_owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for recipe in new_recipes {
+            Self::invalidate_recipe_owner(&mut owners, &recipe);
+            next.push(recipe);
+        }
         *recipes = (!next.is_empty()).then(|| Arc::from(next));
         self.revision.fetch_add(1, Ordering::Release);
     }
@@ -323,7 +391,16 @@ impl RecipeManager {
     pub fn set_datapack_recipes(
         &self,
         new_recipes: Vec<DynamicRecipe>,
+        blocked: HashSet<&'static str>,
+    ) {
+        self.set_datapack_recipes_with_owners(new_recipes, blocked, HashMap::new());
+    }
+
+    pub(crate) fn set_datapack_recipes_with_owners(
+        &self,
+        new_recipes: Vec<DynamicRecipe>,
         mut blocked: HashSet<&'static str>,
+        owners: RecipeOwners,
     ) {
         blocked.shrink_to_fit();
         let mut recipes = self
@@ -336,7 +413,66 @@ impl RecipeManager {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             (!blocked.is_empty()).then(|| Arc::new(blocked));
+        *self
+            .recipe_owners
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (!owners.is_empty()).then(|| Arc::new(owners));
         self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    fn invalidate_recipe_owner(owners: &mut Option<Arc<RecipeOwners>>, recipe: &DynamicRecipe) {
+        let (Some(map), Some(id)) = (owners.as_mut(), recipe.recipe_id()) else {
+            return;
+        };
+        // Direct plugin additions have no archive identity. A duplicate
+        // makes the prior owned key ambiguous, even if its bytes happen to match.
+        // The existing book-key matcher strips one literal minecraft: prefix.
+        // Consider that same alias, including a malformed prefixed mod key,
+        // without making unrelated nested prefixes equivalent.
+        let alias: Option<Cow<'_, str>> = match id.strip_prefix("minecraft:") {
+            Some(rest) if !rest.starts_with("minecraft:") => Some(Cow::Borrowed(rest)),
+            Some(_) => None,
+            None => Some(Cow::Owned(format!("minecraft:{id}"))),
+        };
+        if !map.contains_key(id)
+            && !alias
+                .as_ref()
+                .is_some_and(|key| map.contains_key(key.as_ref()))
+        {
+            return;
+        }
+        let map = Arc::make_mut(map);
+        map.remove(id);
+        if let Some(key) = alias {
+            map.remove(key.as_ref());
+        }
+        if map.is_empty() {
+            *owners = None;
+        }
+    }
+
+    /// Read recipes, blocked vanilla and provenance under the same outer
+    /// catalog lock. Every mutation obtains that lock first. Consumers
+    /// must resolve both recipe and ownership against this one snapshot.
+    #[must_use]
+    pub fn recipe_origin_snapshot(&self) -> RecipeOriginSnapshot {
+        let recipes = self
+            .dynamic_recipes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshot = RecipeOriginSnapshot {
+            recipes: recipes.clone().unwrap_or_else(Self::empty_dynamic_recipes),
+            blocked_vanilla: self.blocked_vanilla_recipes(),
+            owners: self
+                .recipe_owners
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            revision: self.revision.load(Ordering::Acquire),
+        };
+        drop(recipes);
+        snapshot
     }
 
     pub fn clear(&self) {
