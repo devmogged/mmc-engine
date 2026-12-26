@@ -971,6 +971,23 @@ fn block_item_defaults_preserve_carrier_and_registry_identity()
 }
 
 #[test]
+fn inline_fuel_preserves_the_complete_signed_int_range() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{data_component_impl::CookingFuelImpl, item_stack::ItemStack};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let mut stack = ItemStack::new(1, &Item::PAPER);
+    for duration in [0, 32_767, 57_600, 65_535, 65_536, i32::MAX] {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("burn_time", duration);
+        let component = CookingFuelImpl::read_data(&NbtTag::Compound(nbt)).ok_or("invalid fuel")?;
+        stack.set_data_component(component);
+        assert_eq!(stack.cooking_fuel_ticks(false), Some(duration as u32));
+        assert_eq!(stack.cooking_fuel_ticks(true), Some((duration / 2) as u32));
+    }
+    Ok(())
+}
+
+#[test]
 fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
     use crate::item_stack::{ItemStack, VanillaItemOverride, register_vanilla_item_override};
 
