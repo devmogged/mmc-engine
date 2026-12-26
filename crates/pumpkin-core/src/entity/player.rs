@@ -525,10 +525,22 @@ const fn melee_target_available(same_world: bool, removed: bool) -> bool {
 #[cfg(test)]
 #[test]
 fn accepted_melee_uses_one_phase_and_target_retirement_blocks_only_observation() {
-    assert_eq!(successful_melee_route(false, false), SuccessfulMeleeRoute::Legacy);
-    assert_eq!(successful_melee_route(false, true), SuccessfulMeleeRoute::Legacy);
-    assert_eq!(successful_melee_route(true, true), SuccessfulMeleeRoute::LegacyRegion);
-    assert_eq!(successful_melee_route(true, false), SuccessfulMeleeRoute::PostWear);
+    assert_eq!(
+        successful_melee_route(false, false),
+        SuccessfulMeleeRoute::Legacy
+    );
+    assert_eq!(
+        successful_melee_route(false, true),
+        SuccessfulMeleeRoute::Legacy
+    );
+    assert_eq!(
+        successful_melee_route(true, true),
+        SuccessfulMeleeRoute::LegacyRegion
+    );
+    assert_eq!(
+        successful_melee_route(true, false),
+        SuccessfulMeleeRoute::PostWear
+    );
 
     let mut accepted = ItemStack::new(1, &pumpkin_data::item::Item::WOODEN_SWORD);
     let maximum = accepted.get_max_damage().unwrap_or_default();
@@ -544,7 +556,10 @@ fn accepted_melee_uses_one_phase_and_target_retirement_blocks_only_observation()
             MeleeWearOutcome::committed(&accepted, &worn, result),
             MeleeWearOutcome::Broken
         ));
-        assert_eq!(melee_target_available(same_world, removed), same_world && !removed);
+        assert_eq!(
+            melee_target_available(same_world, removed),
+            same_world && !removed
+        );
     }
 }
 
@@ -2376,8 +2391,9 @@ impl Player {
             && let Some(living) = victim.get_living_entity()
         {
             let dealt = (before - living.health.load() - living.get_absorption()).max(0.0);
-            let observes_wear =
-                crate::item::registry::ItemRegistry::observes_successful_melee_wear(item_stack.item);
+            let observes_wear = crate::item::registry::ItemRegistry::observes_successful_melee_wear(
+                item_stack.item,
+            );
             match successful_melee_route(observes_wear, region.is_some()) {
                 SuccessfulMeleeRoute::Legacy => {
                     crate::item::registry::ItemRegistry::successful_content_melee_hit(
@@ -2872,10 +2888,8 @@ impl Player {
         let (Some(scope), Some(expected)) = (wear.melee, wear.expected) else {
             return false;
         };
-        self.inventory.try_replace_selected_slot_if(
-            wear.index,
-            replacement.clone(),
-            |live| {
+        self.inventory
+            .try_replace_selected_slot_if(wear.index, replacement.clone(), |live| {
                 scope.actor_can_pay(self)
                     && !matches!(
                         self.gamemode.load(),
@@ -2883,8 +2897,7 @@ impl Player {
                     )
                     && live.uid == scope.original.uid
                     && super::living::same_equipped_stack(live, expected)
-            },
-        )
+            })
     }
 
     fn melee_wear_outcome(

@@ -916,10 +916,17 @@ mod selected_wear_tests {
         assert!(!inventory.try_replace_selected_slot_if(3, ItemStack::EMPTY.clone(), |_| true));
         drop(selection);
 
-        let read = inventory.main_inventory.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let read = inventory
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(!inventory.try_replace_selected_slot_if(3, ItemStack::EMPTY.clone(), |_| true));
         drop(read);
-        assert!(inventory.try_selected_slot_stack(3, |live| live.uid == original.uid).is_some());
+        assert!(
+            inventory
+                .try_selected_slot_stack(3, |live| live.uid == original.uid)
+                .is_some()
+        );
         assert!(inventory.try_replace_selected_slot_if(
             3,
             ItemStack::EMPTY.clone(),

@@ -1050,7 +1050,11 @@ fn multi_state_pots_keep_one_plant_binding_and_the_first_default_state() -> std:
         registry.plants_by_pot.get(&pot.id).map(|item| item.id),
         Some(Item::CARROT.id)
     );
-    assert!(registry.add_flower_pot("test:pot", "minecraft:potato").is_err());
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:potato")
+            .is_err()
+    );
     Ok(())
 }
 

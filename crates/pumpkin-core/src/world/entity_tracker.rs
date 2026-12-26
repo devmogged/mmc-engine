@@ -91,7 +91,11 @@ fn newly_paired_grounded_living_entity_uses_zero_delta_with_true_ground() {
     assert!(packet.on_ground);
 
     let mut wire = Vec::new();
-    assert!(packet.write_packet_data(&mut wire, &CURRENT_MC_VERSION).is_ok());
+    assert!(
+        packet
+            .write_packet_data(&mut wire, &CURRENT_MC_VERSION)
+            .is_ok()
+    );
     // Java 26.3: entity VarInt, packed properties (ground=true, zero steps),
     // then exactly three zero i16 deltas. There is no position change.
     assert_eq!(wire, [42, 1, 0, 0, 0, 0, 0, 0]);

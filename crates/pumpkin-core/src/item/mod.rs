@@ -62,10 +62,7 @@ pub enum MeleeWearOutcome {
 }
 
 impl MeleeWearOutcome {
-    pub(crate) fn untouched(
-        attempted: bool,
-        verify: impl FnOnce() -> Option<ItemStack>,
-    ) -> Self {
+    pub(crate) fn untouched(attempted: bool, verify: impl FnOnce() -> Option<ItemStack>) -> Self {
         if attempted {
             Self::Unavailable
         } else {

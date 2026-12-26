@@ -415,7 +415,14 @@ impl ItemRegistry {
         accepted_world: &Arc<crate::world::World>,
     ) {
         if let Some(handler) = CONTENT_BEHAVIOUR.get() {
-            handler.on_successful_melee_wear(item, attacker, target, damage, outcome, accepted_world);
+            handler.on_successful_melee_wear(
+                item,
+                attacker,
+                target,
+                damage,
+                outcome,
+                accepted_world,
+            );
         }
     }
 
