@@ -3,6 +3,7 @@ use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
 const MC_VERSION: &str = "26.3";
+const DENSITY: &str = "worldgen/density_function/end/base_3d_noise.json";
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,13 +18,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datapack_dir = assets_dir.join("datapack");
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    // Creating the datapack must not invalidate the build that generated it.
-    println!(
-        "cargo:rerun-if-changed={}",
-        assets_dir.join("conventional_tags").display()
-    );
+    // Cargo can reuse build-script output from another checkout sharing the target.
+    // Relative inputs resolve in this checkout. Watch one required include, not the whole pack.
+    println!("cargo:rerun-if-changed=../../assets/conventional_tags");
+    println!("cargo:rerun-if-changed=../../assets/datapack/data/minecraft/{DENSITY}");
 
-    if mc_data_dir.is_dir() {
+    if mc_data_dir.join(DENSITY).is_file() {
         copy_conventional_tags(&assets_dir, &datapack_dir);
         return Ok(());
     }
