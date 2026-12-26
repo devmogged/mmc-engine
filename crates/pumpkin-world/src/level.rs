@@ -727,12 +727,13 @@ impl Level {
 
         self.write_entity_chunks(&gate, chunks_to_write).await;
 
-        info!("Flushing chunk data to disk for {}...", world_id);
-        if let Err(err) = self.chunk_saver.flush_all().await {
+        info!("Flushing chunk and entity data to disk for {}...", world_id);
+        let (chunk_res, entity_res) =
+            tokio::join!(self.chunk_saver.flush_all(), self.entity_saver.flush_all());
+        if let Err(err) = chunk_res {
             error!("Failed flushing chunk data: {err}");
         }
-        info!("Flushing entity data to disk for {}...", world_id);
-        if let Err(err) = self.entity_saver.flush_all().await {
+        if let Err(err) = entity_res {
             error!("Failed flushing entity data: {err}");
         }
     }

@@ -544,18 +544,24 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
                 .map(|entry| entry.save_pending(self.config.clone(), self.encode_entities)),
         )
         .await;
-        let result = run_blocking(move || {
-            let mut result = Ok(());
-            for entry in entries {
+        let flush_results = join_all(entries.into_iter().map(|entry| {
+            run_blocking(move || {
                 if let Err(err) = entry.flush(sync, only_due) {
                     error!("Failed writing region file: {err}");
-                    result = Err(err.to_string());
+                    return Err(err.to_string());
                 }
-            }
-            result
-        })
+                Ok(())
+            })
+        }))
         .await;
-        let flushed = result.map_err(|_| "Region flush task failed".to_owned())?;
+        let mut flushed = Ok(());
+        for res in flush_results {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => flushed = Err(err),
+                Err(_) => return Err("Region flush task failed".to_owned()),
+            }
+        }
         pending
             .into_iter()
             .find_map(Result::err)

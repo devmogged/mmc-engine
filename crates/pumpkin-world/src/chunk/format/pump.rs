@@ -7,6 +7,7 @@ use std::{
 
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
+use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tempfile::NamedTempFile;
 use tracing::warn;
@@ -81,6 +82,28 @@ struct V3CachedGroup {
     last_used: u64,
     bytes: usize,
     chunks: FxHashMap<usize, (u64, Bytes)>,
+}
+
+fn encode_v3_groups(
+    groups: Vec<(usize, Vec<V2Chunk>)>,
+) -> std::io::Result<Vec<(usize, V3GroupEntry, Vec<u8>)>> {
+    let encode_one = |(gid, mut ch): (usize, Vec<V2Chunk>)| {
+        ch.sort_unstable_by_key(|c| c.index);
+        let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
+        let entry = V3GroupEntry {
+            offset: 0,
+            compressed_len: body.len() as u32,
+            chunk_count: ch.len() as u16,
+            codec,
+            checksum: csum,
+        };
+        Ok((gid, entry, body))
+    };
+    if groups.len() > 1 {
+        groups.into_par_iter().map(encode_one).collect()
+    } else {
+        groups.into_iter().map(encode_one).collect()
+    }
 }
 
 impl V3GroupCache {
@@ -306,6 +329,7 @@ impl PumpFile {
                     dirty[v3_group_id(s, gshift)] = true;
                 }
             }
+            let mut to_encode: Vec<(usize, Vec<V2Chunk>)> = Vec::new();
             for gid in 0..gcount {
                 if !dirty[gid] {
                     let e = old.groups[gid];
@@ -347,7 +371,7 @@ impl PumpFile {
                     }
                 }
                 if !m.is_empty() {
-                    let mut ch: Vec<V2Chunk> = m
+                    let ch: Vec<V2Chunk> = m
                         .into_iter()
                         .map(|(s, (t, p))| V2Chunk {
                             index: s as u16,
@@ -355,17 +379,12 @@ impl PumpFile {
                             payload: p,
                         })
                         .collect();
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
+                    to_encode.push((gid, ch));
                 }
+            }
+            for (gid, entry, body) in encode_v3_groups(to_encode)? {
+                entries[gid] = entry;
+                bodies[gid] = body;
             }
         } else if self.v3_index.is_none() && self.file.is_none() && self.v2_chunks.get().is_none() {
             let mut group_slots: Vec<Vec<usize>> = vec![Vec::new(); gcount];
@@ -374,6 +393,7 @@ impl PumpFile {
                     group_slots[v3_group_id(s, gshift)].push(s);
                 }
             }
+            let mut to_encode: Vec<(usize, Vec<V2Chunk>)> = Vec::new();
             for (gid, slots) in group_slots.into_iter().enumerate() {
                 if slots.is_empty() {
                     continue;
@@ -392,17 +412,12 @@ impl PumpFile {
                     }
                 }
                 if !ch.is_empty() {
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
+                    to_encode.push((gid, ch));
                 }
+            }
+            for (gid, entry, body) in encode_v3_groups(to_encode)? {
+                entries[gid] = entry;
+                bodies[gid] = body;
             }
         } else {
             let mut m: FxHashMap<usize, (u64, Bytes)> = if let Some(old) = self.v3_index.clone() {
@@ -459,20 +474,14 @@ impl PumpFile {
                     });
                 }
             }
-            for gid in 0..gcount {
-                let mut ch = std::mem::take(&mut buckets[gid]);
-                if !ch.is_empty() {
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
-                }
+            let to_encode: Vec<(usize, Vec<V2Chunk>)> = buckets
+                .into_iter()
+                .enumerate()
+                .filter(|(_, ch)| !ch.is_empty())
+                .collect();
+            for (gid, entry, body) in encode_v3_groups(to_encode)? {
+                entries[gid] = entry;
+                bodies[gid] = body;
             }
         }
 

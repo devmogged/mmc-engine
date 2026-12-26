@@ -1609,9 +1609,7 @@ impl Server {
         while self.dimension_transfers.pop().is_some() {}
 
         info!("Starting worlds");
-        for world in self.worlds.load().iter() {
-            world.shutdown().await;
-        }
+        futures::future::join_all(self.worlds.load().iter().map(|world| world.shutdown())).await;
         if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
