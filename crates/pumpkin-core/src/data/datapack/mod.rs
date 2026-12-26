@@ -27,13 +27,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
 use rayon::prelude::*;
 use std::sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicU64, Ordering},
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;
@@ -161,10 +162,13 @@ pub enum DatapackEnablePosition {
     After(String),
 }
 
+type KnownPacksPacketCache = ((u64, u64), Vec<((bool, bool), Arc<[Bytes]>)>);
+
 pub struct DatapackManager {
     loaded_packs: RwLock<Vec<LoadedDatapack>>,
     /// Bumped after every `load_all`, so content mods can tell their datapack view changed.
     generation: AtomicU64,
+    known_packs_packets: Mutex<Option<KnownPacksPacketCache>>,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
     #[cfg(feature = "gametest")]
@@ -324,6 +328,7 @@ impl DatapackManager {
         Self {
             loaded_packs: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
+            known_packs_packets: Mutex::new(None),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
             #[cfg(feature = "gametest")]
@@ -1254,6 +1259,102 @@ impl DatapackManager {
             test_instances.registry_entries = self.get_test_instance_registry_entries();
         }
         registries
+    }
+
+    fn known_packs_stamp(&self) -> (u64, u64) {
+        (
+            self.generation.load(Ordering::Acquire),
+            self.dynamic_registry_manager.revision(),
+        )
+    }
+
+    /// Returns the pre-encoded `CRegistryData` and `CUpdateTags` packets for the Java
+    /// configuration known-packs exchange, cached until datapacks or dynamic registries change.
+    #[must_use]
+    pub fn encoded_known_packs_packets(
+        &self,
+        client_knows_vanilla_core: bool,
+        include_mob_effect_tags: bool,
+    ) -> Arc<[Bytes]> {
+        let key = (client_knows_vanilla_core, include_mob_effect_tags);
+        let stamp = self.known_packs_stamp();
+        {
+            let cache = self
+                .known_packs_packets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((cached_stamp, entries)) = cache.as_ref()
+                && *cached_stamp == stamp
+                && let Some((_, packets)) = entries.iter().find(|(k, _)| *k == key)
+            {
+                return Arc::clone(packets);
+            }
+        }
+
+        let version = pumpkin_data::packet::CURRENT_MC_VERSION;
+        let synced = self.get_all_synced_registries_for_known_packs(client_knows_vanilla_core);
+        let mut encoded = Vec::with_capacity(synced.len() + 1);
+        for reg in &synced {
+            let packet = pumpkin_protocol::java::client::config::CRegistryData::new(
+                &reg.registry_id,
+                &reg.registry_entries,
+            );
+            match crate::net::java::JavaClient::serialize_packet_for_version(&packet, version) {
+                Ok(bytes) => encoded.push(bytes),
+                Err(err) => error!("Failed to write CRegistryData packet: {err:?}"),
+            }
+        }
+
+        let mut tags = Vec::new();
+        for &tag_key in pumpkin_data::tag::RegistryKey::NETWORK_KEYS {
+            if pumpkin_data::tag::get_registry_key_tags(version, tag_key)
+                .is_some_and(|map| !map.is_empty())
+            {
+                tags.push(tag_key);
+            }
+        }
+        let block_tags = self.network_block_tags();
+        let item_tags = self.network_item_tags();
+        let enchantment_tags = self.network_enchantment_tags();
+        let banner_pattern_tags = self.network_banner_pattern_tags();
+        let mob_effect_tags = if include_mob_effect_tags {
+            self.network_mob_effect_tags()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let damage_type_tags = self.network_damage_type_tags();
+        let update_tags = pumpkin_protocol::java::client::config::CUpdateTags::new(&tags)
+            .with_block_tags(&block_tags)
+            .with_item_tags(&item_tags)
+            .with_enchantment_tags(&enchantment_tags)
+            .with_banner_pattern_tags(&banner_pattern_tags)
+            .with_mob_effect_tags(&mob_effect_tags)
+            .with_damage_type_tags(&damage_type_tags);
+        match crate::net::java::JavaClient::serialize_packet_for_version(&update_tags, version) {
+            Ok(bytes) => encoded.push(bytes),
+            Err(err) => error!("Failed to write CUpdateTags packet: {err:?}"),
+        }
+
+        let packets: Arc<[Bytes]> = Arc::from(encoded);
+        let mut cache = self
+            .known_packs_packets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.known_packs_stamp() == stamp {
+            if cache
+                .as_ref()
+                .is_some_and(|(cached_stamp, _)| *cached_stamp != stamp)
+            {
+                *cache = None;
+            }
+            let (_, entries) = cache.get_or_insert((stamp, Vec::new()));
+            if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                *existing = Arc::clone(&packets);
+            } else {
+                entries.push((key, Arc::clone(&packets)));
+            }
+        }
+        packets
     }
 
     #[must_use]
@@ -4190,5 +4291,56 @@ mod bundle_tests {
 
         let truncated = bundle.raw[..bundle.raw.len() - 3].to_vec();
         assert!(PackJsonBundle::decode(truncated).is_none());
+    }
+
+    #[test]
+    fn encoded_known_packs_packets_match_fresh_and_invalidate_on_mutation() {
+        let manager = DatapackManager::new();
+        let first = manager.encoded_known_packs_packets(false, true);
+        let second = manager.encoded_known_packs_packets(false, true);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let version = pumpkin_data::packet::CURRENT_MC_VERSION;
+        let synced = manager.get_all_synced_registries_for_known_packs(false);
+        assert_eq!(first.len(), synced.len() + 1);
+        for (idx, reg) in synced.iter().enumerate() {
+            let expected = crate::net::java::JavaClient::serialize_packet_for_version(
+                &pumpkin_protocol::java::client::config::CRegistryData::new(
+                    &reg.registry_id,
+                    &reg.registry_entries,
+                ),
+                version,
+            )
+            .expect("serialize CRegistryData");
+            let prefix_len = expected.len().min(reg.registry_id.len() + 2);
+            assert_eq!(first[idx].len(), expected.len());
+            assert_eq!(&first[idx][..prefix_len], &expected[..prefix_len]);
+        }
+
+        let compact = manager.encoded_known_packs_packets(true, false);
+        assert!(!Arc::ptr_eq(&first, &compact));
+        assert!(compact[0].len() < first[0].len());
+
+        let mut custom = HashMap::new();
+        custom.insert(
+            "minecraft:painting_variant".to_string(),
+            HashMap::from([(
+                "test:cached_painting".to_string(),
+                RegistryEntryData {
+                    entry_id: "test:cached_painting".to_string(),
+                    data: None,
+                },
+            )]),
+        );
+        manager
+            .dynamic_registry_manager
+            .apply_custom_registries(&custom);
+        let after_mutation = manager.encoded_known_packs_packets(false, true);
+        assert!(!Arc::ptr_eq(&first, &after_mutation));
+        let marker = b"test:cached_painting";
+        let has_marker = after_mutation
+            .iter()
+            .any(|pkt| pkt.windows(marker.len()).any(|w| w == marker));
+        assert!(has_marker);
     }
 }

@@ -401,7 +401,12 @@ impl PendingConnection {
             error!("Failed to write packet: {err:?}");
             return;
         }
-        let (payload, extras) = self.translate_outgoing(Bytes::from(packet_buf)).await;
+        self.send_packet_bytes_now(Bytes::from(packet_buf)).await;
+    }
+
+    /// Sends a pre-encoded 26.3 packet buffer. `JavaConnectionPacketSentEvent` can rewrite it.
+    pub async fn send_packet_bytes_now(&mut self, packet_data: Bytes) {
+        let (payload, extras) = self.translate_outgoing(packet_data).await;
         if let Some(payload) = payload
             && let Err(err) = self.network_writer.write_packet(payload).await
         {

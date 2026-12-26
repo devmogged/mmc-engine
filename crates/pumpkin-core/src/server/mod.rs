@@ -1137,16 +1137,24 @@ impl Server {
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
 
         let players = self.get_all_players();
-        let mut effect_tags = None;
+        let mut encoded_effect_tags = None;
         for player in &players {
             if let Some(client) = player.client.java()
                 && client.version.load() == pumpkin_util::version::JavaMinecraftVersion::V_26_3
             {
-                let sets = effect_tags
-                    .get_or_insert_with(|| self.datapack_manager.network_mob_effect_tags());
-                let _ = client.try_send_packet(
-                    &pumpkin_protocol::java::client::play::CUpdateTagsPlay::mob_effects(sets),
-                );
+                let packet_data = encoded_effect_tags.get_or_insert_with(|| {
+                    let sets = self.datapack_manager.network_mob_effect_tags();
+                    let packet =
+                        pumpkin_protocol::java::client::play::CUpdateTagsPlay::mob_effects(&sets);
+                    crate::net::java::JavaClient::serialize_packet_for_version(
+                        &packet,
+                        pumpkin_data::packet::CURRENT_MC_VERSION,
+                    )
+                    .ok()
+                });
+                if let Some(data) = packet_data.as_ref() {
+                    client.try_enqueue_packet_data(data.clone());
+                }
             }
         }
         // A load function may grant an item that references a newly declared tag.
