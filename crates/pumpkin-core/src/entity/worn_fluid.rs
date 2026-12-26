@@ -37,6 +37,33 @@ pub fn install_worn_fluid_motion_hook(hook: WornFluidMotionHook) -> bool {
     HOOK.set(hook).is_ok()
 }
 
+type WornFluidSwimStartHook = fn(&str) -> bool;
+static SWIM_START_HOOK: OnceLock<WornFluidSwimStartHook> = OnceLock::new();
+
+/// Install an independent, read-only predicate for an otherwise admitted new water swim.
+/// The original motion dispatcher never receives this event.
+pub fn install_worn_fluid_swim_start_hook(hook: WornFluidSwimStartHook) -> bool {
+    SWIM_START_HOOK.set(hook).is_ok()
+}
+
+pub(super) fn blocks_swim_start(living: &LivingEntity) -> bool {
+    let Some(hook) = SWIM_START_HOOK.get() else { return false };
+    let boots = {
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(stack) = equipment.equipment.get(&EquipmentSlot::FEET) else {
+            return false;
+        };
+        if stack.is_empty() {
+            return false;
+        }
+        stack.item.registry_key
+    };
+    hook(boots)
+}
+
 pub(super) fn adjust(living: &LivingEntity, caller: &dyn EntityBase, phase: FluidTravelPhase) {
     let Some(hook) = HOOK.get() else { return };
     let entity = &living.entity;

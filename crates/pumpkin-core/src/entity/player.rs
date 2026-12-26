@@ -159,6 +159,14 @@ pub fn install_player_pre_attack_hook(hook: PlayerPreAttackHook) -> bool {
     PRE_ATTACK_HOOK.set(hook).is_ok()
 }
 
+/// Optional admission solely after the ordinary Java entity packet range check fails.
+type EntityReachFromBlocksHook = fn(&Player, &dyn EntityBase) -> bool;
+static ENTITY_REACH_FROM_BLOCKS: OnceLock<EntityReachFromBlocksHook> = OnceLock::new();
+
+pub fn install_entity_reach_from_blocks_hook(hook: EntityReachFromBlocksHook) -> bool {
+    ENTITY_REACH_FROM_BLOCKS.set(hook).is_ok()
+}
+
 type BlockAttackStartHook =
     fn(&Player, BlockPos, &BlockState, pumpkin_data::BlockDirection) -> bool;
 static BLOCK_ATTACK_START_HOOK: OnceLock<BlockAttackStartHook> = OnceLock::new();
@@ -3302,7 +3310,8 @@ impl Player {
                 let is_water_block = fluid.matches_type(&pumpkin_data::fluid::Fluid::WATER);
 
                 entity.set_swimming(
-                    is_sprinting && is_under_water && !is_passenger && is_water_block,
+                    is_sprinting && is_under_water && !is_passenger && is_water_block
+                        && !super::worn_fluid::blocks_swim_start(&self.living_entity),
                 );
             }
         }
@@ -6590,6 +6599,26 @@ impl Player {
             .load()
             .squared_magnitude(self.eye_position())
             < d * d
+    }
+
+    /// Only the ordinary Java attack/interact packet endpoints invoke the optional fallback.
+    /// Every other native range caller still uses the unmodified vanilla predicate.
+    pub(crate) fn can_interact_with_entity_packet(
+        &self,
+        target: &dyn EntityBase,
+        additional_range: f64,
+    ) -> bool {
+        if self.can_interact_with_entity(target, additional_range) {
+            return true;
+        }
+        let entity = target.get_entity();
+        !self.is_spectator()
+            && self.living_entity.is_alive()
+            && !entity.is_removed()
+            && !target.is_spectator()
+            && target.can_hit()
+            && Arc::ptr_eq(&self.world(), &entity.world.load_full())
+            && ENTITY_REACH_FROM_BLOCKS.get().is_some_and(|hook| hook(self, target))
     }
 
     /// A multipart attack uses server-side bounds and the native attack pipeline.
