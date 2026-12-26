@@ -8136,6 +8136,45 @@ impl World {
         }
     }
 
+
+    /// Admit an authored flat, fluid-transparent mob impact exactly once.
+    /// The source's synchronous effect precedes native terrain and supported fire.
+    pub fn run_flat_mob_terrain(
+        self: &Arc<Self>,
+        explosion: &Explosion<'_>,
+        profile: &explosion::FlatMobTerrainProfile,
+        effect: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(source) = explosion.source() else {
+            return false;
+        };
+        let base = source.get_entity();
+        let power = explosion.power();
+        let reach = base.pos.load().squared_distance_to_vec(&explosion.center());
+        if !(power > 0.0 && power <= explosion::MAX_FLAT_MOB_TERRAIN_POWER)
+            || !reach.is_finite()
+            || reach > 32.0 * 32.0
+            || base.is_removed()
+            || source.named_entity_type().is_none()
+            || !Arc::ptr_eq(&base.world.load_full(), self)
+            || self
+                .get_entity_by_id(base.entity_id)
+                .is_none_or(|live| !std::ptr::eq(live.get_entity(), base))
+            || !self.allow_explosion(explosion)
+        {
+            return false;
+        }
+        if base.is_removed()
+            || !Arc::ptr_eq(&base.world.load_full(), self)
+            || self
+                .get_entity_by_id(base.entity_id)
+                .is_none_or(|live| !std::ptr::eq(live.get_entity(), base))
+        {
+            return false;
+        }
+        explosion.explode_flat_mob_terrain(self, profile, effect)
+    }
+
     fn allow_explosion(&self, explosion: &Explosion<'_>) -> bool {
         let position = explosion.center();
         let power = explosion.power();

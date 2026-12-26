@@ -90,6 +90,8 @@ pub mod carrier_behavior {
 
 pub struct EmbeddedMobProfile {
     pub carrier_overrides: u32,
+    /// Static physical fall integer reduction; zero keeps ordinary behavior.
+    pub fall_damage_reduction: u8,
     pub experience_reward: Option<EmbeddedMobExperience>,
     /// Fluid families whose source surface the kind stands on, as `Mob.canStandOnFluid`.
     pub standing_fluids: &'static [&'static pumpkin_data::fluid::Fluid],
@@ -696,6 +698,14 @@ impl MobEntity {
 
     pub fn carrier_behavior_disabled(&self, flag: u32) -> bool {
         self.carrier_overrides.load(Relaxed) & flag != 0
+    }
+
+    /// Apply a logical kind's original calculateFallDamage override only to the
+    /// actual native physical fall path. No raw damage source is intercepted.
+    pub(super) fn reduce_physical_fall_damage(&self, damage: i32) -> i32 {
+        embedded_profile(&self.living_entity.entity).map_or(damage, |profile| {
+            damage.saturating_sub(i32::from(profile.fall_damage_reduction))
+        })
     }
 
     #[inline]

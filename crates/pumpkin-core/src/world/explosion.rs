@@ -58,6 +58,116 @@ pub fn install_explosion_resistance_hook(hook: ExplosionResistanceHook) -> bool 
     EXPLOSION_RESISTANCE.set(hook).is_ok()
 }
 
+
+/// A bounded fluid-transparent mob impact with authored flat rays and a
+/// tagged replacement for regenerating terrain. Existing blasts do not use it.
+pub struct FlatMobTerrainProfile {
+    stops: FxHashSet<BlockId>,
+    regenerates: FxHashSet<BlockId>,
+    replacement: BlockStateId,
+    generation: u64,
+}
+
+pub const MAX_FLAT_MOB_TERRAIN_POWER: f32 = 5.0;
+
+impl FlatMobTerrainProfile {
+    pub fn new(
+        stops: impl IntoIterator<Item = BlockId>,
+        regenerates: impl IntoIterator<Item = BlockId>,
+        replacement: BlockStateId,
+        generation: u64,
+    ) -> Option<Self> {
+        let stops: FxHashSet<_> = stops.into_iter().collect();
+        let regenerates: FxHashSet<_> = regenerates.into_iter().collect();
+        let state = replacement.to_state();
+        let replacement_block = replacement.to_block().id;
+        if stops.is_empty()
+            || stops.len() > 4_096
+            || regenerates.is_empty()
+            || regenerates.len() > 4_096
+            || state.is_air()
+            || state.has_block_entity()
+            || !Fluid::fluid_state_of(replacement).1.is_empty
+            || stops.contains(&replacement_block)
+            || super::is_protected_cell(replacement)
+        {
+            return None;
+        }
+        Some(Self {
+            stops,
+            regenerates,
+            replacement,
+            generation,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlatRaySample {
+    state: BlockStateId,
+    charge: f32,
+}
+
+const FLAT_RAY_STEP: f64 = 0.300_000_011_920_928_96;
+const FLAT_RAY_FADE: f32 = 0.225_000_01;
+
+static FLAT_MOB_RAY_DIRS: LazyLock<[[f64; 3]; RAY_COUNT]> = LazyLock::new(|| {
+    let mut dirs = [[0.0; 3]; RAY_COUNT];
+    let mut index = 0;
+    for x in 0u8..16 {
+        for y in 0u8..16 {
+            for z in 0u8..16 {
+                if x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15 {
+                    continue;
+                }
+                let [dx, dy, dz] = [x, y, z].map(|axis| {
+                    f64::from(f32::from(axis) / 15.0 * 2.0 - 1.0)
+                });
+                let dy = dy * 0.5;
+                let length = (dx * dx + dy * dy + dz * dz).sqrt();
+                dirs[index] = [dx / length, dy / length, dz / length];
+                index += 1;
+            }
+        }
+    }
+    dirs
+});
+
+fn flat_ray_charge(resistance: f32, wet: bool) -> Option<f32> {
+    if wet {
+        return Some(0.0);
+    }
+    (resistance.is_finite() && resistance >= 0.0)
+        .then_some((resistance + 0.3) * 0.3)
+}
+
+/// The terminal dry cell is still collected: the authored ray entered it
+/// with positive energy, even if its block resistance exhausts the ray.
+fn march_flat_mob_ray(
+    mut point: [f64; 3],
+    direction: [f64; 3],
+    mut energy: f32,
+    mut sample: impl FnMut(BlockPos) -> Option<FlatRaySample>,
+    mut collect: impl FnMut(BlockPos, BlockStateId),
+) {
+    // At the bounded maximum power, even all-fluid rays exhaust before 30 steps.
+    for _ in 0..32 {
+        if energy <= 0.0 {
+            break;
+        }
+        let pos = BlockPos::floored(point[0], point[1], point[2]);
+        let Some(cell) = sample(pos) else {
+            break;
+        };
+        energy -= cell.charge;
+        collect(pos, cell.state);
+        for axis in 0..3 {
+            point[axis] += direction[axis] * FLAT_RAY_STEP;
+        }
+        energy -= FLAT_RAY_FADE;
+    }
+}
+
 /// Defines the type of explosion interaction with the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExplosionInteraction {
@@ -1396,6 +1506,257 @@ impl<'a> Explosion<'a> {
         count
     }
 
+
+    /// Apply only the authored terrain profile and its one caller-provided
+    /// entity-effect phase. It has no ordinary blast damage, cue or block hit callback.
+    pub(super) fn explode_flat_mob_terrain(
+        &self,
+        world: &Arc<World>,
+        profile: &FlatMobTerrainProfile,
+        effect: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(server) = world.server.upgrade() else {
+            return false;
+        };
+        let Some(source) = self.source() else {
+            return false;
+        };
+        let base = source.get_entity();
+        let source_current = || {
+            !base.is_removed()
+                && Arc::ptr_eq(&base.world.load_full(), world)
+                && world
+                    .get_entity_by_id(base.entity_id)
+                    .is_some_and(|live| std::ptr::eq(live.get_entity(), base))
+        };
+        let current = || {
+            source_current() && server.datapack_manager.generation() == profile.generation
+        };
+        if !current() {
+            return false;
+        }
+        world.emit_game_event_kind_with_context(
+            pumpkin_data::game_event::GameEvent::Explode,
+            self.pos,
+            &super::game_event::GameEventContext {
+                source_entity: self.source,
+            },
+        );
+        if !current() {
+            return false;
+        }
+        let mut cache = FxHashMap::default();
+        let mut plan = FxHashMap::default();
+        for direction in FLAT_MOB_RAY_DIRS.iter().copied() {
+            let energy = self.power * (0.7 + world.next_gameplay_float() * 0.6);
+            march_flat_mob_ray(
+                [self.pos.x, self.pos.y, self.pos.z],
+                direction,
+                energy,
+                |pos| {
+                    *cache.entry(pos).or_insert_with(|| {
+                        let state = world.get_block_state_id_if_loaded(&pos)?;
+                        let block = state.to_block();
+                        if profile.stops.contains(&block.id) {
+                            return None;
+                        }
+                        let wet = !Fluid::fluid_state_of(state).1.is_empty;
+                        Some(FlatRaySample {
+                            state,
+                            charge: flat_ray_charge(block.blast_resistance, wet)?,
+                        })
+                    })
+                },
+                |pos, state| {
+                    plan.entry(pos).or_insert(state);
+                },
+            );
+        }
+
+        // The original entity effect sees the pre-impact terrain. Do not write
+        // blocks if admission or the synchronous authored effect failed.
+        if !current() || !effect() || !current() {
+            return false;
+        }
+        let mut positions: Vec<_> = plan.keys().copied().collect();
+        positions.sort_unstable_by_key(|pos| (pos.0.x, pos.0.y, pos.0.z));
+        if let Some(filter) = EXPLOSION_BLOCK_FILTER.get() {
+            filter(world, self.source(), &mut positions);
+        }
+        let mut seen = FxHashSet::default();
+        positions.retain(|pos| plan.contains_key(pos) && seen.insert(*pos));
+        if !current() {
+            return false;
+        }
+        if !self.allow_block_damage(world) {
+            return current();
+        }
+        if !current() {
+            return false;
+        }
+
+        let mut changed = FxHashMap::default();
+        if matches!(
+            self.block_interaction,
+            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay
+        ) {
+            // Released finalization shuffles only for the block-interaction phase.
+            for index in (1..positions.len()).rev() {
+                let Some(next) = i32::try_from(index + 1)
+                    .ok()
+                    .and_then(|bound| world.next_gameplay_int(bound))
+                    .and_then(|roll| usize::try_from(roll).ok())
+                else {
+                    return false;
+                };
+                positions.swap(index, next);
+            }
+            let base_params = LootContextParameters {
+                explosion_radius: (self.block_interaction == BlockInteraction::DestroyWithDecay)
+                    .then_some(self.power),
+                world_time: world.level_info.load().day_time as u64,
+                is_raining: Some(world.is_raining()),
+                is_thundering: Some(world.is_thundering()),
+                this_entity: self.source,
+                tool: Some(ItemStack::EMPTY.clone()),
+                ..Default::default()
+            };
+            let mut drops = Vec::new();
+            for pos in &positions {
+                if !current() {
+                    break;
+                }
+                let Some(expected) = plan.get(pos).copied() else {
+                    continue;
+                };
+                if world.get_block_state_id_if_loaded(pos) != Some(expected)
+                    || expected.to_state().is_air()
+                    || super::is_protected_cell(expected)
+                    || !Fluid::fluid_state_of(expected).1.is_empty
+                {
+                    continue;
+                }
+                let block = expected.to_block();
+                if profile.stops.contains(&block.id)
+                    || block.id == profile.replacement.to_block().id
+                {
+                    continue;
+                }
+                if profile.regenerates.contains(&block.id) {
+                    // The tagged replacement pays no ordinary loot and must not
+                    // bypass a protected block-entity/non-player transaction.
+                    if expected.to_state().has_block_entity()
+                        || super::has_non_player_break_hook(expected)
+                        || !crate::block::registry::entity_block_placement_allowed(
+                            world,
+                            self.source(),
+                            *pos,
+                            profile.replacement,
+                        )
+                    {
+                        continue;
+                    }
+                    if !current() {
+                        break;
+                    }
+                    let _ = world.set_block_state_if(
+                        pos,
+                        profile.replacement,
+                        BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
+                        |live| live == expected,
+                    );
+                    continue;
+                }
+
+                let state = expected.to_state();
+                let params = LootContextParameters {
+                    block_state: Some(state),
+                    position: Some(pos.to_centered_f64()),
+                    ..base_params.clone()
+                };
+                if super::has_non_player_break_hook(expected) {
+                    let outcome = super::dispatch_non_player_break(&super::NonPlayerBreakRequest {
+                        world,
+                        position: *pos,
+                        state: expected,
+                        drop_items: true,
+                        explosion: true,
+                        loot: params.clone(),
+                    });
+                    if outcome != super::NonPlayerBreakOutcome::Pass
+                        || world.get_block_state_id_if_loaded(pos) != Some(expected)
+                    {
+                        continue;
+                    }
+                }
+                if !current() {
+                    break;
+                }
+                // Ordinary drop context is the authored direct source and empty tool.
+                // The released profile removes the cell without its vanilla on-explosion hit.
+                let items = collect_loot(world, block, pos, &params);
+                if !current() {
+                    break;
+                }
+                if world
+                    .set_block_state_if(
+                        pos,
+                        BlockStateId::AIR,
+                        BlockFlags::NOTIFY_ALL,
+                        |live| live == expected,
+                    )
+                    .is_none()
+                {
+                    continue;
+                }
+                changed.insert(*pos, BlockStateId::AIR);
+                world.close_container_screens_at(pos);
+                for item in items {
+                    add_or_append_stack(&mut drops, item, *pos);
+                }
+            }
+            for (pos, stack) in drops {
+                world.drop_stack(&pos, stack);
+            }
+        }
+
+        // Released fire is independent of KEEP, but still constrained to the
+        // admitted, filtered terrain and native solid-render support rule.
+        let mut rng = rand::rng();
+        for pos in &positions {
+            if !current() {
+                break;
+            }
+            if rng.random_range(0..3) != 0 {
+                continue;
+            }
+            let Some(expected) = changed.get(pos).or_else(|| plan.get(pos)).copied() else {
+                continue;
+            };
+            if world.get_block_state_id_if_loaded(pos) != Some(expected)
+                || !expected.to_state().is_air()
+                || !world
+                    .get_block_state_id_if_loaded(&pos.down())
+                    .is_some_and(BlockStateId::is_solid_render)
+            {
+                continue;
+            }
+            let block = FireBlockBase::get_fire_type(world, pos);
+            let fire = if block.id == Block::SOUL_FIRE.id {
+                block.default_state.id
+            } else {
+                FireBlock.get_state_for_position(world, &block, pos)
+            };
+            if !current() {
+                break;
+            }
+            let _ = world.set_block_state_if(pos, fire, BlockFlags::NOTIFY_ALL, |live| {
+                live == expected
+            });
+        }
+        current()
+    }
+
     fn allow_block_damage(&self, world: &World) -> bool {
         if matches!(
             self.block_interaction,
@@ -1922,4 +2283,67 @@ fn add_or_append_stack(
         }
     }
     drops.push((pos, stack));
+}
+
+#[cfg(test)]
+mod flat_mob_terrain_tests {
+    use super::*;
+
+    #[test]
+    fn flattened_ray_directions_and_terminal_resistance() {
+        assert_eq!(FLAT_MOB_RAY_DIRS.len(), RAY_COUNT);
+        let [x, y, z] = FLAT_MOB_RAY_DIRS[0];
+        assert_eq!(x, z);
+        assert_eq!(y, x * 0.5);
+        let mut visited = Vec::new();
+        march_flat_mob_ray(
+            [0.5, 0.5, 0.5],
+            [1.0, 0.0, 0.0],
+            0.3,
+            |_| {
+                Some(FlatRaySample {
+                    state: BlockStateId::AIR,
+                    charge: 1_000.0,
+                })
+            },
+            |pos, _| visited.push(pos),
+        );
+        assert_eq!(visited, [BlockPos::new(0, 0, 0)]);
+
+        visited.clear();
+        march_flat_mob_ray(
+            [0.5, 0.5, 0.5],
+            [1.0, 0.0, 0.0],
+            0.3,
+            |_| None,
+            |pos, _| visited.push(pos),
+        );
+        assert!(visited.is_empty());
+    }
+
+    #[test]
+    fn wet_cells_cost_no_block_resistance_but_dry_air_does() -> Result<(), &'static str> {
+        let dry = flat_ray_charge(0.0, false).ok_or("dry block resistance")?;
+        let wet = flat_ray_charge(1_200.0, true).ok_or("transparent fluid")?;
+        assert_eq!(dry, 0.3f32 * 0.3f32);
+        assert_eq!(wet, 0.0);
+        let trace = |charge| {
+            let mut visited = Vec::new();
+            march_flat_mob_ray(
+                [0.1, 0.5, 0.5],
+                [1.0, 0.0, 0.0],
+                3.0,
+                |_| {
+                    Some(FlatRaySample {
+                        state: BlockStateId::AIR,
+                        charge,
+                    })
+                },
+                |pos, _| visited.push(pos),
+            );
+            visited
+        };
+        assert!(trace(wet).len() > trace(dry).len());
+        Ok(())
+    }
 }
