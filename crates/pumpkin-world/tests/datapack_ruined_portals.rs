@@ -21,7 +21,7 @@ fn datapack_ruined_portal_uses_overridden_setups() {
         .join("data/minecraft/worldgen/structure/ruined_portal_nether.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(
-        file,
+        &file,
         serde_json::json!({
             "type": "minecraft:ruined_portal",
             "biomes": "minecraft:nether_wastes",
@@ -110,4 +110,42 @@ fn datapack_ruined_portal_uses_overridden_setups() {
         seen[index] = true;
     }
     assert_eq!(seen, [true, true]);
+
+    // Individual large finite f32 values are valid, but the aggregate
+    // must also remain finite in the generator's actual accumulator.
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let half_max = f32::MAX / 2.0;
+    raw["setups"][0]["weight"] = serde_json::json!(f64::from(half_max));
+    raw["setups"][1]["weight"] = serde_json::json!(f64::from(half_max));
+    std::fs::write(&file, raw.to_string()).unwrap();
+    WorldgenOverrides::from_packs([pack.path()])
+        .install_structures()
+        .unwrap();
+    let valid = Structure::get(&key);
+    assert_eq!(valid.setups.len(), 2);
+    assert!(
+        valid
+            .setups
+            .iter()
+            .all(|setup| setup.weight.to_bits() == half_max.to_bits())
+    );
+    assert_eq!(
+        valid
+            .setups
+            .iter()
+            .map(|setup| setup.weight)
+            .sum::<f32>()
+            .to_bits(),
+        f32::MAX.to_bits()
+    );
+
+    raw["setups"][0]["weight"] = serde_json::json!(3.0e38_f64);
+    raw["setups"][1]["weight"] = serde_json::json!(3.0e38_f64);
+    std::fs::write(&file, raw.to_string()).unwrap();
+    let error = WorldgenOverrides::from_packs([pack.path()])
+        .install_structures()
+        .unwrap_err();
+    assert!(error.to_string().contains("invalid ruined portal setups"));
+    assert!(std::ptr::eq(valid, Structure::get(&key)));
 }

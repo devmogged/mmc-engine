@@ -1159,7 +1159,16 @@ mod runtime {
                             || !(0.0..=1.0).contains(&setup.mossiness)
                             || !setup.weight.is_finite()
                             || setup.weight <= 0.0
-                    }))
+                    })
+                    // Match the generator's actual f32 accumulation. Finite
+                    // positive members can still overflow the total, making
+                    // every normalized weight zero and always selecting first.
+                    || !self
+                        .setups
+                        .iter()
+                        .map(|setup| setup.weight)
+                        .sum::<f32>()
+                        .is_finite())
             {
                 return Err("invalid ruined portal setups".into());
             }
