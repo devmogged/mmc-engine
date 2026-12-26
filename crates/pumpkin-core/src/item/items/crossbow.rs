@@ -179,16 +179,13 @@ impl CrossbowItem {
     }
 
     fn projectile_speed(stack: &ItemStack, firework: bool) -> f32 {
-        super::ranged_profile::get(stack.item.id).map_or_else(
-            || {
-                if firework {
-                    Self::FIREWORK_POWER
-                } else {
-                    Self::ARROW_POWER
-                }
-            },
-            |profile| profile.launch_speed(firework),
-        )
+        if let Some(profile) = super::ranged_profile::get(stack.item.id) {
+            profile.launch_speed(firework)
+        } else if firework {
+            Self::FIREWORK_POWER
+        } else {
+            Self::ARROW_POWER
+        }
     }
 
     /// Players: content ranged profiles, live use duration and gameplay random.
