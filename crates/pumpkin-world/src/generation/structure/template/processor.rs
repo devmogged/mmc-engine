@@ -529,6 +529,14 @@ impl StructureProcessor {
                         }
                         return res;
                     }
+                    // Limits and counts are flattened in pre-order. An
+                    // exhausted outer cap bypasses execution, but still
+                    // owns its delegate's cap slots for this block.
+                    let mut skipped = delegate.as_ref();
+                    while let Self::Capped { delegate, .. } = skipped {
+                        *capped_idx += 1;
+                        skipped = delegate.as_ref();
+                    }
                     Some(state)
                 } else {
                     delegate.process_with_context(
@@ -1429,4 +1437,212 @@ pub fn load_processor_list(name: &str) -> Arc<[StructureProcessor]> {
 
     tracing::warn!("Unknown structure processor list: {name}");
     Arc::from([])
+}
+
+#[cfg(test)]
+mod capped_cursor_tests {
+    use super::*;
+    use crate::generation::structure::template::{StructureTemplate, place_template};
+    use pumpkin_data::{BlockStateId, Rotation};
+
+    struct EmptyPlacer;
+
+    impl BlockPlacer for EmptyPlacer {
+        fn get_block_state(&self, _: &Vector3<i32>) -> BlockStateId {
+            Block::AIR.default_state.id
+        }
+
+        fn set_block_state(&mut self, _: &Vector3<i32>, _: &BlockState) {}
+
+        fn add_block_entity(&mut self, _: NbtCompound) {}
+
+        fn get_height(&self, _: HeightMap, _: i32, _: i32) -> Option<i32> {
+            None
+        }
+    }
+
+    fn capped(limit: i32, delegate: StructureProcessor) -> StructureProcessor {
+        StructureProcessor::Capped {
+            limit: IntProvider::Constant(limit),
+            delegate: Box::new(delegate),
+        }
+    }
+
+    fn replace_stone(output_state: &'static BlockState) -> StructureProcessor {
+        StructureProcessor::Rule(vec![ProcessorRule {
+            position_predicate: PosRuleTest::AlwaysTrue,
+            input_predicate: RuleTest::BlockMatch(BlockId::STONE),
+            location_predicate: RuleTest::AlwaysTrue,
+            output_state,
+            block_entity_modifier: None,
+        }])
+    }
+
+    fn block(
+        processors: &[StructureProcessor],
+        context: &mut ProcessorContext,
+        rng: &mut LegacyRand,
+    ) -> Option<(BlockStateId, usize)> {
+        let mut state = Block::STONE.default_state;
+        let mut nbt = None;
+        let mut capped_idx = 0;
+        for processor in processors {
+            state = processor
+                .process_with_context(
+                    &EmptyPlacer,
+                    Vector3::new(0, 0, 0),
+                    state,
+                    &mut nbt,
+                    context,
+                    &mut capped_idx,
+                    rng,
+                )?;
+        }
+        Some((state.id, capped_idx))
+    }
+
+    #[derive(Default)]
+    struct PlacementProbe {
+        writes: Vec<(Vector3<i32>, BlockStateId)>,
+        block_entities: Vec<NbtCompound>,
+    }
+
+    impl BlockPlacer for PlacementProbe {
+        fn get_block_state(&self, _: &Vector3<i32>) -> BlockStateId {
+            Block::AIR.default_state.id
+        }
+
+        fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
+            self.writes.push((*pos, state.id));
+        }
+
+        fn add_block_entity(&mut self, nbt: NbtCompound) {
+            self.block_entities.push(nbt);
+        }
+
+        fn get_height(&self, _: HeightMap, _: i32, _: i32) -> Option<i32> {
+            None
+        }
+    }
+
+    #[test]
+    fn parsed_nested_caps_keep_later_limit_during_template_placement() -> Result<(), String> {
+        let rule = |output| {
+            serde_json::json!({
+                "processor_type": "minecraft:rule",
+                "rules": [{
+                    "input_predicate": {
+                        "predicate_type": "minecraft:block_match",
+                        "block": "minecraft:stone"
+                    },
+                    "output_state": output
+                }]
+            })
+        };
+        let json = serde_json::json!({
+            "processors": [
+                {
+                    "processor_type": "minecraft:capped",
+                    "limit": 1,
+                    "delegate": {
+                        "processor_type": "minecraft:capped",
+                        "limit": 1,
+                        "delegate": rule("minecraft:dirt")
+                    }
+                },
+                {
+                    "processor_type": "minecraft:capped",
+                    "limit": 1,
+                    "delegate": rule("minecraft:gold_block")
+                }
+            ]
+        });
+        let processors = parse_processor_list(&json.to_string()).map_err(|err| err.to_string())?;
+        assert_eq!(processors.len(), 2);
+        let mut tag = NbtCompound::new();
+        tag.put_list("size", vec![NbtTag::Int(3), NbtTag::Int(1), NbtTag::Int(1)]);
+        let mut palette = NbtCompound::new();
+        palette.put_string("id", "minecraft:stone".to_owned());
+        tag.put_list("palette", vec![NbtTag::Compound(palette)]);
+        tag.put_list(
+            "blocks",
+            (0..3)
+                .map(|x| {
+                    let mut block = NbtCompound::new();
+                    block.put_list("pos", vec![NbtTag::Int(x), NbtTag::Int(0), NbtTag::Int(0)]);
+                    block.put_int("state", 0);
+                    NbtTag::Compound(block)
+                })
+                .collect(),
+        );
+        tag.put_list("entities", vec![]);
+        let template = StructureTemplate::from_nbt_compound(&tag).map_err(|err| err.to_string())?;
+        let mut probe = PlacementProbe::default();
+        place_template(
+            &mut probe,
+            &template,
+            Vector3::new(0, 64, 0),
+            (0, 0),
+            Rotation::None,
+            false,
+            false,
+            &processors,
+            None,
+        );
+        assert_eq!(
+            probe.writes,
+            vec![
+                (Vector3::new(0, 64, 0), Block::DIRT.default_state.id),
+                (Vector3::new(1, 64, 0), Block::GOLD_BLOCK.default_state.id),
+                (Vector3::new(2, 64, 0), Block::STONE.default_state.id),
+            ]
+        );
+        assert!(probe.block_entities.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn zero_outer_cap_does_not_consume_the_later_siblings_limit() {
+        let processors = [
+            capped(0, capped(0, StructureProcessor::Nop)),
+            capped(1, replace_stone(Block::DIRT.default_state)),
+        ];
+        let mut rng = LegacyRand::from_seed(0);
+        let mut context = ProcessorContext::new(Vector3::new(0, 0, 0), &processors, &mut rng);
+        assert_eq!(context.capped_limits, [0, 0, 1]);
+        assert_eq!(
+            block(&processors, &mut context, &mut rng),
+            Some((Block::DIRT.default_state.id, 3))
+        );
+        assert_eq!(context.capped_counts, [0, 0, 1]);
+        assert_eq!(
+            block(&processors, &mut context, &mut rng),
+            Some((Block::STONE.default_state.id, 3))
+        );
+        assert_eq!(context.capped_counts, [0, 0, 1]);
+    }
+
+    #[test]
+    fn exhausted_nested_cap_keeps_the_next_siblings_unspent_limit() {
+        let processors = [
+            capped(1, capped(1, replace_stone(Block::DIRT.default_state))),
+            capped(1, replace_stone(Block::GOLD_BLOCK.default_state)),
+        ];
+        let mut rng = LegacyRand::from_seed(0);
+        let mut context = ProcessorContext::new(Vector3::new(0, 0, 0), &processors, &mut rng);
+        assert_eq!(
+            block(&processors, &mut context, &mut rng),
+            Some((Block::DIRT.default_state.id, 3))
+        );
+        assert_eq!(context.capped_counts, [1, 1, 0]);
+        assert_eq!(
+            block(&processors, &mut context, &mut rng),
+            Some((Block::GOLD_BLOCK.default_state.id, 3))
+        );
+        assert_eq!(context.capped_counts, [1, 1, 1]);
+        assert_eq!(
+            block(&processors, &mut context, &mut rng),
+            Some((Block::STONE.default_state.id, 3))
+        );
+    }
 }
