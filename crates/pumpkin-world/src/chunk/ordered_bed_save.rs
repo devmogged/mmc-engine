@@ -74,7 +74,7 @@ impl SaveBeds {
         }
     }
 
-    pub(super) fn key(x: usize, y: usize, z: usize) -> usize {
+    pub(super) const fn key(x: usize, y: usize, z: usize) -> usize {
         index(x, y, z)
     }
 
