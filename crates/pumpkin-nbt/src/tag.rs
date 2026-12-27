@@ -374,9 +374,16 @@ impl NbtTag {
                     return Err(Error::InvalidListTag(tag_type_id));
                 }
 
-                // No element cap: each element consumes input, and the list grows as it reads.
-                // Large structure templates have lists past `MAX_ARRAY_LENGTH`.
+                // Normal structure template reading retains its existing unbounded list semantics.
                 let len = len as usize;
+                if reader.strict_document() {
+                    if tag_type_id > LONG_ARRAY_ID {
+                        return Err(Error::InvalidListTag(tag_type_id));
+                    }
+                    if len > crate::MAX_ARRAY_LENGTH {
+                        return Err(Error::LargeLength(len));
+                    }
+                }
 
                 let mut list = Vec::with_capacity(len.min(4096));
                 for _ in 0..len {
@@ -384,8 +391,12 @@ impl NbtTag {
                     if tag.get_type_id() != tag_type_id {
                         return Err(Error::InvalidListTag(tag.get_type_id()));
                     }
-                    // Try unwrapping the tag.
-                    list.push(Self::flatten(tag));
+                    // Strict inspection preserves the actual homogeneous wire-list shape.
+                    list.push(if reader.strict_document() {
+                        tag
+                    } else {
+                        Self::flatten(tag)
+                    });
                 }
                 Ok(Self::List(list))
             }

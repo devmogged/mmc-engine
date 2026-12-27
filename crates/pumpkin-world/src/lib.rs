@@ -27,6 +27,7 @@ pub mod level;
 pub mod lighting;
 pub mod lod;
 pub mod poi;
+pub mod saved_entity_inspection;
 #[cfg(feature = "gametest")]
 pub mod test_instance;
 pub mod tick;

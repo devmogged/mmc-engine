@@ -111,6 +111,12 @@ pub enum Error {
     /// A list tag specified an invalid element tag type.
     #[error("Invalid element tag type for list: {0}")]
     InvalidListTag(u8),
+    /// A strict document contains the same key twice in a compound.
+    #[error("Duplicate compound key in strict NBT document")]
+    DuplicateCompoundKey,
+    /// A strict document has unconsumed bytes after the root compound.
+    #[error("Trailing bytes after strict NBT document")]
+    TrailingData,
 }
 
 /// A complete NBT document containing a named root compound.
@@ -146,6 +152,20 @@ impl Nbt {
             name: reader.get_string()?.into_owned(),
             root_tag: NbtCompound::deserialize_content(reader)?,
         })
+    }
+
+    /// Reads exactly one complete named Java NBT document.
+    ///
+    /// Unlike the compatibility readers, this rejects truncated compounds, duplicate keys,
+    /// invalid or oversized lists and trailing bytes. List contents retain their wire shape.
+    /// This is for bounded offline inspection, not a replacement for ordinary world loading.
+    pub fn read_strict_java(bytes: &[u8]) -> Result<Self, Error> {
+        let mut cursor = io::Cursor::new(bytes);
+        let nbt = Self::read(&mut deserializer::NbtReadHelperJava::new_strict(&mut cursor))?;
+        if cursor.position() != bytes.len() as u64 {
+            return Err(Error::TrailingData);
+        }
+        Ok(nbt)
     }
 
     /// Reads an NBT document that omits the root compound's name.
@@ -280,5 +300,59 @@ where
 impl AsMut<NbtCompound> for Nbt {
     fn as_mut(&mut self) -> &mut NbtCompound {
         &mut self.root_tag
+    }
+}
+
+#[cfg(test)]
+mod strict_document_tests {
+    use super::*;
+
+    #[test]
+    fn strict_java_does_not_reinterpret_or_accept_incomplete_documents() {
+        let empty = [COMPOUND_ID, 0, 0, END_ID];
+        assert!(Nbt::read_strict_java(&empty).is_ok());
+        assert!(Nbt::read_strict_java(&empty[..3]).is_err());
+        assert!(
+            Nbt::read(&mut deserializer::NbtReadHelperJava::new(io::Cursor::new(&empty[..3])))
+                .is_ok()
+        );
+        assert!(Nbt::read_strict_java(&[COMPOUND_ID, 0, 0, END_ID, 0]).is_err());
+        let duplicate = [
+            COMPOUND_ID, 0, 0, BYTE_ID, 0, 1, b'x', 1, BYTE_ID, 0, 1, b'x', 2, END_ID,
+        ];
+        assert!(matches!(
+            Nbt::read_strict_java(&duplicate),
+            Err(Error::DuplicateCompoundKey)
+        ));
+        assert!(
+            Nbt::read(&mut deserializer::NbtReadHelperJava::new(io::Cursor::new(&duplicate[..])))
+                .is_ok()
+        );
+        let nested_duplicate = [
+            COMPOUND_ID, 0, 0, COMPOUND_ID, 0, 1, b'c',
+            BYTE_ID, 0, 1, b'x', 1, BYTE_ID, 0, 1, b'x', 2, END_ID, END_ID,
+        ];
+        assert!(matches!(
+            Nbt::read_strict_java(&nested_duplicate),
+            Err(Error::DuplicateCompoundKey)
+        ));
+        let missing_nested_end = [COMPOUND_ID, 0, 0, COMPOUND_ID, 0, 1, b'c', END_ID];
+        assert!(Nbt::read_strict_java(&missing_nested_end).is_err());
+        let invalid_list = [
+            COMPOUND_ID, 0, 0, LIST_ID, 0, 1, b'x', 99, 0, 0, 0, 0, END_ID,
+        ];
+        assert!(matches!(
+            Nbt::read_strict_java(&invalid_list),
+            Err(Error::InvalidListTag(99))
+        ));
+        let wrapped = [
+            COMPOUND_ID, 0, 0, LIST_ID, 0, 1, b'x', COMPOUND_ID, 0, 0, 0, 1,
+            BYTE_ID, 0, 0, 1, END_ID, END_ID,
+        ];
+        let strict = Nbt::read_strict_java(&wrapped).unwrap();
+        assert!(matches!(
+            strict.get_list("x"),
+            Some([NbtTag::Compound(compound)]) if compound.get_byte("") == Some(1)
+        ));
     }
 }

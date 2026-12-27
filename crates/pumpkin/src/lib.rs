@@ -141,6 +141,14 @@ const fn tune_linux_allocator() {}
 
 /// Starts the selected server mode, with embedding hooks for dedicated startup.
 pub fn run(launch: Launch) -> ! {
+    // Deliberately separate from permissive server startup: malformed inspection flags must
+    // never become a normal server launch, open a world, or invoke any embedding hook.
+    if let Some(options) = saved_entity_inspection_args(std::env::args_os()) {
+        match options {
+            Ok(options) => exit(run_saved_entity_inspection(&options)),
+            Err(error) => error.exit(),
+        }
+    }
     tune_linux_allocator();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -408,6 +416,53 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+#[derive(Debug, Parser)]
+#[command(name = "pumpkin --inspect-saved-entities")]
+struct SavedEntityInspectionArgs {
+    /// One exact, read-only synthetic Pump entity-region scratch file (never a live world).
+    #[arg(long)]
+    inspect_saved_entities: std::path::PathBuf,
+    /// Expected SHA-256 of the explicit synthetic artifact.
+    #[arg(long)]
+    inspect_sha256: String,
+    /// Select exactly one saved physical entity type by namespaced identifier.
+    #[arg(long)]
+    inspect_type: String,
+    /// Optionally restrict the selected saved type to one exact UUID.
+    #[arg(long)]
+    inspect_uuid: Option<String>,
+    /// For minecraft:item only, report one named integer custom_data field (not its other tags).
+    #[arg(long)]
+    inspect_item_marker: Option<String>,
+}
+
+fn saved_entity_inspection_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<Result<SavedEntityInspectionArgs, clap::Error>> {
+    let args: Vec<_> = args.into_iter().collect();
+    args.iter()
+        .skip(1)
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"--inspect-"))
+        .then(|| SavedEntityInspectionArgs::try_parse_from(args))
+}
+
+fn run_saved_entity_inspection(options: &SavedEntityInspectionArgs) -> i32 {
+    use std::io::Write;
+    match pumpkin_world::saved_entity_inspection::inspect_saved_entities(
+        &options.inspect_saved_entities,
+        &options.inspect_sha256,
+        &options.inspect_type,
+        options.inspect_uuid.as_deref(),
+        options.inspect_item_marker.as_deref(),
+    ) {
+        Ok(json) => i32::from(writeln!(io::stdout().lock(), "{json}").is_err()),
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "Saved entity inspection failed: {error}");
+            1
+        }
+    }
+}
+
 /// Selects the server startup path.
 #[derive(Debug, Eq, PartialEq)]
 pub enum StartupCommand {
@@ -513,4 +568,36 @@ pub fn parse_startup_command(
         }));
     }
     parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer)
+}
+
+#[cfg(test)]
+mod saved_entity_inspection_cli_tests {
+    use super::*;
+
+    #[test]
+    fn inspection_flags_are_strict_and_never_fall_through_to_server_startup() {
+        let args = |values: &[&str]| saved_entity_inspection_args(
+            values.iter().copied().map(std::ffi::OsString::from),
+        );
+        assert!(args(&["pack-dev", "--init-settings"]).is_none());
+        assert!(matches!(
+            args(&["pack-dev", "--inspect-sha256", "wrong"]),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            args(&[
+                "pack-dev", "--inspect-saved-entities", "/tmp/example",
+                "--inspect-sha256", "hash", "--inspect-type", "minecraft:item",
+                "--init-settings",
+            ]),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            args(&[
+                "pack-dev", "--inspect-saved-entities=/tmp/example",
+                "--inspect-sha256=hash", "--inspect-type=minecraft:item",
+            ]),
+            Some(Ok(options)) if options.inspect_type == "minecraft:item"
+        ));
+    }
 }

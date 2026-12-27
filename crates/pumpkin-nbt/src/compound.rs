@@ -102,7 +102,11 @@ impl NbtCompound {
         loop {
             let tag_id = match reader.get_u8() {
                 Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+                Err(Error::Incomplete(e))
+                    if e.kind() == ErrorKind::UnexpectedEof && !reader.strict_document() =>
+                {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
 
@@ -113,7 +117,9 @@ impl NbtCompound {
             let name = reader.get_string()?;
             let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1)?;
 
-            compound.child_tags.insert(name.into(), tag);
+            if compound.child_tags.insert(name.into(), tag).is_some() && reader.strict_document() {
+                return Err(Error::DuplicateCompoundKey);
+            }
         }
 
         Ok(compound)

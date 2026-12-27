@@ -317,6 +317,13 @@ pub trait NbtReadHelper<'a> {
     /// Returns the underlying byte source.
     fn reader(&mut self) -> &mut Self::Reader;
 
+    /// Opts full document deserialization into strict Java wire-shape validation.
+    ///
+    /// Skipping tags alone is not document validation.
+    fn strict_document(&self) -> bool {
+        false
+    }
+
     /// Advances by `count` bytes.
     fn skip_bytes(&mut self, count: i64) -> Result<()> {
         self.reader().seek_relative(count)
@@ -391,12 +398,23 @@ pub trait NbtReadHelper<'a> {
 /// Reads Java Edition NBT primitives using big-endian numeric encoding.
 pub struct NbtReadHelperJava<D> {
     reader: D,
+    strict: bool,
 }
 
 impl<D> NbtReadHelperJava<D> {
     /// Creates a Java Edition reader over `r`.
     pub const fn new(r: D) -> Self {
-        Self { reader: r }
+        Self {
+            reader: r,
+            strict: false,
+        }
+    }
+
+    pub(crate) const fn new_strict(r: D) -> Self {
+        Self {
+            reader: r,
+            strict: true,
+        }
     }
 }
 
@@ -425,6 +443,10 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
 
     fn reader(&mut self) -> &mut D {
         &mut self.reader
+    }
+
+    fn strict_document(&self) -> bool {
+        self.strict
     }
 
     fn skip_string(&mut self) -> Result<()> {
