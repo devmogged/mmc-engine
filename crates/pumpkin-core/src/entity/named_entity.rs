@@ -69,6 +69,23 @@ pub(super) fn prepare_attributes(living: &crate::entity::living::LivingEntity) {
     }
 }
 
+type LoadedGeometryRestore = fn(&Entity, &str);
+static LOADED_GEOMETRY_RESTORE: OnceLock<LoadedGeometryRestore> = OnceLock::new();
+
+/// Restore an opted-in registered geometry after native NBT hydration, before publication.
+/// This hook is only called on newly constructed entities, not live entity data edits.
+pub fn install_loaded_geometry_restore(restore: LoadedGeometryRestore) -> bool {
+    LOADED_GEOMETRY_RESTORE.set(restore).is_ok()
+}
+
+pub(super) fn restore_loaded_geometry(entity: &Entity) {
+    if let Some(restore) = LOADED_GEOMETRY_RESTORE.get()
+        && let Some(kind) = type_name(entity)
+    {
+        restore(entity, kind);
+    }
+}
+
 static FACTORIES: LazyLock<RwLock<HashMap<String, Factory>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 

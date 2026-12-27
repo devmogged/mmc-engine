@@ -3909,7 +3909,14 @@ pub trait Mob: EntityBase + Send + Sync {
     fn mob_init_data_tracker(&self) {
         let entity = self.get_entity();
         let is_baby = entity.age.load(std::sync::atomic::Ordering::Relaxed) < 0;
-        if is_baby {
+        // An opted-in logical newborn carried by a non-ageable body uses its registered
+        // dimensions, not the AgeableMob wire field. Ravager index 16, for example,
+        // is the unrelated Raider celebration flag.
+        if is_baby
+            && !(entity.has_native_juvenile_geometry()
+                && entity.entity_type.baby_dimensions.is_none()
+                && self.as_ageable().is_none())
+        {
             entity.set_synced_data(tracked_data::ageable_mob::DATA_BABY_ID, true);
         }
     }
