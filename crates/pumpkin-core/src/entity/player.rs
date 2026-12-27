@@ -1283,6 +1283,111 @@ fn worn_cargo_reservations_do_not_survive_wire_reuse_or_respawn() {
     assert!(!matches_worn_cargo_epoch(&epoch, u64::MAX));
 }
 
+/// A read-only lease for an admitted pickup actor's lifecycle and entity.
+/// It exposes no actor writes or transition token.
+struct PickupActorLocks<'a> {
+    // Release in reverse acquisition order.
+    _mutation: super::CheckpointExclusiveGuard<'a>,
+    _dimension: tokio::sync::MutexGuard<'a, CancellationToken>,
+    _respawn: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> PickupActorLocks<'a> {
+    fn try_lock(
+        respawn: &'a tokio::sync::Mutex<()>,
+        dimension: &'a tokio::sync::Mutex<CancellationToken>,
+        mutation: impl FnOnce() -> Option<super::CheckpointExclusiveGuard<'a>>,
+    ) -> Option<Self> {
+        // Match the native respawn/dimension order. A pickup already owns
+        // the world's lifecycle gate, so none of these may wait.
+        let respawn = respawn.try_lock().ok()?;
+        let dimension = dimension.try_lock().ok()?;
+        let mutation = mutation()?;
+        Some(Self {
+            _mutation: mutation,
+            _dimension: dimension,
+            _respawn: respawn,
+        })
+    }
+}
+
+/// Keep the actual admitted player in the pickup world through one native
+/// storage decision. The world lifecycle gate is held by the caller.
+pub struct PickupActorCheckpoint<'a> {
+    _locks: PickupActorLocks<'a>,
+    player: &'a Player,
+    world: &'a World,
+}
+
+impl PickupActorCheckpoint<'_> {
+    /// Recheck the exact live membership before the decision. No world or
+    /// player mutation is exposed by this lease.
+    pub fn current(&self) -> bool {
+        !self.player.is_connectionless_actor()
+            && !self.player.get_entity().is_removed()
+            && !self.player.client.closed()
+            && !self.world.level.cancel_token.is_cancelled()
+            && std::ptr::eq(self.player.world().as_ref(), self.world)
+            && self
+                .world
+                .players
+                .load()
+                .iter()
+                .any(|live| std::ptr::eq(live.as_ref(), self.player))
+    }
+}
+
+#[test]
+fn pickup_actor_checkpoint_lock_order_releases_every_busy_prefix() -> Result<(), &'static str> {
+    let respawn = tokio::sync::Mutex::new(());
+    let dimension = tokio::sync::Mutex::new(CancellationToken::new());
+    let actor = super::CheckpointGate::new();
+    let mutation_called = std::cell::Cell::new(false);
+
+    let busy_respawn = respawn.try_lock().map_err(|_| "respawn unexpectedly busy")?;
+    assert!(
+        PickupActorLocks::try_lock(&respawn, &dimension, || {
+            mutation_called.set(true);
+            None
+        })
+        .is_none()
+    );
+    assert!(!mutation_called.get());
+    assert!(dimension.try_lock().is_ok());
+    drop(busy_respawn);
+
+    let busy_dimension = dimension
+        .try_lock()
+        .map_err(|_| "dimension unexpectedly busy")?;
+    assert!(
+        PickupActorLocks::try_lock(&respawn, &dimension, || {
+            mutation_called.set(true);
+            None
+        })
+        .is_none()
+    );
+    assert!(!mutation_called.get());
+    assert!(respawn.try_lock().is_ok());
+    drop(busy_dimension);
+
+    let busy_actor = actor.read();
+    assert!(PickupActorLocks::try_lock(&respawn, &dimension, || actor.try_write()).is_none());
+    assert!(respawn.try_lock().is_ok());
+    assert!(dimension.try_lock().is_ok());
+    drop(busy_actor);
+
+    let held = PickupActorLocks::try_lock(&respawn, &dimension, || actor.try_write())
+        .ok_or("uncontended actor checkpoint refused")?;
+    assert!(respawn.try_lock().is_err());
+    assert!(dimension.try_lock().is_err());
+    assert!(actor.try_write().is_none());
+    drop(held);
+    assert!(respawn.try_lock().is_ok());
+    assert!(dimension.try_lock().is_ok());
+    assert!(actor.try_write().is_some());
+    Ok(())
+}
+
 impl Player {
     pub const FULL_SLEEP_TICKS: u8 = 100;
     pub const SLEEP_TIMER_RESET_TICKS: u8 = 110;
@@ -5227,6 +5332,27 @@ impl Player {
 
     pub fn world(&self) -> Arc<World> {
         self.living_entity.entity.world.load_full()
+    }
+
+    /// Try the genuine player's respawn, dimension-transfer and exclusive
+    /// entity mutation gates before an opt-in pickup transaction. The caller
+    /// already owns the world's lifecycle gate and must not invoke actor
+    /// writers or external callbacks while this lease is held.
+    pub fn try_pickup_actor_checkpoint<'a>(
+        &'a self,
+        world: &'a World,
+    ) -> Option<PickupActorCheckpoint<'a>> {
+        let locks = PickupActorLocks::try_lock(
+            &self.respawn_in_progress,
+            &self.dimension_transfer,
+            || self.get_entity().try_checkpoint_mutation(),
+        )?;
+        let checkpoint = PickupActorCheckpoint {
+            _locks: locks,
+            player: self,
+            world,
+        };
+        checkpoint.current().then_some(checkpoint)
     }
 
     pub fn position(&self) -> Vector3<f64> {
