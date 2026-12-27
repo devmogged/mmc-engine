@@ -912,6 +912,28 @@ pub fn is_durable_owned_marker_record(record: &NbtCompound) -> bool {
     })
 }
 
+// Ordinary airborne drops and Armor Stands resume their real saved motion.
+// Keep the historical settled-drop reconnect treatment, and do not broaden
+// this to other native types, riders or a malformed saved velocity.
+fn resumes_ordinary_airborne_motion(
+    record: &NbtCompound,
+    entity_type: &EntityType,
+    on_ground: bool,
+    has_vehicle: bool,
+) -> bool {
+    !on_ground
+        && !has_vehicle
+        && (entity_type == &EntityType::ARMOR_STAND || entity_type == &EntityType::ITEM)
+        && record.get_bool("OnGround") == Some(false)
+        && record.get("Passengers").is_none()
+        && record.get_list("Motion").is_some_and(|motion| {
+            motion.len() == 3
+                && motion.iter().all(|value| {
+                    matches!(value, NbtTag::Double(speed) if speed.is_finite() && speed.abs() <= crate::entity::MAX_LOADED_MOTION)
+                })
+        })
+}
+
 /// Only lease-controlled native types with exact reloadable motion are admitted.
 #[must_use]
 pub fn is_durable_controlled_projectile(record: &NbtCompound) -> bool {
@@ -8690,11 +8712,18 @@ impl World {
                     None => entity.init_data_tracker(),
                 }
 
-                // Residual velocity from a saved item drop is stale on the client.
-                if !durable
-                    && !crate::entity::projectile::firework_rocket::FireworkRocketEntity::has_native_rocket_record(entity_nbt)
+                let base = entity.get_entity();
+                if !(durable
+                    || crate::entity::projectile::firework_rocket::FireworkRocketEntity::has_native_rocket_record(entity_nbt)
+                    || (Arc::ptr_eq(&entity, &root)
+                        && resumes_ordinary_airborne_motion(
+                            entity_nbt,
+                            base.entity_type,
+                            base.on_ground.load(Relaxed),
+                            base.has_vehicle(),
+                        )))
                 {
-                    entity.get_entity().velocity.store(Vector3::default());
+                    base.velocity.store(Vector3::default());
                 }
                 if self.add_entity_silent(entity.clone())
                     && entity
@@ -15645,6 +15674,84 @@ fn same_checkpoint_passengers(before: Option<&NbtCompound>, after: Option<&NbtCo
         (Some(left @ NbtTag::List(_)), Some(right @ NbtTag::List(_))) => left == right,
         _ => false,
     }
+}
+
+#[test]
+fn ordinary_airborne_motion_admission_is_exact_and_bounded() {
+    let mut record = NbtCompound::new();
+    record.put_bool("OnGround", false);
+    record.put_list(
+        "Motion",
+        vec![
+            NbtTag::Double(0.0),
+            NbtTag::Double(-0.14354293113664757),
+            NbtTag::Double(0.0),
+        ],
+    );
+    for kind in [&EntityType::ARMOR_STAND, &EntityType::ITEM] {
+        assert!(resumes_ordinary_airborne_motion(
+            &record, kind, false, false
+        ));
+        assert!(!resumes_ordinary_airborne_motion(
+            &record, kind, true, false
+        ));
+        assert!(!resumes_ordinary_airborne_motion(
+            &record, kind, false, true
+        ));
+    }
+    assert!(!resumes_ordinary_airborne_motion(
+        &record,
+        &EntityType::PIG,
+        false,
+        false
+    ));
+    let mut settled = record.clone();
+    settled.put_bool("OnGround", true);
+    assert!(!resumes_ordinary_airborne_motion(
+        &settled,
+        &EntityType::ITEM,
+        false,
+        false
+    ));
+    let mut passenger_tree = record.clone();
+    passenger_tree.put_list("Passengers", vec![NbtTag::Compound(NbtCompound::new())]);
+    assert!(!resumes_ordinary_airborne_motion(
+        &passenger_tree,
+        &EntityType::ARMOR_STAND,
+        false,
+        false
+    ));
+    assert!(!resumes_ordinary_airborne_motion(
+        &NbtCompound::new(),
+        &EntityType::ITEM,
+        false,
+        false
+    ));
+    for invalid in [f64::NAN, f64::INFINITY, 10.000_001] {
+        let mut malformed = record.clone();
+        malformed.put_list(
+            "Motion",
+            vec![
+                NbtTag::Double(0.0),
+                NbtTag::Double(invalid),
+                NbtTag::Double(0.0),
+            ],
+        );
+        assert!(!resumes_ordinary_airborne_motion(
+            &malformed,
+            &EntityType::ITEM,
+            false,
+            false
+        ));
+    }
+    let mut wrong_shape = record;
+    wrong_shape.put_list("Motion", vec![NbtTag::Double(0.0), NbtTag::Double(0.1)]);
+    assert!(!resumes_ordinary_airborne_motion(
+        &wrong_shape,
+        &EntityType::ITEM,
+        false,
+        false
+    ));
 }
 
 #[test]
