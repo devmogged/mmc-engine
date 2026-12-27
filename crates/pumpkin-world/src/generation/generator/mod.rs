@@ -1152,15 +1152,16 @@ impl VanillaGenerator {
                 let has_biomes = structure_allowed_biomes[&index]
                     .iter()
                     .any(|biome| possible_biomes.contains(biome));
-                let selected = structure_overrides.is_none_or(|overrides| {
-                    overrides
-                        .iter()
-                        .any(|value| value.strip_prefix("minecraft:").unwrap_or(value) == name)
-                });
+                let selected = !disabled.contains(name)
+                    && structure_overrides.is_none_or(|overrides| {
+                        overrides
+                            .iter()
+                            .any(|value| value.strip_prefix("minecraft:").unwrap_or(value) == name)
+                    });
                 if selected {
                     configured_structure_sets.insert(index);
                 }
-                (has_biomes && selected && !disabled.contains(name)).then_some(index)
+                (has_biomes && selected).then_some(index)
             })
             .collect();
 
@@ -1293,3 +1294,140 @@ const CARVER_TILE_MASK: usize = (1 << CARVER_TILE_BITS) - 1;
 const CARVER_BIOME_CACHE_LEN: usize = 1 << (CARVER_TILE_BITS * 2);
 const CARVER_COORD_LIMIT: u32 = 1 << 26;
 const CARVER_COORD_MASK: i64 = (1i64 << 27) - 1;
+
+#[cfg(test)]
+mod structure_lookup_tests {
+    use super::*;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn stronghold_lookup_rejects_rings_in_worker_void_biomes() {
+        struct Void;
+        impl CustomChunkGenerator for Void {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                0
+            }
+            fn structure_biome(
+                &self,
+                _: i32,
+                _: i32,
+                _: i32,
+            ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
+                Ok(Some(&Biome::THE_VOID))
+            }
+        }
+        let vanilla = Arc::new(VanillaGenerator::new(Seed(0), Dimension::OVERWORLD));
+        assert!(
+            !vanilla
+                .global_structure_cache
+                .get_stronghold_chunks()
+                .is_empty()
+        );
+        let index = StructureSet::names()
+            .iter()
+            .position(|&name| name == "strongholds")
+            .expect("stronghold set");
+        let locate = |generator: &WorldGenerator| {
+            structure_finder::find_nearest_structure(
+                BlockPos::new(0, 64, 0),
+                &[index],
+                100,
+                generator,
+            )
+        };
+        let noise = WorldGenerator::Noise(vanilla.clone());
+        let structure_finder::StructureSearch::Found(original) = locate(&noise) else {
+            panic!("the vanilla layout has a stronghold");
+        };
+        let generator = WorldGenerator::Hybrid(Box::new(HybridChunkGenerator::new(
+            Some(vanilla),
+            Some(Arc::new(Void)),
+            GeneratorPhases {
+                biomes: PhaseMode::Custom,
+                ..GeneratorPhases::default()
+            },
+        )));
+        assert!(matches!(
+            locate(&generator),
+            structure_finder::StructureSearch::NotFound
+        ));
+        assert!(matches!(
+            locate(&noise),
+            structure_finder::StructureSearch::Found(pos) if pos == original
+        ));
+    }
+
+    #[test]
+    fn worker_biomes_do_not_reuse_vanilla_structure_starts() {
+        struct Biomes;
+
+        impl CustomChunkGenerator for Biomes {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+        }
+
+        let vanilla = Arc::new(VanillaGenerator::new(Seed(0), Dimension::OVERWORLD));
+        let key = StructureKeys::AncientCity;
+        // A vanilla pass rejected this start before the worker was installed.
+        vanilla
+            .global_structure_cache
+            .structure_starts()
+            .get_or_compute(key, 3, 4, || None);
+
+        let phases = GeneratorPhases {
+            biomes: PhaseMode::Custom,
+            ..GeneratorPhases::default()
+        };
+        let hybrid =
+            HybridChunkGenerator::new(Some(vanilla.clone()), Some(Arc::new(Biomes)), phases);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let check = || {
+            checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        };
+        hybrid
+            .structure_starts(&vanilla)
+            .get_or_compute(key, 3, 4, check);
+        assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Structures are placed on the base's terrain and biomes, so overlays share its starts.
+        let (with_overlay, _) =
+            hybrid.with_overlay(0, None, Arc::new(Biomes), OverlayPhases::default());
+        with_overlay
+            .structure_starts(&vanilla)
+            .get_or_compute(key, 3, 4, check);
+        assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn excluded_stronghold_set_does_not_start_a_ring_search() {
+        let vanilla = Arc::new(VanillaGenerator::new_with_all_settings(
+            Seed(0),
+            Dimension::OVERWORLD,
+            None,
+            None,
+            Some(&[]),
+        ));
+        let index = StructureSet::names()
+            .iter()
+            .position(|&name| name == "strongholds")
+            .expect("stronghold set");
+        assert!(matches!(
+            structure_finder::find_nearest_structure(
+                BlockPos::new(0, 64, 0),
+                &[index],
+                100,
+                &WorldGenerator::Noise(vanilla),
+            ),
+            structure_finder::StructureSearch::NotFound
+        ));
+    }
+}

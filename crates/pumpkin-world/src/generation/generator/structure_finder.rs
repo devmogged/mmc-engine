@@ -4,9 +4,7 @@ use pumpkin_data::structures::{
 };
 use pumpkin_util::math::{floor_div, position::BlockPos};
 
-use crate::generation::structure::placement::{
-    GlobalStructureCache, RingLayout, get_structure_chunk_in_region,
-};
+use crate::generation::structure::placement::{RingLayout, get_structure_chunk_in_region};
 
 use super::WorldGenerator;
 use crate::ProtoChunk;
@@ -28,14 +26,14 @@ pub const fn locate_pos(placement: &StructurePlacement, chunk_x: i32, chunk_z: i
     BlockPos::new((chunk_x << 4) + x, y, (chunk_z << 4) + z)
 }
 
-/// Finds the block position of the nearest structure whose placement is listed
-/// in `placements`, within `max_search_radius` chunk-region rings.
+/// Finds the nearest placement in the enabled structure sets named by
+/// `set_indices`, within `max_search_radius` chunk-region rings.
 ///
 /// Mirrors the two-pass logic in vanilla's
 /// `ChunkGenerator.findNearestMapStructure`:
 ///
 /// 1. **Concentric-rings** placements (strongholds) are resolved in one pass
-///    from the pre-computed [`GlobalStructureCache`].
+///    from the cached layout. Hybrid terrain or biomes can reject a start.
 /// 2. **Random-spread** placements are searched ring-by-ring outward, stopping
 ///    at the first radius that produces any result.
 ///
@@ -45,21 +43,25 @@ pub const fn locate_pos(placement: &StructurePlacement, chunk_x: i32, chunk_z: i
 /// being computed, so the caller can retry instead of reporting a wrong result.
 pub fn find_nearest_structure(
     origin: BlockPos,
-    placements: &[&StructurePlacement],
+    set_indices: &[usize],
     max_search_radius: i32,
-    world_seed: i64,
-    global_cache: &GlobalStructureCache,
+    generator: &WorldGenerator,
 ) -> StructureSearch {
-    if placements.is_empty() {
-        return StructureSearch::NotFound;
-    }
+    let world_seed = generator.seed() as i64;
+    let sets = set_indices.iter().filter_map(|&index| {
+        let set = *StructureSet::all().get(index)?;
+        set.structures
+            .iter()
+            .any(|entry| generator.can_locate_structure(index, entry.structure))
+            .then_some(set)
+    });
 
     let mut nearest: Option<FoundStructure> = None;
 
     // ── Pass 1: Concentric-rings (strongholds) ──────────────────────────────
-    for p in placements {
-        if let StructurePlacementType::ConcentricRings(rings) = &p.placement_type {
-            match find_nearest_concentric(origin, p, rings, world_seed, global_cache) {
+    for set in sets.clone() {
+        if let StructurePlacementType::ConcentricRings(rings) = &set.placement.placement_type {
+            match find_nearest_concentric(origin, set, rings, generator) {
                 ConcentricSearch::Pending => return StructureSearch::Pending,
                 ConcentricSearch::Done(Some(found))
                     if nearest
@@ -73,11 +75,10 @@ pub fn find_nearest_structure(
         }
     }
 
-    let random_spread: Vec<(&StructurePlacement, &RandomSpreadStructurePlacement)> = placements
-        .iter()
-        .filter_map(|p| {
-            if let StructurePlacementType::RandomSpread(r) = &p.placement_type {
-                Some((*p, r))
+    let random_spread: Vec<(&StructurePlacement, &RandomSpreadStructurePlacement)> = sets
+        .filter_map(|set| {
+            if let StructurePlacementType::RandomSpread(r) = &set.placement.placement_type {
+                Some((&set.placement, r))
             } else {
                 None
             }
@@ -344,36 +345,48 @@ pub fn structure_start_at(
 
 fn find_nearest_concentric(
     origin: BlockPos,
-    placement: &StructurePlacement,
+    set: &StructureSet,
     rings: &ConcentricRingsStructurePlacement,
-    world_seed: i64,
-    global_cache: &GlobalStructureCache,
+    generator: &WorldGenerator,
 ) -> ConcentricSearch {
-    // No block, callers run in server tasks and the tick, which shutdown waits on
-    let strongholds = match global_cache.try_get_ring_chunks(world_seed, rings) {
-        RingLayout::Ready(strongholds) => strongholds,
+    let Some(cache) = generator.global_structure_cache() else {
+        return ConcentricSearch::Done(None);
+    };
+    // Never wait on ring generation from the tick or a task shutdown waits on.
+    let mut chunks = match cache.try_get_ring_chunks(generator.seed() as i64, rings) {
+        RingLayout::Ready(chunks) => chunks,
         RingLayout::Pending => return ConcentricSearch::Pending,
         RingLayout::Failed => return ConcentricSearch::Done(None),
     };
 
-    let ox = origin.0.x as f64;
-    let oz = origin.0.z as f64;
+    let locate = |&(cx, cz): &(i32, i32)| {
+        let pos = locate_pos(&set.placement, cx, cz);
+        let dx = f64::from(pos.0.x) - f64::from(origin.0.x);
+        let dz = f64::from(pos.0.z) - f64::from(origin.0.z);
+        FoundStructure {
+            pos,
+            distance_sq: dx * dx + dz * dz,
+        }
+    };
+    let compare = |a: &FoundStructure, b: &FoundStructure| a.distance_sq.total_cmp(&b.distance_sq);
+    if !matches!(generator, WorldGenerator::Hybrid(h) if h.biome_base().is_some() || h.terrain_base().is_some())
+    {
+        return ConcentricSearch::Done(chunks.iter().map(locate).min_by(compare));
+    }
 
-    strongholds
-        .iter()
-        .map(|(cx, cz)| {
-            let pos = locate_pos(placement, *cx, *cz);
-            let dx = pos.0.x as f64 - ox;
-            let dz = pos.0.z as f64 - oz;
-            FoundStructure {
-                pos,
-                distance_sq: dx * dx + dz * dz,
-            }
+    // The layout uses vanilla biomes. Validate the closest starts first, using the
+    // original chunks even when the placement has a nonzero map offset.
+    chunks.sort_by(|a, b| compare(&locate(a), &locate(b)));
+    let found = generator
+        .with_structure_context(|mut ctx| {
+            let mut sampler = None;
+            chunks
+                .iter()
+                .find(|&&(cx, cz)| ctx.start_at(set, cx, cz, &mut sampler).is_some())
+                .map(locate)
         })
-        .min_by(|a, b| a.distance_sq.total_cmp(&b.distance_sq))
-        .map_or(ConcentricSearch::Done(None), |found| {
-            ConcentricSearch::Done(Some(found))
-        })
+        .flatten();
+    ConcentricSearch::Done(found)
 }
 
 /// Outcome of a stronghold lookup: the ring positions may still be computing.

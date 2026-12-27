@@ -144,7 +144,9 @@ mod view_tests {
                 EventPriority,
                 entity::entity_portal::EntityPortalEvent,
                 player::{
-                    player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
+                    player_change_world::PlayerChangeWorldEvent,
+                    player_leave::PlayerLeaveEvent,
+                    player_teleport::{PlayerTeleportEvent, TeleportCause},
                 },
             },
             server::packet::PacketSentEvent,
@@ -764,11 +766,7 @@ mod view_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn portal_mount_waits_for_both_arrivals_and_keeps_the_cause() -> TestResult<()> {
-        use crate::{
-            entity::r#type::from_type,
-            plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
-            world::portal::TeleportTransition,
-        };
+        use crate::{entity::r#type::from_type, world::portal::TeleportTransition};
         use pumpkin_data::entity::EntityType;
 
         let (_dir, server, source, player, _peer) = java_player_in(&Dimension::THE_END).await?;
@@ -831,10 +829,16 @@ mod view_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelling_cross_world_teleport_keeps_the_source_and_mount() -> TestResult<()> {
-        use crate::{
-            entity::r#type::from_type,
-            plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause},
-        };
+        cancelled_world_transfer(TeleportCause::Command).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_plugin_world_transfer_preserves_cause_and_mount() -> TestResult<()> {
+        cancelled_world_transfer(TeleportCause::Plugin).await
+    }
+
+    async fn cancelled_world_transfer(cause: TeleportCause) -> TestResult<()> {
+        use crate::entity::r#type::from_type;
         use pumpkin_data::entity::EntityType;
 
         let (_dir, server, source, player, _peer) = java_player_in(&Dimension::THE_END).await?;
@@ -856,7 +860,7 @@ mod view_tests {
         listen(&server, {
             let seen = seen.clone();
             move |event: &mut PlayerTeleportEvent| {
-                assert_eq!(event.cause, TeleportCause::Command);
+                assert_eq!(event.cause, cause);
                 seen.fetch_add(1, Ordering::Relaxed);
                 event.cancelled = true;
             }
@@ -868,7 +872,7 @@ mod view_tests {
                     Vector3::new(1.5, 70.0, 3.5),
                     None,
                     None,
-                    TeleportCause::Command
+                    cause,
                 )
                 .await
         );

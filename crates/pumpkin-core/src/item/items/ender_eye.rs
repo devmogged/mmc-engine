@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::block::registry::BlockActionResult;
+use crate::command::commands::locate::structure_set_containing;
 use crate::entity::Entity;
 use crate::entity::EntityBase;
 use crate::entity::projectile::eye_of_ender::EyeOfEnder;
@@ -15,7 +16,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_data::structures::StructureSet;
+use pumpkin_data::structures::StructureKeys;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_util::Hand;
@@ -138,22 +139,11 @@ impl ItemBehaviour for EnderEyeItem {
 }
 
 fn find_stronghold(world: &Arc<World>, origin: BlockPos) -> Option<BlockPos> {
-    let level = &world.level;
-    let generator = level.world_gen();
-    let seed = level.seed.0;
-
-    let global_cache = generator.global_structure_cache()?;
-
-    let strongholds = StructureSet::get("strongholds")?;
+    let generator = world.level.world_gen();
+    let strongholds = structure_set_containing(StructureKeys::Stronghold)?;
 
     // Pending positions leave the eye unthrown and unconsumed, so the player can retry
-    match find_nearest_structure(
-        origin,
-        &[&strongholds.placement],
-        100, // max search radius in chunks, matches vanilla default
-        seed as i64,
-        global_cache,
-    ) {
+    match find_nearest_structure(origin, &[strongholds], 100, &generator) {
         StructureSearch::Found(pos) => Some(pos),
         StructureSearch::NotFound | StructureSearch::Pending => None,
     }

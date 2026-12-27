@@ -3695,8 +3695,13 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         drop(level_info);
 
         run_blocking(accessor, move || {
-            // shortcut: our cross-world teleport has no cause, so plugins see none.
-            runtime.block_on(player.teleport_world(world, position, Some(yaw), Some(pitch)));
+            runtime.block_on(player.teleport_world_with_cause(
+                world,
+                position,
+                Some(yaw),
+                Some(pitch),
+                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+            ));
         })
         .await
     }

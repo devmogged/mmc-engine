@@ -648,18 +648,9 @@ pub fn find_nearest_structure_for_destination(
         let set = &StructureSet::all()[set_index];
         let found = match &set.placement.placement_type {
             StructurePlacementType::ConcentricRings(_) => {
-                let search = world_gen.global_structure_cache().map(|cache| {
-                    find_nearest_structure(
-                        origin,
-                        &[&set.placement],
-                        search_radius,
-                        world.level.seed.0 as i64,
-                        cache,
-                    )
-                });
-                match search {
-                    Some(StructureSearch::Found(pos)) => Some(pos),
-                    _ => None,
+                match find_nearest_structure(origin, &[set_index], search_radius, &world_gen) {
+                    StructureSearch::Found(pos) => Some(pos),
+                    StructureSearch::Pending | StructureSearch::NotFound => None,
                 }
             }
             StructurePlacementType::RandomSpread(_) => {
