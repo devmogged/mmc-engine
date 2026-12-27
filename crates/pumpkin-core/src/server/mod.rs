@@ -75,6 +75,7 @@ pub mod server_test_manager;
 pub mod structure_editor;
 #[cfg(feature = "gametest")]
 mod test_environment;
+mod tick_boundary;
 pub mod tick_rate_manager;
 pub mod ticker;
 
@@ -204,6 +205,7 @@ pub struct Server {
     pub aggregated_tick_times_nanos: AtomicI64,
     /// Total number of ticks processed by the server
     pub tick_count: AtomicI32,
+    tick_boundary: tick_boundary::TickBoundary,
     /// Owns the server-wide tick profiling session used by `/debug`.
     pub(crate) debug_profiler: debug_profiler::DebugProfiler,
     /// The metrics recording session driven by `/perf`
@@ -519,6 +521,7 @@ impl Server {
             tick_times_nanos: std::sync::Mutex::new([0; 100]),
             aggregated_tick_times_nanos: AtomicI64::new(0),
             tick_count: AtomicI32::new(0),
+            tick_boundary: tick_boundary::TickBoundary::default(),
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
@@ -2127,6 +2130,29 @@ impl Server {
         {
             overworld.force_game_time_synchronization(self);
         }
+    }
+
+    /// A read-only snapshot between complete dedicated ticker iterations.
+    ///
+    /// Game time can advance before blocking tick-end handlers finish. A frozen
+    /// acknowledgement or the last sprint report alone is not this fence.
+    /// The receipt describes this snapshot, not a promise that another controller
+    /// cannot subsequently unfreeze the server.
+    pub(crate) fn completed_frozen_game_time(&self) -> Option<i64> {
+        self.tick_boundary.snapshot(|| {
+            let manager = &self.tick_rate_manager;
+            let frozen_idle =
+                || manager.is_frozen() && !manager.is_stepping_forward() && !manager.is_sprinting();
+            if !frozen_idle() {
+                return None;
+            }
+            let worlds = self.worlds.load();
+            let overworld = worlds.iter().find(|world| {
+                world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
+            })?;
+            let age = overworld.get_world_age();
+            frozen_idle().then_some(age)
+        })
     }
 
     /// Updates the tick time statistics with the duration of the last tick.
