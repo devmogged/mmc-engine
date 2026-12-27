@@ -95,6 +95,7 @@ impl Ticker {
             // following iteration catch-up-runs with no park.
             schedule.next_tick_nanos += this_tick_nanos;
 
+            server.tick_boundary.begin();
             manager.tick();
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
@@ -136,6 +137,8 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            // Publish only after every blocking tick-end handler has returned.
+            server.tick_boundary.complete();
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;

@@ -2368,6 +2368,32 @@ impl Drop for CheckpointExclusiveGuard<'_> {
     }
 }
 
+/// A registered logical mob's uniform juvenile size relative to its adult body.
+#[derive(Clone, Copy)]
+pub struct NativeBabyScale(f32);
+
+impl NativeBabyScale {
+    #[must_use]
+    pub fn new(scale: f32) -> Option<Self> {
+        (0.01..=1.0).contains(&scale).then_some(Self(scale))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NativeGeometry {
+    adult: EntityDimensions,
+    baby_scale: Option<NativeBabyScale>,
+}
+
+impl NativeGeometry {
+    fn dimensions(self, carrier: &EntityType, baby: bool) -> EntityDimensions {
+        if baby && let Some(scale) = self.baby_scale {
+            return self.adult.scale(scale.0);
+        }
+        Entity::native_age_dimensions(carrier, self.adult, baby)
+    }
+}
+
 /// Cold optional entity state allocated lazily on first use.
 #[derive(Default)]
 struct EntityCold {
@@ -2391,7 +2417,7 @@ struct EntityCold {
     movement_multiplier: AtomicCell<Vector3<f64>>,
     /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
     piston_deltas: AtomicCell<PistonDeltas>,
-    native_dimensions: AtomicCell<Option<EntityDimensions>>,
+    native_geometry: AtomicCell<Option<NativeGeometry>>,
     mob_sounds: std::sync::OnceLock<Arc<sound_overrides::MobSoundOverrides>>,
     multipart_regions: std::sync::RwLock<Vec<(BoundingBox, f32)>>,
     passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
@@ -2808,7 +2834,18 @@ impl Entity {
 
     #[inline]
     pub(crate) fn native_dimensions(&self) -> Option<EntityDimensions> {
-        self.cold().and_then(|cold| cold.native_dimensions.load())
+        self.native_geometry().map(|geometry| geometry.adult)
+    }
+
+    #[inline]
+    fn native_geometry(&self) -> Option<NativeGeometry> {
+        self.cold().and_then(|cold| cold.native_geometry.load())
+    }
+
+    #[inline]
+    pub(crate) fn has_native_juvenile_geometry(&self) -> bool {
+        self.native_geometry()
+            .is_some_and(|geometry| geometry.baby_scale.is_some())
     }
 
     /// Returns the entity's passengers lock, initializing cold storage if needed.
@@ -3725,8 +3762,9 @@ impl Entity {
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
         let baby = self.age.load(Relaxed) < 0;
-        if let Some(dimensions) = self.native_dimensions() {
-            return Self::native_age_dimensions(self.entity_type, dimensions, baby)
+        if let Some(geometry) = self.native_geometry() {
+            return geometry
+                .dimensions(self.entity_type, baby)
                 .scale(self.scale.load());
         }
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
@@ -6816,12 +6854,28 @@ impl Entity {
         self.refresh_dimensions();
     }
 
-    /// Install custom adult dimensions and synchronize them to tracking clients.
+    /// Change custom adult dimensions without removing the registered juvenile proportions.
     pub fn set_native_dimensions(&self, dimensions: EntityDimensions) {
+        let baby_scale = self
+            .native_geometry()
+            .and_then(|geometry| geometry.baby_scale);
+        self.set_native_geometry(dimensions, baby_scale);
+    }
+
+    /// Install a registered logical body's adult and optional juvenile proportions.
+    /// The embedder supplies the same immutable profile before entity publication and on load.
+    pub fn set_native_geometry(
+        &self,
+        dimensions: EntityDimensions,
+        baby_scale: Option<NativeBabyScale>,
+    ) {
         let first = self
             .cold_or_init()
-            .native_dimensions
-            .swap(Some(dimensions))
+            .native_geometry
+            .swap(Some(NativeGeometry {
+                adult: dimensions,
+                baby_scale,
+            }))
             .is_none();
         self.refresh_dimensions();
         if first {
@@ -10870,5 +10924,39 @@ mod cross_dimension_teleport_tests {
         overworld.level.shutdown().await;
         end_world.level.shutdown().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_geometry_tests {
+    use super::{Entity, EntityDimensions, EntityType, NativeBabyScale, NativeGeometry};
+
+    #[test]
+    fn explicit_logical_juvenile_scale_does_not_change_adult_or_carrier_defaults() {
+        let adult = EntityDimensions::new(5.0, 8.0, 6.8);
+        let carrier = &EntityType::RAVAGER;
+        for scale in [0.15, 0.25] {
+            let geometry = NativeGeometry {
+                adult,
+                baby_scale: NativeBabyScale::new(scale),
+            };
+            assert_eq!(geometry.dimensions(carrier, false), adult);
+            assert_eq!(geometry.dimensions(carrier, true), adult.scale(scale));
+        }
+        let old = NativeGeometry {
+            adult,
+            baby_scale: None,
+        };
+        for carrier in [&EntityType::RAVAGER, &EntityType::COW] {
+            for baby in [false, true] {
+                assert_eq!(
+                    old.dimensions(carrier, baby),
+                    Entity::native_age_dimensions(carrier, adult, baby)
+                );
+            }
+        }
+        for scale in [0.0, -0.15, f32::NAN, f32::INFINITY, 1.01] {
+            assert!(NativeBabyScale::new(scale).is_none());
+        }
     }
 }
