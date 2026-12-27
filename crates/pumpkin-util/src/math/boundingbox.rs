@@ -136,6 +136,26 @@ impl BoundingBox {
         self.expand_all(-value)
     }
 
+    /// Moves each boundary one floating-point step inward, like vanilla `AABB.nextDeflated`.
+    #[must_use]
+    pub const fn next_deflated(&self) -> Self {
+        let min = Vector3::new(
+            self.min.x.next_up(),
+            self.min.y.next_up(),
+            self.min.z.next_up(),
+        );
+        let max = Vector3::new(
+            self.max.x.next_down(),
+            self.max.y.next_down(),
+            self.max.z.next_down(),
+        );
+        // AABB's constructor orders the bounds even when a dimension is zero.
+        Self::new(
+            Vector3::new(min.x.min(max.x), min.y.min(max.y), min.z.min(max.z)),
+            Vector3::new(min.x.max(max.x), min.y.max(max.y), min.z.max(max.z)),
+        )
+    }
+
     /// Returns a new bounding box shifted to a specific block position.
     ///
     /// # Arguments

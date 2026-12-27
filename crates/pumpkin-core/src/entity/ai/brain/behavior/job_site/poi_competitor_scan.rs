@@ -142,13 +142,13 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn fixture_world(folder: &tempfile::TempDir) -> Arc<World> {
+    fn fixture_world(folder: &tempfile::TempDir) -> std::io::Result<Arc<World>> {
         let level = Level::from_root_folder(
             &LevelConfig::default(),
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD.clone(),
-        );
+        )?;
         let world = World::load(
             level,
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
@@ -160,7 +160,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-        world
+        Ok(world)
     }
 
     fn spawn_villager(
@@ -204,7 +204,7 @@ mod tests {
     #[tokio::test]
     async fn uncontested_job_site_skips_scan_and_releases_claimant_on_removal() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let world = fixture_world(&folder);
+        let world = fixture_world(&folder)?;
         let poi_pos = BlockPos::new(8, 64, 8);
         let site = GlobalPos::new(&Dimension::OVERWORLD, poi_pos);
         world.set_block_state(
@@ -236,7 +236,7 @@ mod tests {
     #[tokio::test]
     async fn competitor_xp_winner_and_tie_break_erase_loser_job_site() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let world = fixture_world(&folder);
+        let world = fixture_world(&folder)?;
         let poi_pos = BlockPos::new(8, 64, 8);
         let site = GlobalPos::new(&Dimension::OVERWORLD, poi_pos);
         world.set_block_state(

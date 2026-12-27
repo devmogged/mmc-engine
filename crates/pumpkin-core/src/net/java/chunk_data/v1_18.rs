@@ -10,6 +10,7 @@ use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
 use pumpkin_world::chunk::palette::NetworkPalette;
@@ -18,16 +19,18 @@ use std::io::Write;
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
 pub fn write_chunk_data(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     write: impl Write,
     version: &JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    write_chunk_data_with_shapes(chunk, write, *version, None)
+    write_chunk_data_with_shapes(chunk, zoom, write, *version, None)
 }
 
 /// Collect the sidecar from the exact same locked block palettes as the wire chunk.
 #[expect(clippy::too_many_lines)]
 pub(crate) fn write_chunk_data_with_shapes(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     mut write: impl Write,
     version: JavaMinecraftVersion,
     mut shapes: Option<&mut Vec<SectionSnapshot>>,
@@ -86,6 +89,7 @@ pub(crate) fn write_chunk_data_with_shapes(
 
     {
         let mut blocks_and_biomes_buf = Vec::with_capacity(16 * 1024);
+        let block_biomes = (version >= JavaMinecraftVersion::V_26_4).then(|| zoom.sections(chunk));
         let block_sections = chunk
             .section
             .block_sections
@@ -155,7 +159,10 @@ pub(crate) fn write_chunk_data_with_shapes(
                 }
             }
 
-            let biome_network = biome_palette.convert_network();
+            let biome_network = block_biomes.as_ref().map_or_else(
+                || biome_palette.convert_network(),
+                |sections| sections[section_index].convert_network(),
+            );
             blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
 
             match biome_network.palette {
@@ -321,10 +328,24 @@ pub(crate) fn write_chunk_data_with_shapes(
 }
 
 pub(crate) fn block_entity_client_nbt(saved: &NbtCompound) -> NbtCompound {
+    let id = saved.get_string("id");
+    // Trial spawner configurations can be registry references that Java clients cannot resolve.
+    // Project the display fields directly from the save, without cloning either configuration.
+    if matches!(id, Some("minecraft:trial_spawner" | "trial_spawner")) {
+        let data = saved.get_compound("spawner_data").unwrap_or(saved);
+        let mut client = NbtCompound::new();
+        for key in ["spawn_data", "next_mob_spawns_at"] {
+            if let Some(value) = data.get(key) {
+                client.put(key, value.clone());
+            }
+        }
+        return client;
+    }
+
     let mut client = saved.clone();
     // Chunk packets read persisted records, not the live block entity's update NBT.
     // Keep native IDs on disk and translate the embedded record only for Java.
-    if saved.get_string("id") == Some("minecraft:jukebox")
+    if id == Some("minecraft:jukebox")
         && let Some(record) = saved.get_compound("RecordItem")
         && let Some(stack) = ItemStack::read_item_stack(record)
         && stack.item.id >= Item::VANILLA_COUNT
@@ -348,4 +369,48 @@ pub(crate) fn block_entity_client_nbt(saved: &NbtCompound) -> NbtCompound {
         client.child_tags.remove(key);
     }
     client
+}
+
+#[cfg(test)]
+mod tests {
+    use super::block_entity_client_nbt;
+    use crate::block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn trial_spawner_updates_keep_registry_keys_on_the_server() {
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:breeze".into());
+        let mut spawn = NbtCompound::new();
+        spawn.put_compound("entity", entity);
+        let mut expected = NbtCompound::new();
+        expected.put_long("next_mob_spawns_at", 1234);
+        expected.put_compound("spawn_data", spawn);
+
+        let mut saved = expected.clone();
+        saved.put_string("id", TrialSpawnerBlockEntity::ID.into());
+        for variant in ["normal", "ominous"] {
+            saved.put_string(
+                &format!("{variant}_config"),
+                format!("minecraft:trial_chamber/breeze/{variant}"),
+            );
+        }
+        saved.put_long("cooldown_ends_at", 5678);
+        assert_eq!(block_entity_client_nbt(&saved), expected);
+
+        let spawner = TrialSpawnerBlockEntity::from_nbt(&saved, BlockPos::new(0, 42, 0));
+        assert_eq!(spawner.update_packet_nbt().as_ref(), Some(&expected));
+        let mut disk = NbtCompound::new();
+        spawner.write_internal(&mut disk);
+        assert!(disk.get_compound("normal_config").is_some());
+        assert!(disk.get_compound("ominous_config").is_some());
+        assert_eq!(disk.get_long("cooldown_ends_at"), Some(5678));
+        assert_eq!(block_entity_client_nbt(&disk), expected);
+
+        let mut legacy = NbtCompound::new();
+        legacy.put_string("id", "trial_spawner".into());
+        legacy.put_compound("spawner_data", saved);
+        assert_eq!(block_entity_client_nbt(&legacy), expected);
+    }
 }

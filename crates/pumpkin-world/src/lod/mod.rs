@@ -430,6 +430,10 @@ pub fn sample_lod_tile(
     let key = LodTileKey { level, ..key };
     match world_gen {
         WorldGenerator::Noise(vanilla) => sample_vanilla_tile(vanilla, surface_cache, key),
+        WorldGenerator::Hybrid(hybrid) => hybrid.vanilla.as_deref().map_or_else(
+            || sample_custom_tile(hybrid.dimension(), surface_cache, key),
+            |vanilla| sample_vanilla_tile(vanilla, surface_cache, key),
+        ),
         WorldGenerator::Flat(flat) => sample_flat_tile(flat, surface_cache, key),
         WorldGenerator::Custom(custom) => {
             sample_custom_tile(custom.dimension(), surface_cache, key)
@@ -1019,7 +1023,7 @@ mod tests {
 
     #[test]
     fn vanilla_simd_lod_sampler_and_saved_chunk_overlay() {
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(20261126),
             Dimension::OVERWORLD,
         )));

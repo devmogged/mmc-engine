@@ -11,6 +11,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
@@ -32,6 +33,7 @@ use crate::entity::ai::util::default_random_pos;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::equipment::{self, RegionalDifficulty};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::zombie::ZombieEntityBase;
 use crate::entity::mob::{Mob, RangedAttackMob};
@@ -242,7 +244,11 @@ impl Mob for DrownedEntity {
         !self.entity.can_break_doors() && !self.entity.is_converting()
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         !stack.item.has_tag(&tag::Item::MINECRAFT_SPEARS) && super::wants_to_pick_up(self, stack)
     }
 
@@ -264,6 +270,11 @@ impl Mob for DrownedEntity {
         } else {
             Sound::EntityDrownedAmbient
         })
+    }
+
+    fn post_tick(&self) {
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundDrownedToZombie);
     }
 
     fn finalize_spawn(
@@ -369,8 +380,8 @@ impl Mob for DrownedEntity {
         Some(&tag::Item::MINECRAFT_DROWNED_PREFERRED_WEAPONS)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
@@ -381,14 +392,14 @@ impl Mob for DrownedEntity {
         self.get_mob_entity().living_entity.tick_air_supply(self);
         let entity = self.get_entity();
         entity.set_swimming(
-            !self.get_mob_entity().is_no_ai() && entity.is_under_water() && self.wants_to_swim(),
+            !self.get_mob_entity().is_no_ai() && self.wants_to_swim() && entity.is_under_water(),
         );
     }
 
     fn travel_in_water(&self, caller: &dyn EntityBase, gravity: f64, falling: bool) {
         let living = &self.get_mob_entity().living_entity;
         let entity = &living.entity;
-        if entity.is_under_water() && self.wants_to_swim() {
+        if self.wants_to_swim() && entity.is_under_water() {
             entity.update_velocity_from_input(living.movement_input.load(), SWIM_SPEED);
             living.make_move(caller);
             entity.velocity.store(entity.velocity.load() * SWIM_DRAG);
@@ -713,10 +724,10 @@ impl Goal for DrownedGoToBeachGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let entity = mob.get_entity();
         let world = entity.world.load();
-        self.move_to_target_pos_goal.can_start(mob)
-            && !world.is_bright_outside()
+        !world.is_bright_outside()
             && entity.is_in_water()
             && entity.pos.load().y >= f64::from(world.sea_level - 3)
+            && self.move_to_target_pos_goal.can_start(mob)
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {

@@ -120,6 +120,7 @@ pub struct LootContextParameters<'a> {
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
+    pub enchantment_active: Option<bool>,
 }
 
 fn enchantment_level_chance(
@@ -242,6 +243,9 @@ fn check_dynamic_condition(
             raining,
             thundering,
         } => weather_matches(params, *raining, *thundering),
+        DynamicLootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(*active)
+        }
         DynamicLootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(*target, predicate, params)
         }
@@ -303,11 +307,9 @@ fn check_dynamic_condition(
         DynamicLootCondition::Inverted(cond) => {
             !check_dynamic_condition(cond, has_silk_touch, has_shears, params, rng)
         }
-        DynamicLootCondition::EntityOnFire => params.is_on_fire.unwrap_or_else(|| {
-            params
-                .this_entity
-                .is_some_and(|entity| entity.get_entity().is_on_fire())
-        }),
+        DynamicLootCondition::EntityOnFire => params
+            .is_on_fire
+            .unwrap_or_else(|| params.this_entity.is_some_and(EntityBase::is_on_fire)),
         DynamicLootCondition::DirectAttackerWeaponEnchantment(tag) => {
             direct_attacker_weapon_has_enchantment(params, tag)
         }
@@ -343,6 +345,9 @@ fn check_condition(
             raining,
             thundering,
         } => weather_matches(params, raining, thundering),
+        LootCondition::EnchantmentActiveCheck { active } => {
+            params.enchantment_active == Some(active)
+        }
         LootCondition::EntityProperties { target, predicate } => {
             predicates::matches_entity(target, predicate.get(), params)
         }
@@ -398,11 +403,9 @@ fn check_condition(
         LootCondition::AnyOf(conditions) => conditions
             .iter()
             .any(|c| check_condition(*c, has_silk_touch, has_shears, params, rng)),
-        LootCondition::EntityOnFire => params.is_on_fire.unwrap_or_else(|| {
-            params
-                .this_entity
-                .is_some_and(|entity| entity.get_entity().is_on_fire())
-        }),
+        LootCondition::EntityOnFire => params
+            .is_on_fire
+            .unwrap_or_else(|| params.this_entity.is_some_and(EntityBase::is_on_fire)),
         LootCondition::DirectAttackerWeaponEnchantment(tag) => {
             direct_attacker_weapon_has_enchantment(params, tag)
         }

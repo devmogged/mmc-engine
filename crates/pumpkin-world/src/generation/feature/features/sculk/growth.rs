@@ -23,16 +23,15 @@ pub struct GrowthRules;
 
 impl GrowthRules {
     /// Checks whether a growth can be placed above `pos`: the block above
-    /// must be air or water and nearby growths must be few.
+    /// must be air or source water and nearby growths must be few.
     pub fn can_place_growth(level: &dyn SculkLevel, pos: BlockPos) -> bool {
         let above = pos.up();
         let Some(above_state) = level.sculk_get(above) else {
             return false;
         };
         let above_id = above_state.to_block_id();
-        // The block above must be air, or a water block holding water.
         if !(above_state.to_state().is_air()
-            || (above_id == BlockId::WATER && level.sculk_is_water(above)))
+            || (above_id == BlockId::WATER && level.sculk_is_water_source(above)))
         {
             return false;
         }

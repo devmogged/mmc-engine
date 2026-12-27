@@ -223,10 +223,7 @@ impl FoxEntity {
             goal_selector.add_goal(0, Box::new(FoxFloatGoal));
             goal_selector.add_goal(0, Box::new(ClimbOnTopOfPowderSnowGoal));
             goal_selector.add_goal(1, Box::new(FaceplantGoal::default()));
-            goal_selector.add_goal(
-                2,
-                Box::new(FoxGoal::new(*EscapeDangerGoal::new(2.2)).start_if(not_defending)),
-            );
+            goal_selector.add_goal(2, EscapeDangerGoal::new(2.2).when(is_not_defending));
             goal_selector.add_goal(3, Box::new(FoxBreedGoal::new(1.0)));
             fleeing::apply(goal_selector, FOX_FLEES);
             goal_selector.add_goal(5, Box::new(StalkPreyGoal));
@@ -434,7 +431,11 @@ impl FoxEntity {
                 let pos = entity.block_pos.load();
                 let state = world.get_block_state_id(&pos);
                 world.sync_world_event(
-                    WorldEvent::ParticlesAndSoundDestroyBlock,
+                    if entity.is_silent() {
+                        WorldEvent::ParticlesDestroyBlock
+                    } else {
+                        WorldEvent::ParticlesAndSoundDestroyBlock
+                    },
                     pos,
                     i32::from(state.vanilla_view().as_u16()),
                 );
@@ -498,6 +499,21 @@ impl FoxEntity {
         thrown_item.set_thrower(entity.entity_uuid);
         self.play_entity_sound(Sound::EntityFoxSpit, 1.0, 1.0);
         world.spawn_entity(thrown_item);
+    }
+
+    fn drop_item_stack(&self, stack: ItemStack) {
+        if stack.is_empty() {
+            return;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load_full();
+        let item = Entity::new(world.clone(), entity.pos.load(), &EntityType::ITEM);
+        if !world.fire_item_spawn_event(&item, &stack) {
+            return;
+        }
+        let dropped_item = ItemEntity::new(item, stack);
+        dropped_item.set_pickup_delay(0);
+        world.spawn_entity(Arc::new(dropped_item));
     }
 }
 
@@ -612,7 +628,11 @@ impl Mob for FoxEntity {
                 && !Self::is_consumable_food(&held))
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 
@@ -638,9 +658,7 @@ impl Mob for FoxEntity {
         else {
             return;
         };
-        if !remainder.is_empty() {
-            self.get_entity().spawn_at_location(remainder);
-        }
+        self.drop_item_stack(remainder);
         let previous = self
             .mob_entity
             .set_item_slot(&EquipmentSlot::MAIN_HAND, taken);
@@ -679,13 +697,16 @@ impl Mob for FoxEntity {
     }
 
     fn play_ambient_sound(&self) {
-        let Some(sound) = self.get_ambient_sound() else {
-            return;
-        };
-        if sound == Sound::EntityFoxScreech {
+        if self.get_ambient_sound() == Some(Sound::EntityFoxScreech) {
             let living = &self.mob_entity.living_entity;
-            living.make_sound(sound, self.sound_source(), 2.0, living.get_pitch());
-        } else {
+            living.make_sound(
+                Sound::EntityFoxScreech,
+                self.sound_source(),
+                2.0,
+                living.get_pitch(),
+            );
+        } else if let Some(sound) = self.get_ambient_sound() {
+            // `Mob.playAmbientSound` rolls again, so this can be a screech at normal volume.
             self.make_sound(sound);
         }
     }

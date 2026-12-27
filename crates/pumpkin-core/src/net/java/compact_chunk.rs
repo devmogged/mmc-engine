@@ -24,6 +24,7 @@ use pumpkin_util::{
     math::{position::get_local_cord, vector3::Vector3},
     version::JavaMinecraftVersion,
 };
+use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::{ChunkData, format::LightContainer, palette::NetworkPalette};
 use rustc_hash::FxHashMap;
 
@@ -647,6 +648,7 @@ fn compute_chunk_light_predictions(sections: &[SectionBlocks]) -> (Vec<u8>, Vec<
 #[expect(clippy::too_many_lines)]
 pub fn encode_compact_chunk_batch_payload(
     chunks: &[&ChunkData],
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     mut shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
@@ -674,48 +676,98 @@ pub fn encode_compact_chunk_batch_payload(
         chunk_headers.write_i32_be(chunk.x)?;
         chunk_headers.write_i32_be(chunk.z)?;
 
-        let decoded_sections: Vec<SectionBlocks> =
-            {
-                let block_sections = chunk.section.block_sections.read().map_err(|_| {
+        let decoded_sections: Vec<SectionBlocks> = {
+            let block_sections =
+                chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
                 })?;
-                let biome_sections = chunk.section.biome_sections.read().map_err(|_| {
-                    WritingError::Message("biome_sections read lock poisoned".into())
-                })?;
+            let biome_sections = zoom.sections(chunk);
 
-                let mut sec_blocks = Vec::with_capacity(block_sections.len());
-                let mut prev_biome_wire: Vec<u8> = Vec::new();
-                let mut cur_biome_wire: Vec<u8> = Vec::with_capacity(64);
-                chunk_headers.write_u8(block_sections.len() as u8)?;
-                for (section_index, (block_palette, biome_palette)) in
-                    block_sections.iter().zip(biome_sections.iter()).enumerate()
+            let mut sec_blocks = Vec::with_capacity(block_sections.len());
+            let mut prev_biome_wire: Vec<u8> = Vec::new();
+            let mut cur_biome_wire: Vec<u8> = Vec::with_capacity(64);
+            chunk_headers.write_u8(block_sections.len() as u8)?;
+            for (section_index, (block_palette, biome_palette)) in
+                block_sections.iter().zip(biome_sections.iter()).enumerate()
+            {
+                if let Some(sidecar) = shapes.as_deref_mut()
+                    && let Some(snapshot) = logical_shapes::snapshot(
+                        Vector3::new(
+                            chunk.x,
+                            chunk.section.min_y.div_euclid(16) + section_index as i32,
+                            chunk.z,
+                        ),
+                        block_palette,
+                    )
                 {
-                    if let Some(sidecar) = shapes.as_deref_mut()
-                        && let Some(snapshot) = logical_shapes::snapshot(
-                            Vector3::new(
-                                chunk.x,
-                                chunk.section.min_y.div_euclid(16) + section_index as i32,
-                                chunk.z,
-                            ),
-                            block_palette,
-                        )
-                    {
-                        sidecar.push(snapshot);
-                    }
+                    sidecar.push(snapshot);
+                }
 
-                    let mut fast_vals = Vec::new();
-                    if let Some(fast) = block_palette
-                        .decode_for_compact_chunk(&mut compact_pal_scratch, &mut fast_vals)
-                    {
-                        if let Some(registry_id) = fast {
+                let mut fast_vals = Vec::new();
+                if let Some(fast) =
+                    block_palette.decode_for_compact_chunk(&mut compact_pal_scratch, &mut fast_vals)
+                {
+                    if let Some(registry_id) = fast {
+                        let d = intern(registry_id);
+                        chunk_headers.write_u8(0)?;
+                        chunk_headers.write_var_int(&VarInt(d))?;
+                        sec_blocks.push(SectionBlocks::Uniform(registry_id));
+                    } else {
+                        let unique = deduplicate_palette(
+                            &compact_pal_scratch,
+                            &mut fast_vals,
+                            &mut dedup_seen,
+                            &mut dedup_remap,
+                        );
+                        if unique.len() == 1 {
+                            let d = intern(unique[0]);
+                            chunk_headers.write_u8(0)?;
+                            chunk_headers.write_var_int(&VarInt(d))?;
+                            sec_blocks.push(SectionBlocks::Uniform(unique[0]));
+                        } else {
+                            let bits = ((unique.len() - 1).ilog2() as u8 + 1).max(4);
+                            chunk_headers.write_u8(1)?;
+                            chunk_headers.write_u8(bits)?;
+                            chunk_headers.write_var_int(&VarInt(unique.len() as i32))?;
+                            for &id in &unique {
+                                let d = intern(id);
+                                chunk_headers.write_var_int(&VarInt(d))?;
+                            }
+                            encode_block_section(
+                                &fast_vals,
+                                unique.len(),
+                                &mut rc,
+                                &mut literal_escapes,
+                                &mut mtf_scratch,
+                            );
+                            for slot in &mut fast_vals {
+                                *slot = unique[usize::from(*slot)];
+                            }
+                            sec_blocks.push(SectionBlocks::Dense(fast_vals));
+                        }
+                    }
+                } else {
+                    let block_net = block_palette.convert_network();
+                    match block_net.palette {
+                        NetworkPalette::Single(registry_id) => {
                             let d = intern(registry_id);
                             chunk_headers.write_u8(0)?;
                             chunk_headers.write_var_int(&VarInt(d))?;
                             sec_blocks.push(SectionBlocks::Uniform(registry_id));
-                        } else {
+                        }
+                        NetworkPalette::Indirect(palette)
+                            if palette.len() > 1
+                                && palette.len() <= 256
+                                && block_net.bits_per_entry >= 4 =>
+                        {
+                            let mut vals = unpack_longs_i64(
+                                &block_net.packed_data,
+                                4096,
+                                block_net.bits_per_entry,
+                            );
                             let unique = deduplicate_palette(
-                                &compact_pal_scratch,
-                                &mut fast_vals,
+                                &palette,
+                                &mut vals,
                                 &mut dedup_seen,
                                 &mut dedup_remap,
                             );
@@ -734,146 +786,94 @@ pub fn encode_compact_chunk_batch_payload(
                                     chunk_headers.write_var_int(&VarInt(d))?;
                                 }
                                 encode_block_section(
-                                    &fast_vals,
+                                    &vals,
                                     unique.len(),
                                     &mut rc,
                                     &mut literal_escapes,
                                     &mut mtf_scratch,
                                 );
-                                for slot in &mut fast_vals {
+                                for slot in &mut vals {
                                     *slot = unique[usize::from(*slot)];
                                 }
-                                sec_blocks.push(SectionBlocks::Dense(fast_vals));
-                            }
-                        }
-                    } else {
-                        let block_net = block_palette.convert_network();
-                        match block_net.palette {
-                            NetworkPalette::Single(registry_id) => {
-                                let d = intern(registry_id);
-                                chunk_headers.write_u8(0)?;
-                                chunk_headers.write_var_int(&VarInt(d))?;
-                                sec_blocks.push(SectionBlocks::Uniform(registry_id));
-                            }
-                            NetworkPalette::Indirect(palette)
-                                if palette.len() > 1
-                                    && palette.len() <= 256
-                                    && block_net.bits_per_entry >= 4 =>
-                            {
-                                let mut vals = unpack_longs_i64(
-                                    &block_net.packed_data,
-                                    4096,
-                                    block_net.bits_per_entry,
-                                );
-                                let unique = deduplicate_palette(
-                                    &palette,
-                                    &mut vals,
-                                    &mut dedup_seen,
-                                    &mut dedup_remap,
-                                );
-                                if unique.len() == 1 {
-                                    let d = intern(unique[0]);
-                                    chunk_headers.write_u8(0)?;
-                                    chunk_headers.write_var_int(&VarInt(d))?;
-                                    sec_blocks.push(SectionBlocks::Uniform(unique[0]));
-                                } else {
-                                    let bits = ((unique.len() - 1).ilog2() as u8 + 1).max(4);
-                                    chunk_headers.write_u8(1)?;
-                                    chunk_headers.write_u8(bits)?;
-                                    chunk_headers.write_var_int(&VarInt(unique.len() as i32))?;
-                                    for &id in &unique {
-                                        let d = intern(id);
-                                        chunk_headers.write_var_int(&VarInt(d))?;
-                                    }
-                                    encode_block_section(
-                                        &vals,
-                                        unique.len(),
-                                        &mut rc,
-                                        &mut literal_escapes,
-                                        &mut mtf_scratch,
-                                    );
-                                    for slot in &mut vals {
-                                        *slot = unique[usize::from(*slot)];
-                                    }
-                                    sec_blocks.push(SectionBlocks::Dense(vals));
-                                }
-                            }
-                            NetworkPalette::Indirect(palette) => {
-                                chunk_headers.write_u8(2)?;
-                                chunk_headers.write_u8(block_net.bits_per_entry)?;
-                                chunk_headers.write_var_int(&VarInt(palette.len() as i32))?;
-                                for &id in &palette {
-                                    chunk_headers.write_var_int(&id.into())?;
-                                }
-                                chunk_headers
-                                    .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                                for packed in &block_net.packed_data {
-                                    chunk_headers.write_i64_be(*packed)?;
-                                }
-                                let mut vals = unpack_longs_i64(
-                                    &block_net.packed_data,
-                                    4096,
-                                    block_net.bits_per_entry,
-                                );
-                                for slot in &mut vals {
-                                    *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
-                                }
-                                sec_blocks.push(SectionBlocks::Dense(vals));
-                            }
-                            NetworkPalette::Direct => {
-                                chunk_headers.write_u8(2)?;
-                                chunk_headers.write_u8(block_net.bits_per_entry)?;
-                                chunk_headers.write_var_int(&VarInt(0))?;
-                                chunk_headers
-                                    .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                                for packed in &block_net.packed_data {
-                                    chunk_headers.write_i64_be(*packed)?;
-                                }
-                                let vals = unpack_longs_i64(
-                                    &block_net.packed_data,
-                                    4096,
-                                    block_net.bits_per_entry,
-                                );
                                 sec_blocks.push(SectionBlocks::Dense(vals));
                             }
                         }
-                    }
-
-                    // Biomes (deduplicated against the previous section in this chunk).
-                    cur_biome_wire.clear();
-                    let biome_net = biome_palette.convert_network();
-                    cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
-                    match biome_net.palette {
-                        NetworkPalette::Single(id) => cur_biome_wire.write_var_int(&id.into())?,
                         NetworkPalette::Indirect(palette) => {
-                            cur_biome_wire.write_var_int(&VarInt(palette.len() as i32))?;
-                            for id in palette {
-                                cur_biome_wire.write_var_int(&id.into())?;
+                            chunk_headers.write_u8(2)?;
+                            chunk_headers.write_u8(block_net.bits_per_entry)?;
+                            chunk_headers.write_var_int(&VarInt(palette.len() as i32))?;
+                            for &id in &palette {
+                                chunk_headers.write_var_int(&id.into())?;
                             }
-                            cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                cur_biome_wire.write_i64_be(*packed)?;
+                            chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                chunk_headers.write_i64_be(*packed)?;
                             }
+                            let mut vals = unpack_longs_i64(
+                                &block_net.packed_data,
+                                4096,
+                                block_net.bits_per_entry,
+                            );
+                            for slot in &mut vals {
+                                *slot = palette.get(usize::from(*slot)).copied().unwrap_or(0);
+                            }
+                            sec_blocks.push(SectionBlocks::Dense(vals));
                         }
                         NetworkPalette::Direct => {
-                            cur_biome_wire
-                                .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
-                            for packed in &biome_net.packed_data {
-                                cur_biome_wire.write_i64_be(*packed)?;
+                            chunk_headers.write_u8(2)?;
+                            chunk_headers.write_u8(block_net.bits_per_entry)?;
+                            chunk_headers.write_var_int(&VarInt(0))?;
+                            chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                chunk_headers.write_i64_be(*packed)?;
                             }
+                            let vals = unpack_longs_i64(
+                                &block_net.packed_data,
+                                4096,
+                                block_net.bits_per_entry,
+                            );
+                            sec_blocks.push(SectionBlocks::Dense(vals));
                         }
                     }
-                    if section_index > 0 && cur_biome_wire == prev_biome_wire {
-                        chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
-                    } else {
-                        chunk_headers.write_slice(&cur_biome_wire)?;
-                        prev_biome_wire.clear();
-                        prev_biome_wire.extend_from_slice(&cur_biome_wire);
+                }
+
+                // Biomes (deduplicated against the previous section in this chunk).
+                cur_biome_wire.clear();
+                let biome_net = biome_palette.convert_network();
+                cur_biome_wire.write_u8(biome_net.bits_per_entry)?;
+                match biome_net.palette {
+                    NetworkPalette::Single(id) => cur_biome_wire.write_var_int(&id.into())?,
+                    NetworkPalette::Indirect(palette) => {
+                        cur_biome_wire.write_var_int(&VarInt(palette.len() as i32))?;
+                        for id in palette {
+                            cur_biome_wire.write_var_int(&id.into())?;
+                        }
+                        cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            cur_biome_wire.write_i64_be(*packed)?;
+                        }
+                    }
+                    NetworkPalette::Direct => {
+                        cur_biome_wire
+                            .write_var_int(&VarInt(biome_net.packed_data.len() as i32))?;
+                        for packed in &biome_net.packed_data {
+                            cur_biome_wire.write_i64_be(*packed)?;
+                        }
                     }
                 }
-                sec_blocks
-            };
+                if section_index > 0 && cur_biome_wire == prev_biome_wire {
+                    chunk_headers.write_u8(BIOME_REPEAT_TAG)?;
+                } else {
+                    chunk_headers.write_slice(&cur_biome_wire)?;
+                    prev_biome_wire.clear();
+                    prev_biome_wire.extend_from_slice(&cur_biome_wire);
+                }
+            }
+            sec_blocks
+        };
         all_decoded.push(decoded_sections);
 
         // Block entities (exact vanilla wire layout)
@@ -1039,11 +1039,12 @@ pub fn encode_compact_chunk_batch_payload(
 /// (with packet id prefix) for `moddedmc:compact_chunk` v3.
 pub fn serialize_compact_chunk_batch_packet(
     chunks: &[&ChunkData],
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
     use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
-    let payload = encode_compact_chunk_batch_payload(chunks, version, shapes)?;
+    let payload = encode_compact_chunk_batch_payload(chunks, zoom, version, shapes)?;
     let packet = CCustomPayload::new(CHANNEL, &payload);
     let mut framed = Vec::with_capacity(32 + payload.len());
     framed.write_var_int(&VarInt(CCustomPayload::to_id(version)))?;
@@ -1054,10 +1055,11 @@ pub fn serialize_compact_chunk_batch_packet(
 /// Serializes a single chunk as a clientbound `CCustomPayload` packet for `moddedmc:compact_chunk`.
 pub fn serialize_compact_chunk_packet(
     chunk: &ChunkData,
+    zoom: &BiomeZoom,
     version: JavaMinecraftVersion,
     shapes: Option<&mut Vec<SectionSnapshot>>,
 ) -> Result<Vec<u8>, WritingError> {
-    serialize_compact_chunk_batch_packet(&[chunk], version, shapes)
+    serialize_compact_chunk_batch_packet(&[chunk], zoom, version, shapes)
 }
 
 #[cfg(test)]

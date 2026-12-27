@@ -20,14 +20,37 @@ pub fn block_pos_to_tag(pos: BlockPos) -> NbtTag {
 }
 
 #[must_use]
-pub const fn block_pos_from_tag(tag: &NbtTag) -> Option<BlockPos> {
-    let NbtTag::IntArray(values) = tag else {
-        return None;
-    };
-    let &[x, y, z] = values.as_slice() else {
-        return None;
+pub fn block_pos_from_tag(tag: &NbtTag) -> Option<BlockPos> {
+    // BlockPos.CODEC accepts an int stream of at least three entries as a partial result.
+    let [x, y, z] = match tag {
+        NbtTag::IntArray(values) => *values.first_chunk::<3>()?,
+        NbtTag::ByteArray(values) => values.first_chunk::<3>()?.map(i32::from),
+        NbtTag::LongArray(values) => values.first_chunk::<3>()?.map(|value| value as i32),
+        NbtTag::List(values) => {
+            let [x, y, z, rest @ ..] = values.as_slice() else {
+                return None;
+            };
+            if rest.iter().any(|tag| int_stream_value(tag).is_none()) {
+                return None;
+            }
+            [
+                int_stream_value(x)?,
+                int_stream_value(y)?,
+                int_stream_value(z)?,
+            ]
+        }
+        _ => return None,
     };
     Some(BlockPos::new(x, y, z))
+}
+
+fn int_stream_value(tag: &NbtTag) -> Option<i32> {
+    // DynamicOps.getIntStream uses Number.intValue, which truncates floating-point values.
+    match *tag {
+        NbtTag::Float(value) => Some(value as i32),
+        NbtTag::Double(value) => Some(value as i32),
+        _ => tag.as_numeric_int(),
+    }
 }
 
 fn uuid_to_tag(uuid: Uuid) -> NbtTag {

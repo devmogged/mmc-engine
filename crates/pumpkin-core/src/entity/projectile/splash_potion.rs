@@ -1,11 +1,14 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
     server::Server,
+    world::World,
 };
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{
     Block, BlockId,
     entity::EntityType,
@@ -54,50 +57,6 @@ impl FixedImpact {
 }
 
 impl SplashPotionEntity {
-    pub fn new(entity: Entity) -> Self {
-        entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
-        let thrown = ThrownItemEntity {
-            entity,
-            owner: ProjectileOwner::none(),
-            gravity: GRAVITY,
-        };
-
-        Self {
-            thrown,
-            item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
-            impact: RwLock::new(None),
-        }
-    }
-
-    pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
-        let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
-        thrown.entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
-        Self {
-            thrown,
-            item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
-            impact: RwLock::new(None),
-        }
-    }
-
-    pub fn set_item_stack(&self, item_stack: ItemStack) {
-        let mut write = self
-            .item_stack
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *write = item_stack;
-    }
-
-    pub fn hurts_water_sensitive_entities(&self) -> bool {
-        let stack = self
-            .item_stack
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        potion_has_tag(
-            &stack,
-            pumpkin_data::tag::Potion::MINECRAFT_HURTS_WATER_SENSITIVE_ENTITIES,
-        )
-    }
-
     /// Capture the native potion that a detached use splashes against a living target.
     pub fn fixed_impact_record(
         world: &Arc<crate::world::World>,
@@ -142,6 +101,59 @@ impl SplashPotionEntity {
                 .and_then(ItemStack::read_item_stack)
                 .is_some_and(|stack| stack.item == &Item::SPLASH_POTION && stack.item_count == 1)
     }
+
+    pub fn new(entity: Entity) -> Self {
+        entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
+        let thrown = ThrownItemEntity {
+            entity,
+            owner: ProjectileOwner::none(),
+            gravity: GRAVITY,
+        };
+
+        Self {
+            thrown,
+            item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
+            impact: RwLock::new(None),
+        }
+    }
+
+    pub fn new_shot(entity: Entity, shooter: &Entity) -> Self {
+        let thrown = ThrownItemEntity::new(entity, shooter, GRAVITY);
+        thrown.entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
+        Self {
+            thrown,
+            item_stack: RwLock::new(ItemStack::new(1, &pumpkin_data::item::Item::SPLASH_POTION)),
+            impact: RwLock::new(None),
+        }
+    }
+
+    pub fn set_item_stack(&self, item_stack: ItemStack) {
+        let mut write = self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *write = item_stack;
+    }
+}
+
+const SPLASH_RANGE_SQ: f64 = 16.0;
+
+/// The break sound is its own world event, separate from the particles, and a silent potion skips it.
+pub(crate) fn play_break_sound(
+    entity: &Entity,
+    world: &World,
+    has_instant: bool,
+    block_pos: BlockPos,
+) {
+    if entity.silent.load(Ordering::Relaxed) {
+        return;
+    }
+    let sound = if has_instant {
+        WorldEvent::SoundInstantPotionSplash
+    } else {
+        WorldEvent::SoundSpellPotionSplash
+    };
+    world.sync_world_event(sound, block_pos, 0);
 }
 
 fn is_water_potion(stack: &ItemStack) -> bool {
@@ -159,6 +171,13 @@ fn potion_has_tag(stack: &ItemStack, tag: pumpkin_data::tag::Tag) -> bool {
         .and_then(|id| u8::try_from(id).ok())
         .and_then(pumpkin_data::potion::Potion::from_id)
         .is_some_and(|potion| names.contains(potion.name) || ids.contains(&u16::from(potion.id)))
+}
+
+pub(crate) fn hurts_water_sensitive_entities(stack: &ItemStack) -> bool {
+    potion_has_tag(
+        stack,
+        pumpkin_data::tag::Potion::MINECRAFT_HURTS_WATER_SENSITIVE_ENTITIES,
+    )
 }
 
 fn rehydrates_axolotls(stack: &ItemStack) -> bool {
@@ -210,6 +229,58 @@ fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
             world.set_block_state(&pos, air_state_id, BlockFlags::NOTIFY_ALL);
         } else {
             crate::block::blocks::candles::CandleBlock::extinguish(world, &pos);
+        }
+    }
+}
+
+/// Hurts water sensitive entities and puts out burning ones within splash range.
+pub(crate) fn affect_entities_around(
+    potion: &dyn EntityBase,
+    world: &Arc<crate::world::World>,
+    stack: &ItemStack,
+    owner: Option<&dyn EntityBase>,
+) {
+    let hurts_water_sensitive = hurts_water_sensitive_entities(stack);
+    let extinguishes = potion_has_tag(
+        stack,
+        pumpkin_data::tag::Potion::MINECRAFT_EXTINGUISHES_ENTITIES,
+    );
+    if !hurts_water_sensitive && !extinguishes {
+        return;
+    }
+    let potion_entity = potion.get_entity();
+    let potion_pos = potion_entity.pos.load();
+    let search_box = potion_entity.bounding_box.load().expand(4.0, 2.0, 4.0);
+    for entity in world.get_all_at_box(&search_box) {
+        if entity.get_living_entity().is_none()
+            || !(entity.is_sensitive_to_water() || entity.is_on_fire())
+            || entity
+                .get_entity()
+                .pos
+                .load()
+                .squared_distance_to_vec(&potion_pos)
+                >= SPLASH_RANGE_SQ
+        {
+            continue;
+        }
+        if hurts_water_sensitive && entity.is_sensitive_to_water() {
+            entity.damage_with_context(
+                entity.as_ref(),
+                1.0,
+                pumpkin_data::damage::DamageType::INDIRECT_MAGIC,
+                None,
+                Some(potion),
+                owner,
+            );
+        }
+        // Health counts, so a target the water just killed isn't put out.
+        if extinguishes
+            && entity.is_on_fire()
+            && entity
+                .get_living_entity()
+                .is_some_and(crate::entity::living::LivingEntity::is_alive)
+        {
+            entity.extinguish_fire();
         }
     }
 }
@@ -404,33 +475,12 @@ impl SplashPotionEntity {
             to_chunk_pos(&Vector2::new(block_pos.0.x, block_pos.0.z)),
             &CWorldEvent::new(event_id, block_pos, color, false),
         );
+        play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
         let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
         rehydrate_axolotls_around(&world, &stack, &search_box);
-        if self.hurts_water_sensitive_entities() {
-            let owner = self.thrown.owner.get(&world);
-            let potion_pos = self.get_entity().pos.load();
-            for entity in world.get_all_at_box(&search_box) {
-                if entity.get_living_entity().is_some()
-                    && entity.is_sensitive_to_water()
-                    && entity
-                        .get_entity()
-                        .pos
-                        .load()
-                        .squared_distance_to_vec(&potion_pos)
-                        < 16.0
-                {
-                    entity.damage_with_context(
-                        entity.as_ref(),
-                        1.0,
-                        pumpkin_data::damage::DamageType::INDIRECT_MAGIC,
-                        None,
-                        Some(self),
-                        owner.as_deref(),
-                    );
-                }
-            }
-        }
+        let owner = self.thrown.owner.get(&world);
+        affect_entities_around(self, &world, &stack, owner.as_deref());
 
         // If no effects, just splash (like water bottles)
         if effects.is_empty() {

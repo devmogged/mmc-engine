@@ -68,13 +68,17 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketEncodeError> {
+    pub fn set_encryption(
+        &mut self,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+    ) -> Result<(), PacketEncodeError> {
         if self.cipher.is_some() {
             return Err(PacketEncodeError::Message(
                 "Encryption already enabled".into(),
             ));
         }
-        let cipher = Aes128Cfb8Enc::new_from_slices(key, key)
+        let cipher = Aes128Cfb8Enc::new_from_slices(key, iv)
             .map_err(|_| PacketEncodeError::Message("Invalid key".into()))?;
         self.cipher = Some(cipher);
         Ok(())

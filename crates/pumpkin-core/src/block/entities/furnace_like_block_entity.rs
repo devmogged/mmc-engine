@@ -779,6 +779,18 @@ macro_rules! impl_block_entity_for_cooking {
                 }
             }
 
+            pub(crate) fn cooking_timers_changed(
+                &self,
+                saved: &pumpkin_nbt::compound::NbtCompound,
+            ) -> bool {
+                use $crate::block::entities::furnace_like_block_entity::read_lit_counter;
+
+                saved.get_short("cooking_total_time").unwrap_or(0) != self.get_cooking_total_time() as i16
+                    || saved.get_short("cooking_time_spent").unwrap_or(0) != self.get_cooking_time_spent() as i16
+                    || read_lit_counter(saved, "lit_total_time") != self.lit_total_time_full()
+                    || read_lit_counter(saved, "lit_time_remaining") != self.lit_time_remaining_full()
+            }
+
             fn update_lit_block_state(&self, world: &Arc<$crate::world::World>, lit: bool) {
                 let (furnace_block, furnace_block_state) =
                     world.get_block_and_state(&self.position);
@@ -1193,6 +1205,10 @@ macro_rules! impl_block_entity_for_cooking {
                 self.dirty.load(Ordering::Relaxed)
             }
 
+            fn clear_dirty(&self) {
+                self.dirty.store(false, Ordering::Relaxed);
+            }
+
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
                 nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
@@ -1314,13 +1330,13 @@ mod tests {
     use crate::block::registry::default_registry;
     use crate::world::World;
 
-    fn fixture_world(folder: &tempfile::TempDir) -> Arc<World> {
+    fn fixture_world(folder: &tempfile::TempDir) -> std::io::Result<Arc<World>> {
         let level = Level::from_root_folder(
             &LevelConfig::default(),
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD.clone(),
-        );
+        )?;
         let world = World::load(
             level,
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
@@ -1332,7 +1348,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-        world
+        Ok(world)
     }
 
     fn roundtrip_lit_counters<T: CookingBlockEntityBase>() -> Result<(), &'static str> {
@@ -1445,7 +1461,7 @@ mod tests {
     async fn furnace_tick_cooldown_empty_input_and_smelt_cycle()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let world = fixture_world(&folder);
+        let world = fixture_world(&folder)?;
 
         let unlit_state =
             FurnaceLikeProperties::default(&Block::FURNACE).to_state_id(&Block::FURNACE);

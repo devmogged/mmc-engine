@@ -4,7 +4,7 @@ We appreciate your interest in contributing to Pumpkin! This document outlines t
 
 ## Getting Started
 
-The easiest way to get started is by asking for help in [our Discord server](https://discord.gg/wT8XjrjKkf).
+The easiest way to get started is by asking for help in [our Matrix space](https://matrix.to/#/#pumpkin:pumpkinmc.org) (or alternatively [our Discord server](https://discord.gg/wT8XjrjKkf)).
 
 ### How to Contribute
 
@@ -141,4 +141,4 @@ When you change gameplay behavior, a function test can set up a small world and 
 
 We encourage you to comment on existing issues and pull requests to share your thoughts and provide feedback.
 Feel free to ask questions in the issue tracker or reach out to the project maintainers if you need assistance.
-Before submitting a large contribution, consider opening an issue, discussion or talk with us on our discord to discuss your approach.
+Before submitting a large contribution, consider opening an issue, discussion, or talking with us on Matrix (or alternatively Discord) to discuss your approach.

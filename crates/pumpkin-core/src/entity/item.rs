@@ -1,5 +1,6 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
@@ -31,7 +32,7 @@ use std::sync::{
     },
 };
 
-use super::{Entity, EntityBase, living::LivingEntity, player::Player};
+use super::{Entity, EntityBase, Teleported, living::LivingEntity, player::Player};
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::world::entity_islands::{self, AuditedReach};
 
@@ -133,7 +134,7 @@ pub struct ItemEntity {
     item_tick: crossbeam::atomic::AtomicCell<Option<&'static ItemTickHook>>,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
-    thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
+    thrower: OnceLock<Box<Mutex<Option<uuid::Uuid>>>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -227,7 +228,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             mergeable_item_id,
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -254,7 +255,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             mergeable_item_id,
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -272,7 +273,7 @@ impl ItemEntity {
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             mergeable_item_id: AtomicU32::new(0),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: OnceLock::new(),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -312,13 +313,30 @@ impl ItemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
     }
 
+    fn store_thrower(&self, uuid: Option<uuid::Uuid>) {
+        if let Some(uuid) = uuid {
+            let slot = self.thrower.get_or_init(|| Box::new(Mutex::new(None)));
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(uuid);
+        } else if let Some(slot) = self.thrower.get() {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
     pub fn set_thrower(&self, uuid: uuid::Uuid) {
         let _mutation = self.entity.checkpoint_mutation();
-        self.thrower.store(Some(uuid));
+        self.store_thrower(Some(uuid));
     }
 
     pub fn get_thrower(&self) -> Option<uuid::Uuid> {
-        self.thrower.load()
+        self.thrower.get().and_then(|slot| {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
     }
 
     pub fn get_pickup_delay(&self) -> u8 {
@@ -346,6 +364,10 @@ impl ItemEntity {
             let _mutation = self.entity.checkpoint_mutation();
             self.item_age.store(-LIFETIME, Relaxed);
         }
+    }
+
+    pub(super) fn set_extended_lifetime(&self) {
+        self.item_age.store(-LIFETIME, Ordering::Relaxed);
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
@@ -666,8 +688,7 @@ impl ItemEntity {
             return;
         }
         if let Some(thrower) = self
-            .thrower
-            .load()
+            .get_thrower()
             .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
         {
             player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
@@ -763,7 +784,7 @@ impl ItemEntity {
         let entity = &self.entity;
 
         entity.move_entity(caller, move_velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         // air drag
         let air_drag = 0.98;
@@ -838,10 +859,8 @@ impl ItemEntity {
 
     #[inline]
     fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
-        let chunk_pos = self.entity.chunk_pos.load();
-        if self.resting_block_gen.load(Relaxed)
-            == world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y)
-        {
+        let packed_section = self.entity.packed_section_pos.load(Relaxed);
+        if self.resting_block_gen.load(Relaxed) == world.section_block_change_gen(packed_section) {
             self.can_rest_pos(world)
         } else {
             None
@@ -962,16 +981,22 @@ fn spawn_replacement_excludes_fake_and_aged_items() {
 }
 
 impl EntityBase for ItemEntity {
-    fn is_immune_to_explosion(&self) -> bool {
-        let Some(hook) = ITEM_EXPLOSION_IMMUNITY.get() else {
-            return false;
-        };
-        let snapshot = self
-            .item_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        !snapshot.is_empty() && hook(&self.entity.world.load(), &snapshot)
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        if let Some(hook) = ITEM_EXPLOSION_IMMUNITY.get() {
+            let snapshot = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if !snapshot.is_empty() && hook(&self.entity.world.load(), &snapshot) {
+                return true;
+            }
+        }
+        !explosion.should_affect_blocklike_entities(world)
     }
 
     fn dampens_vibrations(&self) -> bool {
@@ -984,7 +1009,7 @@ impl EntityBase for ItemEntity {
 
     /// Vanilla `ItemEntity.getOwner`: the thrower.
     fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
-        let uuid = self.thrower.load()?;
+        let uuid = self.get_thrower()?;
         let world = self.entity.world.load();
         world.get_entity_by_uuid(uuid).or_else(|| {
             world
@@ -1235,8 +1260,8 @@ impl EntityBase for ItemEntity {
         }
 
         let world = entity.world.load();
-        let chunk_pos = entity.chunk_pos.load();
-        let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
+        let packed_section = entity.packed_section_pos.load(Relaxed);
+        let block_gen = world.section_block_change_gen(packed_section);
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
             let tick_count = entity.tick_count.load(Relaxed);
             self.decrement_pickup_delay();
@@ -1272,10 +1297,10 @@ impl EntityBase for ItemEntity {
 
         if self.process_age_and_merge() {
             self.mark_needs_sync(caller, original_velo, moved);
-            let post_chunk = entity.chunk_pos.load();
+            let post_section = entity.packed_section_pos.load(Relaxed);
             if moved
-                && post_chunk == chunk_pos
-                && world.chunk_block_change_gen(post_chunk.x, post_chunk.y) == block_gen
+                && post_section == packed_section
+                && world.section_block_change_gen(post_section) == block_gen
                 && self.can_rest(&world)
                 && world
                     .is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
@@ -1285,21 +1310,32 @@ impl EntityBase for ItemEntity {
         }
     }
 
-    fn teleport(
+    fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-    ) {
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Relaxed);
         self.resting_merged.store(false, Relaxed);
-        self.entity.teleport(position, yaw, pitch, &world);
-        // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
-        if Arc::ptr_eq(&self.entity.world.load(), &world) {
-            self.merge_with_neighbours();
+        // Vanilla `ItemEntity.teleport`: merge at the destination, as itself or as the
+        // copy made when the item changed world.
+        match self
+            .entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?
+        {
+            Teleported::WithinWorld => self.merge_with_neighbours(),
+            Teleported::ToWorld(transferred) => {
+                if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
+                    new_item.merge_with_neighbours();
+                }
+            }
         }
+        Some(position)
     }
 
     fn init_data_tracker(&self) {
@@ -1354,6 +1390,7 @@ impl EntityBase for ItemEntity {
 
         let damage = match world.plugin_event(|| {
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                world.clone(),
                 entity.entity_id,
                 damage_type,
                 amount,
@@ -1406,10 +1443,6 @@ impl EntityBase for ItemEntity {
         true
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "pickup callback and fenced transfer must remain ordered"
-    )]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
@@ -1494,8 +1527,7 @@ impl EntityBase for ItemEntity {
             if amount_picked_up > 0 {
                 if inserted
                     && let Some(thrower) = self
-                        .thrower
-                        .load()
+                        .get_thrower()
                         .and_then(|uuid| self.entity.world.load().get_entity_by_uuid(uuid))
                 {
                     player.trigger_advancement(AdvancementTrigger::ThrownItemPickedUpByPlayer {
@@ -1569,7 +1601,7 @@ impl EntityBase for ItemEntity {
             self.pickup_delay.load(Ordering::Relaxed) as i16,
         );
         nbt.put_short("Health", self.health.load(Relaxed) as i16);
-        if let Some(thrower) = self.thrower.load() {
+        if let Some(thrower) = self.get_thrower() {
             nbt.put_uuid("Thrower", thrower);
         }
     }
@@ -1578,7 +1610,7 @@ impl EntityBase for ItemEntity {
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Relaxed);
         self.resting_merged.store(false, Relaxed);
-        self.thrower.store(nbt.get_uuid("Thrower"));
+        self.store_thrower(nbt.get_uuid("Thrower"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")
             && let Some(stack) = ItemStack::read_item_stack(item_compound)
@@ -1607,7 +1639,11 @@ impl EntityBase for ItemEntity {
         self
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &crate::net::bedrock::BedrockClient) {
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let entity = &self.entity;
         let runtime_id = entity.entity_id as u64;
         let data = {
@@ -1627,14 +1663,18 @@ impl EntityBase for ItemEntity {
             client.serialize_packet(&packet).ok()
         };
         if let Some(data) = data {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 
-    fn send_java_spawn_packet(&self, client: &crate::net::java::JavaClient) {
+    fn send_java_spawn_packets(
+        &self,
+        client: &crate::net::java::JavaClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let spawn_packet = self.entity.create_spawn_packet();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
 
         let metadata = Metadata::new(
@@ -1654,7 +1694,7 @@ impl EntityBase for ItemEntity {
             data.push(255);
             let meta_packet = CSetEntityMetadata::new(self.entity.entity_id.into(), data.into());
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
     }

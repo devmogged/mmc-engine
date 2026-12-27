@@ -1,5 +1,6 @@
-package pumpkin:plugin@0.2.0;
+package pumpkin:plugin@0.2.1;
 
+@since(version = 0.1.0)
 interface bedrock-packets {
   use common.{ inexpressible-host-type, nbt-tree };
   use uuid.{ uuid };
@@ -178,6 +179,17 @@ interface bedrock-packets {
   record s-cursor-item-drag {
     /// Drag operation state (`0` for start, `1` for stop).
     state: u8,
+  }
+  /// Sent by a Bedrock client (including split-screen sub-clients) when cleanly leaving the server.
+  record s-disconnect {
+    /// Disconnect reason code reported by the client.
+    reason: s32,
+    /// Whether the message fields are omitted on the wire.
+    skip-message: bool,
+    /// Optional disconnect explanation message.
+    message: string,
+    /// Optional profanity-filtered disconnect message.
+    filtered-message: string,
   }
   /// Transmits player emote animations to the server and broadcasts them to nearby players.
   record s-emote {
@@ -390,9 +402,9 @@ interface bedrock-packets {
     pattern-id: string,
     repetitions: u8,
   }
-  /// Generated; extracted from variant arm. See `item-stack-request-action.craft-reserved` for details.
-  record item-stack-request-action-craft-reserved {
-    reserved-id: string,
+  /// Generated; extracted from variant arm. See `item-stack-request-action.craft-disc-press` for details.
+  record item-stack-request-action-craft-disc-press {
+    track-sound-event-id: string,
     repetitions: u8,
   }
   /// Generated; extracted from variant arm. See `item-stack-request-action.craft-results-deprecated` for details.
@@ -417,7 +429,7 @@ interface bedrock-packets {
     optional(item-stack-request-action-optional),
     grindstone(item-stack-request-action-grindstone),
     loom(item-stack-request-action-loom),
-    craft-reserved(item-stack-request-action-craft-reserved),
+    craft-disc-press(item-stack-request-action-craft-disc-press),
     craft-non-implemented,
     craft-results-deprecated(item-stack-request-action-craft-results-deprecated),
   }
@@ -614,7 +626,7 @@ interface bedrock-packets {
     stop-flying,
     client-ack-server-data,
     start-using-item,
-    internal-update,
+    swap-offhand,
     count,
   }
   /// Sent by the client every tick to transmit player movement, view orientation, and input state under server authoritative movement.
@@ -785,7 +797,7 @@ interface bedrock-packets {
     sneak-released-raw,
     sneak-pressed-raw,
     sneak-current-raw,
-    internal-update,
+    swap-offhand,
   }
   /// Sent by the Bedrock client when the player changes their active hotbar slot.
   record s-player-hotbar {
@@ -885,12 +897,27 @@ interface bedrock-packets {
     /// Layout style of the crafting section.
     layout-craft: s32,
   }
+  /// Sent back by the client once the end credits concluded, so the server puts the
+  /// player back into the game.
+  record s-show-credits {
+    /// Runtime entity identifier of the player viewing the credits.
+    player-runtime-id: s64,
+    /// State transition flag (0: credits started, 1: credits ended).
+    credits-state: s32,
+  }
   /// Sent by the client when selecting a recipe in the stonecutter container.
   record s-stonecutter-set-recipe {
     /// Container ID of the stonecutter.
     container-id: u8,
     /// Selected recipe index.
     recipe-index: s32,
+  }
+  /// Sent by a split-screen sub-client over an existing Bedrock connection to authenticate and join.
+  record s-sub-client-login {
+    /// Identity and authentication JSON/JWT payload.
+    jwt: list<u8>,
+    /// Raw client data JWT carrying skin parameters, device details, and locale settings.
+    raw-token: list<u8>,
   }
   /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
   record s-text {
@@ -904,6 +931,8 @@ interface bedrock-packets {
     message: string,
     /// Localization substitution arguments for translation or popup texts.
     parameters: list<string>,
+    /// Queues jukebox popups behind the current one when true (written for `Translation`, `Popup`, and `JukeboxPopup`).
+    queue: bool,
     /// Sender Xbox Live User ID (XUID).
     xuid: string,
     /// Platform-specific chat identifier (e.g. Nintendo Switch chat isolation).
@@ -1361,9 +1390,9 @@ interface bedrock-packets {
   }
   /// Sent by the server to send all crafting and smelting recipes available in the world.
   record c-crafting-data {
-    /// List of shaped and shapeless crafting recipes.
+    /// Additional shaped and shapeless recipes (or incremental recipes when `clean_recipes` is false).
     recipes: list<bedrock-recipe>,
-    /// Whether previous recipe entries should be cleared on the client.
+    /// Whether previous recipe entries should be cleared and replaced with the full static + dynamic set.
     clean-recipes: bool,
   }
   /// Sent by the server to populate the creative inventory menu with item categories, groups, and items.
@@ -1508,14 +1537,40 @@ interface bedrock-packets {
   }
   /// Identifiers for common level-wide events and particle effects.
   enum level-event {
+    /// Plays amethyst resonance with the pitch in thousandths.
+    sound-amethyst-resonate,
     /// Emits block break particles at the target position.
     particles-destroy-block,
+    /// Bedrock particle events combine the legacy particle mask and particle type.
+    particles-creaking-crumble,
     /// Initiates a block cracking animation.
     block-start-break,
     /// Cancels or completes a block cracking animation.
     block-stop-break,
     /// Advances the crack stage of a block cracking animation.
     block-update-break,
+  }
+  /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.
+  record c-creaking-heart-trail {
+    creaking: tuple<f64, f64, f64>,
+    heart: tuple<s32, s32, s32>,
+    creaking-amount: s32,
+    heart-amount: s32,
+  }
+  /// Generated; extracted from variant arm. See `vibration-target.actor` for details.
+  record vibration-target-actor {
+    unique-id: s64,
+    attachment: s32,
+  }
+  variant vibration-target {
+    position(tuple<f64, f64, f64>),
+    actor(vibration-target-actor),
+  }
+  /// Bedrock's `LevelEventGeneric` for a vibration travelling to a block or actor.
+  record c-vibration-signal {
+    origin: tuple<f64, f64, f64>,
+    target: vibration-target,
+    travel-ticks: s32,
   }
   /// Plays a sound effect at a designated world position or associated with an actor.
   record c-level-sound-event {
@@ -1699,6 +1754,8 @@ interface bedrock-packets {
     client-throttle-threshold: u8,
     /// Fraction of players ticked per frame when throttling is engaged.
     client-throttle-scalar: f32,
+    /// Recovery profile used when retrying lost SCTP data (`0` = Default, `1` = Fast, `2` = Balanced).
+    sctp-recovery-profile: u8,
   }
   /// Sent by the server to open the sign text editor on the Bedrock client.
   record c-open-sign {
@@ -1707,12 +1764,21 @@ interface bedrock-packets {
     /// Whether the front side of the sign is being edited.
     front-side: bool,
   }
+  /// Options to attach a playing sound to an entity so its position follows the entity.
+  record sound-attach-options {
+    entity-runtime-id: s64,
+  }
   /// Sound playback options for signed audio content.
   record audio-content-sound {
     sound-name: string,
     position: tuple<s32, s32, s32>,
     volume: f32,
     pitch: f32,
+    bypass-listener-range-check: bool,
+    handle: option<s64>,
+    playback-position-seconds: option<f32>,
+    start-delay-seconds: option<f32>,
+    attach-options: option<sound-attach-options>,
   }
   /// Sent by the server to instruct the client to play signed audio content.
   record c-play-audio-content {
@@ -1877,8 +1943,8 @@ interface bedrock-packets {
     base-game-version: string,
     /// Experimental gameplay feature toggles enabled for this world.
     experiments: experiments,
-    /// Whether to load editor mode packs.
-    include-editor-packs: bool,
+    /// Bitmask of built-in editor packs to add to the stack.
+    editor-pack-types: u8,
   }
   /// Information describing a resource pack available on the server.
   record pack-info-data {
@@ -1951,6 +2017,14 @@ interface bedrock-packets {
     int-entries-list: list<tuple<s32, s32>>,
     float-entries-list: list<tuple<s32, f32>>,
   }
+  /// Bedrock's client-visible Creaking poses, in the order sent in the schema.
+  enum creaking-state {
+    neutral,
+    hostile-observed,
+    hostile-unobserved,
+    twitching,
+    crumbling,
+  }
   /// Sent by the server to create, modify, or remove an attachment link between two entities (e.g. riding).
   record c-set-actor-link {
     /// Attachment link descriptor defining the vehicle and passenger entities.
@@ -2006,6 +2080,10 @@ interface bedrock-packets {
     rotation-limit: f32,
     /// Visual riding emote/pose.
     emote-type: u8,
+    /// Hashed serialized ID of the block the entity is riding.
+    block-type: s64,
+    /// UUID of the behavior pack used to start riding the block.
+    pack-uuid: uuid,
   }
   /// Sent by the server to attach or detach an entity to/from a block.
   record c-set-passenger-of-block {
@@ -2173,6 +2251,10 @@ interface bedrock-packets {
     gathering: option<gathering-join-info>,
     store-entry-point: option<store-entry-point-info>,
     presence: option<presence-info>,
+    managed-chat: option<managed-chat-join-info>,
+  }
+  record managed-chat-join-info {
+    enabled: bool,
   }
   record gathering-join-info {
     experience-id: uuid,
@@ -2553,10 +2635,11 @@ interface bedrock-packets {
     recipe-food,
     recipe-blocks,
     recipe-furnace-items,
-    container-reserved-a,
-    container-reserved-b,
-    container-reserved-c,
-    container-reserved-d,
+    disc-press-block,
+    disc-press-dye,
+    disc-press-disc,
+    disc-press-result-preview,
+    virtual-container,
   }
   /// Compact representation of an item stack in network transactions with raw extra data bytes.
   record network-item-stack {
@@ -2593,6 +2676,8 @@ interface bedrock-packets {
     s-container-close(s-container-close),
     /// Sent by the client to signal the start and stop of a cursor item drag operation across inventory slots.
     s-cursor-item-drag(s-cursor-item-drag),
+    /// Sent by a Bedrock client (including split-screen sub-clients) when cleanly leaving the server.
+    s-disconnect(s-disconnect),
     /// Transmits player emote animations to the server and broadcasts them to nearby players.
     s-emote(s-emote),
     /// Sent by the client to provide the server with a list of all emotes unlocked and equipped by the player.
@@ -2639,8 +2724,13 @@ interface bedrock-packets {
     s-set-local-player-as-initialized(s-set-local-player-as-initialized),
     /// Sent by the client to sync inventory UI layout options and selected crafting tabs.
     s-set-player-inventory-options(s-set-player-inventory-options),
+    /// Sent back by the client once the end credits concluded, so the server puts the
+    /// player back into the game.
+    s-show-credits(s-show-credits),
     /// Sent by the client when selecting a recipe in the stonecutter container.
     s-stonecutter-set-recipe(s-stonecutter-set-recipe),
+    /// Sent by a split-screen sub-client over an existing Bedrock connection to authenticate and join.
+    s-sub-client-login(s-sub-client-login),
     /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
     s-text(s-text),
     unknown,
@@ -2696,6 +2786,12 @@ interface bedrock-packets {
     c-jigsaw-structure-data,
     /// Broadcasts visual or auditory level-wide events, such as particles or block breaking.
     c-level-event(c-level-event),
+    /// Bedrock's `LevelEventGeneric` payload for particles between a Creaking and its heart.
+    c-creaking-heart-trail(c-creaking-heart-trail),
+    /// A single point on the Bedrock Warden's sonic boom trail.
+    c-sonic-explosion,
+    /// Bedrock's `LevelEventGeneric` for a vibration travelling to a block or actor.
+    c-vibration-signal(c-vibration-signal),
     /// Plays a sound effect at a designated world position or associated with an actor.
     c-level-sound-event(c-level-sound-event),
     /// Sent by the server to inform the client of matchmaking status.
@@ -2742,6 +2838,8 @@ interface bedrock-packets {
     c-resource-packs-info(c-resource-packs-info),
     /// Sent by the server to update metadata and Molang properties of an entity (e.g. name tags, fire, scale).
     c-set-actor-data(c-set-actor-data),
+    /// Declares the Creaking's Molang properties during Bedrock login (protocol 2259).
+    c-creaking-property-schema,
     /// Sent by the server to create, modify, or remove an attachment link between two entities (e.g. riding).
     c-set-actor-link(c-set-actor-link),
     /// Sent by the server to set the movement velocity of an entity (e.g. knockback or explosion velocity).
@@ -2784,7 +2882,7 @@ interface bedrock-packets {
     c-update-equip(c-update-equip),
     /// Opens or refreshes a Bedrock merchant screen with its complete offer list.
     c-update-trade(c-update-trade),
-    /// Sends custom collision and selection voxel shapes to the client.
+    /// Sends collision and selection voxel shapes to the client before `CStartGame`.
     c-voxel-shapes,
     unknown,
   }

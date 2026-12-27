@@ -307,6 +307,8 @@ impl ConnectionlessActor {
             InteractAction::LeftClickBlock,
             block,
             Some(position),
+            Some(face),
+            Hand::Right,
         );
         if server
             .plugin_manager
@@ -338,7 +340,7 @@ impl ConnectionlessActor {
             + self.mining.map_or(0.0, |(_, _, progress)| progress);
         if progress >= 1.0 {
             self.cancel_mining();
-            self.player.break_block(&position)
+            self.player.break_block(&self.player.world(), &position)
         } else if progress > 0.0 {
             self.mining = Some((position, id, progress));
             world.set_block_destroy_stage(

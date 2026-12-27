@@ -100,8 +100,10 @@ pub(crate) fn tick_player_inventory(player: &Player) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for slot in PlayerInventory::MAIN_SIZE..=PlayerInventory::OFF_HAND_SLOT {
-            if let Some(kind) = inventory.equipment_slots.get(&slot) {
-                visit(slot, &equipment.get(kind));
+            if let Some(kind) = inventory.equipment_slots.get(&slot)
+                && let Some(stack) = equipment.get_ref(kind)
+            {
+                visit(slot, stack);
             }
         }
     }

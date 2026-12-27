@@ -2034,6 +2034,7 @@ impl Slot for ResultSlot {
         if let Some((receipt, exact)) = receipt {
             effects.record_craft(receipt, exact);
         }
+        self.refill_output();
         self.mark_dirty();
     }
     fn can_insert(&self, _stack: &ItemStack) -> bool {

@@ -49,6 +49,11 @@ pub fn install(hook: Hook) -> bool {
     HOOK.set(hook).is_ok()
 }
 
+#[inline]
+pub(crate) fn is_installed() -> bool {
+    HOOK.get().is_some()
+}
+
 // A chest-shaped carrier alone does not guarantee native inventory semantics.
 // Keep the source ID for the proposal and read only the properties via its template.
 fn single_chest_entity(state: BlockStateId) -> Option<&'static str> {

@@ -107,7 +107,14 @@ impl WorldGenerationCache {
     }
 
     pub fn apply(self) {
+        self.apply_while(|| true);
+    }
+
+    pub(super) fn apply_while(self, current: impl Fn() -> bool) {
         for (pos, state_id) in self.pending {
+            if !current() {
+                return;
+            }
             self.world
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
@@ -128,6 +135,9 @@ impl WorldGenerationCache {
             );
         }
         for (target, nbt) in self.block_entities {
+            if !current() {
+                return;
+            }
             if let Some(expected) = target {
                 let (Some(x), Some(y), Some(z)) =
                     (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))

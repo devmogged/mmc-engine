@@ -48,6 +48,9 @@ pub trait FlowingFluid: Send + Sync {
 
     fn can_convert_to_source(&self, world: &Arc<World>) -> bool;
 
+    /// Runs before a spreading fluid breaks a block.
+    fn before_destroying_block(&self, _world: &Arc<World>, _pos: &BlockPos) {}
+
     /// Returns true if `state_id` represents the given fluid — either as a direct fluid state
     /// or as a waterlogged block (when the fluid is water-type).
     fn has_fluid_at(&self, fluid: &'static Fluid, state_id: BlockStateId) -> bool {
@@ -349,6 +352,8 @@ pub trait FlowingFluid: Send + Sync {
                 let should_convert = self.check_infinite_source_formation(world, fluid, pos);
 
                 if should_convert {
+                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
+                    // spread below.
                     let source_props = self.get_source(false);
                     let source_state_id = source_props.to_state_id(fluid);
                     write_flow_state(world, fluid, pos, expected, source_state_id);
@@ -370,10 +375,20 @@ pub trait FlowingFluid: Send + Sync {
                 // Falling fluid (level 8) is never overwritten by a non-source horizontal flow.
                 return;
             }
-        } else {
+        }
+
+        // Before the replaced block breaks, so a cancel leaves it in place.
+        if !flow_event_allows(world, pos, current_state_id, state_id) {
+            return;
+        }
+        if self.get_effective_props(fluid, current_state_id).is_none() {
             // Replace non-fluid blocks
             if fluid.id < Fluid::VANILLA_COUNT {
-                if world.get_block(pos).id != Block::AIR.id
+                let occupied = world.get_block(pos).id != Block::AIR.id;
+                if occupied {
+                    self.before_destroying_block(world, pos);
+                }
+                if occupied
                     && world
                         .break_block(pos, None, BlockFlags::NOTIFY_ALL)
                         .is_none()
@@ -382,23 +397,15 @@ pub trait FlowingFluid: Send + Sync {
                     return;
                 }
             } else if !expected.to_state().is_air() {
+                self.before_destroying_block(world, pos);
                 if world
-                    .break_block_if_state(pos, expected, BlockFlags::NOTIFY_ALL)
+                    .break_block_if_state(pos, expected, BlockFlags::NOTIFY_ALL, None)
                     .is_none()
                 {
                     return;
                 }
                 expected = BlockStateId::AIR;
             }
-        }
-
-        let flowing = if fluid.id < Fluid::VANILLA_COUNT {
-            &Block::WATER
-        } else {
-            state_id.to_block()
-        };
-        if !flow_event_allows(world, pos, flowing) {
-            return;
         }
 
         if !write_flow_state(world, fluid, pos, expected, state_id) {
@@ -536,7 +543,7 @@ fn fill_retained_inlet(
     wet: BlockStateId,
     delay: impl FnOnce() -> u8,
 ) {
-    if flow_event_allows(world, pos, wet.to_block())
+    if flow_event_allows(world, pos, current_state_id, wet)
         && world
             .set_block_state_if(pos, wet, BlockFlags::NOTIFY_ALL, |id| {
                 id == current_state_id
@@ -548,16 +555,22 @@ fn fill_retained_inlet(
     }
 }
 
-fn flow_event_allows(world: &World, pos: &BlockPos, result: &'static Block) -> bool {
-    let Some(server) = world.server.upgrade() else {
-        return true;
-    };
-    let event =
-        crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(*pos, *pos, result);
-    !server
-        .plugin_manager
-        .fire_blocking(&server, event)
-        .cancelled
+fn flow_event_allows(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    expected: BlockStateId,
+    result: BlockStateId,
+) -> bool {
+    // TODO: pass the source position as `from`, not the target.
+    let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+        world.clone(),
+        *pos,
+        *pos,
+        result.to_block(),
+    );
+    world
+        .fire_block_event(pos, expected.to_block(), event)
+        .is_some()
 }
 
 fn write_flow_state(

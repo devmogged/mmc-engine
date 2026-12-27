@@ -14,11 +14,8 @@ impl JavaClient {
         let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id) else {
             return;
         };
-        let mut event = PlayerItemHeldEvent::new(player_arc, previous_slot, slot);
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        if !player_arc.change_selected_slot(server, slot) {
             player.try_send_client_packet(&CSetSelectedSlot::new(previous_slot as i8));
-            return;
         }
 
         let inv = player.inventory();

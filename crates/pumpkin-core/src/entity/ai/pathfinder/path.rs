@@ -11,6 +11,7 @@ pub struct Path {
     pub next_node_index: usize,
     fixed: bool,
     pub(crate) world_change: Option<(Uuid, u64)>,
+    pub(crate) requested_target: Option<BlockPos>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,7 @@ impl Path {
             next_node_index: 0,
             fixed: false,
             world_change: None,
+            requested_target: None,
         }
     }
 
@@ -157,13 +159,14 @@ impl Path {
 
     #[must_use]
     pub fn same_as_path(&self, other: &Self) -> bool {
+        // Vanilla Path.sameAs compares Node.equals, which checks block coordinates only.
         self.route.nodes.len() == other.route.nodes.len()
             && self
                 .route
                 .nodes
                 .iter()
                 .zip(&other.route.nodes)
-                .all(|(a, b)| a == b)
+                .all(|(a, b)| a.pos == b.pos)
     }
 
     /// Compares route identity and progress without scanning the nodes.

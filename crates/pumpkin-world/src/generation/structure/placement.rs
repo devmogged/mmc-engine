@@ -27,7 +27,7 @@ use pumpkin_util::noise::volume::DensityVolume;
 use super::structures::StructurePosition;
 
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
-type CachedStructureStart = Arc<OnceLock<Option<StructurePosition>>>;
+type CachedStructureStart = Arc<once_cell::sync::OnceCell<Option<StructurePosition>>>;
 type StructureStartKey = (StructureKeys, i32, i32);
 
 /// Maximum structure starts per generation in the 2-generation swap cache (up to 2x live).
@@ -55,7 +55,7 @@ impl BoundedStructureStartCache {
         if self.hot.len() >= MAX_HOT_STRUCTURE_STARTS {
             self.warm = std::mem::take(&mut self.hot);
         }
-        let start = Arc::new(OnceLock::new());
+        let start = Arc::new(once_cell::sync::OnceCell::new());
         self.hot.insert(key, Arc::clone(&start));
         start
     }
@@ -91,12 +91,89 @@ pub struct GlobalStructureCache {
     /// Other concentric placements must not reuse the default stronghold layout.
     ring_source: Option<(Arc<ProtoMultiNoiseRouter>, ActiveBiomeSupplier)>,
     ring_variants: OnceLock<DashMap<(i64, RingKey), Arc<Self>>>,
-    /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
-    ///
-    /// A jigsaw structure's placement is fully determined by its start chunk and the
-    /// world seed, so it is computed once here instead of being recomputed for every
-    /// surrounding chunk whose structure references overlap it.
-    structure_starts: OnceLock<RwLock<BoundedStructureStartCache>>,
+    structure_starts: StructureStartCache,
+}
+
+/// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
+/// for the terrain and biome source they were computed against.
+#[derive(Default)]
+pub struct StructureStartCache(OnceLock<RwLock<BoundedStructureStartCache>>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct StructureStartLookup<'a> {
+    cache: &'a StructureStartCache,
+    failed: &'a std::cell::Cell<bool>,
+}
+
+impl StructureStartCache {
+    pub(crate) const fn lookup<'a>(
+        &'a self,
+        failed: &'a std::cell::Cell<bool>,
+    ) -> StructureStartLookup<'a> {
+        StructureStartLookup {
+            cache: self,
+            failed,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn get_or_compute(
+        &self,
+        key: StructureKeys,
+        x: i32,
+        z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        self.lookup(&std::cell::Cell::new(false))
+            .get_or_compute(key, x, z, compute)
+    }
+}
+
+impl StructureStartLookup<'_> {
+    pub(crate) const fn failed(self) -> bool {
+        self.failed.get()
+    }
+
+    /// Returns the cached start, running `compute` on the first request.
+    pub fn get_or_compute(
+        &self,
+        key: StructureKeys,
+        chunk_x: i32,
+        chunk_z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        let cache = self.cache.0.get_or_init(Default::default);
+        let cache_key = (key, chunk_x, chunk_z);
+        let start = {
+            let guard = cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .hot
+                .get(&cache_key)
+                .or_else(|| guard.warm.get(&cache_key))
+                .cloned()
+        };
+        let start = start.unwrap_or_else(|| {
+            cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(cache_key)
+        });
+        // A failed worker query used a substitute sample. Only cache definitive answers,
+        // including a genuine absence. Other starts may reuse samples within this context.
+        start
+            .get_or_try_init(|| {
+                let result = compute();
+                if self.failed.get() {
+                    Err(result)
+                } else {
+                    Ok(result)
+                }
+            })
+            .cloned()
+            .unwrap_or_else(std::convert::identity)
+    }
 }
 
 struct StrongholdJob {
@@ -204,7 +281,7 @@ struct RingTask {
 impl GlobalStructureCache {
     /// Drops cached structure starts and shrinks their maps once chunk generation goes idle.
     pub fn clear_structure_starts(&self) {
-        if let Some(cache) = self.structure_starts.get() {
+        if let Some(cache) = self.structure_starts.0.get() {
             let mut guard = cache
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -225,7 +302,7 @@ impl GlobalStructureCache {
             stronghold_bounds: OnceLock::new(),
             ring_source: None,
             ring_variants: OnceLock::new(),
-            structure_starts: OnceLock::new(),
+            structure_starts: StructureStartCache::default(),
         }
     }
 
@@ -409,12 +486,12 @@ impl GlobalStructureCache {
         chunks
     }
 
-    /// Returns the memoized structure start for the given structure and start chunk,
-    /// computing it via `compute` on the first request and caching the result.
-    ///
-    /// Because a structure's placement depends only on its start chunk and the world
-    /// seed, every chunk whose references overlap that structure can reuse the cached
-    /// result instead of re-running the expensive jigsaw expansion.
+    #[must_use]
+    pub const fn structure_starts(&self) -> &StructureStartCache {
+        &self.structure_starts
+    }
+
+    /// Returns the memoized structure start for a definitive (non-worker) query.
     pub fn get_or_compute_structure_start(
         &self,
         key: StructureKeys,
@@ -422,25 +499,9 @@ impl GlobalStructureCache {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.structure_starts.get_or_init(Default::default);
-        let cache_key = (key, chunk_x, chunk_z);
-        let start = {
-            let guard = cache
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard
-                .hot
-                .get(&cache_key)
-                .or_else(|| guard.warm.get(&cache_key))
-                .cloned()
-        };
-        let start = start.unwrap_or_else(|| {
-            cache
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_or_insert(cache_key)
-        });
-        start.get_or_init(compute).clone()
+        self.structure_starts
+            .lookup(&std::cell::Cell::new(false))
+            .get_or_compute(key, chunk_x, chunk_z, compute)
     }
 
     /// Calculates the 128 ring positions matching vanilla Minecraft's

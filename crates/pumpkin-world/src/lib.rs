@@ -33,12 +33,13 @@ pub mod tick;
 pub mod world;
 pub mod world_info;
 
+pub use chunk_system::schedule::reclaim_os_heap_throttled;
 pub use clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
-pub const CURRENT_MC_VERSION: &str = "26.3";
-pub const CURRENT_MC_DATA_VERSION: i32 = 5023;
-pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.63";
-pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2225;
+pub const CURRENT_MC_VERSION: &str = pumpkin_data::game_version::NAME;
+pub const CURRENT_MC_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
+pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.70";
+pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2259;
 
 #[macro_export]
 macro_rules! global_path {
@@ -78,7 +79,7 @@ pub fn bench_create_and_populate_noise(random_config: &GlobalRandomConfig) {
     use crate::generation::proto_chunk::StandardChunkFluidLevelSampler;
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
         Seed(random_config.seed),
         Dimension::OVERWORLD,
     )));
@@ -145,7 +146,7 @@ pub fn bench_create_and_populate_biome(random_config: &GlobalRandomConfig) {
     use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
         Seed(random_config.seed),
         Dimension::OVERWORLD,
     )));
@@ -172,7 +173,7 @@ pub fn bench_create_and_populate_noise_with_surface(random_config: &GlobalRandom
     use crate::generation::proto_chunk::StandardChunkFluidLevelSampler;
     use pumpkin_util::world_seed::Seed;
 
-    let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+    let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
         Seed(random_config.seed),
         Dimension::OVERWORLD,
     )));

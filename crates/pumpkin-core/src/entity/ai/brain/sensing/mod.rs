@@ -9,19 +9,23 @@ use super::{BrainTick, VisibilityContext};
 pub mod adult;
 pub mod armadillo_scare_detected;
 pub mod axolotl_attackables;
+mod breeze_attackables;
 pub mod dummy;
 pub mod frog_attackables;
 pub mod golem;
+pub mod hoglin_specific;
 pub mod hurt_by;
 pub mod is_in_water;
 pub mod nearest_bed;
 pub mod nearest_items;
 pub mod nearest_living_entities;
 pub mod nearest_players;
+pub mod piglin_specific;
 pub mod secondary_pois;
 pub mod tempting;
 pub mod villager_babies;
 pub mod villager_hostiles;
+mod warden_entity;
 
 pub use dummy::DummySensor;
 pub use hurt_by::HurtBySensor;
@@ -56,6 +60,11 @@ pub enum SensorType {
     GolemDetected,
     AxolotlAttackables,
     ArmadilloScareDetected,
+    PiglinSpecific,
+    PiglinBruteSpecific,
+    HoglinSpecific,
+    BreezeAttackEntity,
+    WardenEntity,
 }
 
 impl SensorType {
@@ -81,6 +90,11 @@ impl SensorType {
             Self::GolemDetected => "minecraft:golem_detected",
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
             Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
+            Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
+            Self::PiglinBruteSpecific => "minecraft:piglin_brute_specific_sensor",
+            Self::HoglinSpecific => "minecraft:hoglin_specific_sensor",
+            Self::BreezeAttackEntity => "minecraft:breeze_attack_entity_sensor",
+            Self::WardenEntity => "minecraft:warden_entity_sensor",
         }
     }
 
@@ -102,7 +116,12 @@ impl SensorType {
             | Self::NearestBed
             | Self::VillagerBabies
             | Self::VillagerHostiles
-            | Self::AxolotlAttackables => DEFAULT_SCAN_RATE,
+            | Self::AxolotlAttackables
+            | Self::PiglinSpecific
+            | Self::PiglinBruteSpecific
+            | Self::HoglinSpecific
+            | Self::BreezeAttackEntity
+            | Self::WardenEntity => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
@@ -133,6 +152,11 @@ impl SensorType {
             Self::ArmadilloScareDetected => {
                 armadillo_scare_detected::ArmadilloScareDetectedSensor.requires()
             }
+            Self::PiglinSpecific => piglin_specific::PiglinSpecificSensor.requires(),
+            Self::PiglinBruteSpecific => piglin_specific::PiglinBruteSpecificSensor.requires(),
+            Self::HoglinSpecific => hoglin_specific::HoglinSpecificSensor.requires(),
+            Self::WardenEntity => warden_entity::WardenEntitySensor.requires(),
+            Self::BreezeAttackEntity => breeze_attackables::BreezeAttackEntitySensor.requires(),
         }
     }
 
@@ -189,6 +213,15 @@ impl SensorEntry {
                 SensorType::IsInWater => is_in_water::IsInWaterSensor.do_tick(tick),
                 SensorType::NearestAdult => adult::AdultSensor.do_tick(tick),
                 SensorType::NearestAdultAnyType => adult::AdultSensorAnyType.do_tick(tick),
+                SensorType::PiglinSpecific => piglin_specific::PiglinSpecificSensor.do_tick(tick),
+                SensorType::PiglinBruteSpecific => {
+                    piglin_specific::PiglinBruteSpecificSensor.do_tick(tick);
+                }
+                SensorType::HoglinSpecific => hoglin_specific::HoglinSpecificSensor.do_tick(tick),
+                SensorType::WardenEntity => warden_entity::WardenEntitySensor.do_tick(tick),
+                SensorType::BreezeAttackEntity => {
+                    breeze_attackables::BreezeAttackEntitySensor.do_tick(tick);
+                }
                 SensorType::NearestBed => self
                     .nearest_bed
                     .get_or_insert_with(Box::default)

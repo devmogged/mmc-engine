@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
+use arc_swap::ArcSwapOption;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
@@ -25,6 +26,7 @@ pub(super) struct SpawnerMinecart {
     max_nearby_entities: AtomicI32,
     required_player_range: AtomicI32,
     spawn_target: Mutex<(Option<&'static EntityType>, Option<String>)>,
+    entity_nbt: ArcSwapOption<NbtCompound>,
 }
 
 impl SpawnerMinecart {
@@ -40,6 +42,7 @@ impl SpawnerMinecart {
                 MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE,
             ),
             spawn_target: Mutex::new((None, None)),
+            entity_nbt: ArcSwapOption::const_empty(),
         }
     }
 
@@ -58,6 +61,7 @@ impl SpawnerMinecart {
             required_player_range: self.required_player_range.load(Ordering::Relaxed),
             entity_type: target.0,
             custom_kind: target.1.clone(),
+            entity_nbt: self.entity_nbt.load_full(),
         }
     }
 
@@ -91,5 +95,6 @@ impl SpawnerMinecart {
             .spawn_target
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (params.entity_type, params.custom_kind);
+        self.entity_nbt.store(params.entity_nbt);
     }
 }

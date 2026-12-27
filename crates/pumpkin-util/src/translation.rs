@@ -18,6 +18,8 @@ use std::{
 use crate::text::{TextComponentBase, TextContent, style::Style};
 
 static VANILLA_EN_US_JSON: &str = include_str!("../../../assets/en_us_java.json");
+/// The `renamed` map of vanilla's `lang/deprecated.json`: the text under each key belongs to its value.
+static VANILLA_RENAMED_JSON: &str = include_str!("../../../assets/en_us_java_renamed.json");
 static PUMPKIN_EN_US_JSON: &str = include_str!("../../../assets/translations/en_us.json");
 static PUMPKIN_BRB_JSON: &str = include_str!("../../../assets/translations/brb.json");
 static PUMPKIN_DE_DE_JSON: &str = include_str!("../../../assets/translations/de_de.json");
@@ -213,6 +215,42 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
         .map_or(key, |&value| value.to_owned())
 }
 
+/// Returns whether `key` exists in Bedrock's bundled translation table.
+#[must_use]
+pub fn has_bedrock_translation(key: &str) -> bool {
+    let key = key.to_lowercase();
+    !key.starts_with("minecraft:")
+        && !key.starts_with("pumpkin:")
+        && BEDROCK_TRANSLATIONS.contains_key(&key)
+}
+
+/// Looks up a translation for Bedrock formatting, preferring Bedrock's key and falling back to Java.
+#[must_use]
+pub fn get_bedrock_translation(
+    translate: &str,
+    bedrock_translate: Option<&str>,
+    locale: Locale,
+) -> String {
+    let lookup_bare = |key: &str| {
+        BEDROCK_TRANSLATIONS
+            .get(&key.to_lowercase())
+            .map(|&value| value.to_owned())
+    };
+    if let Some(found) = bedrock_translate.and_then(lookup_bare) {
+        return found;
+    }
+    if let Some(found) = lookup_bare(translate) {
+        return found;
+    }
+    let java_key = format!("minecraft:{translate}").to_lowercase();
+    let found = get_translation(&java_key, locale);
+    if found == java_key {
+        bedrock_translate.unwrap_or(translate).to_string()
+    } else {
+        found
+    }
+}
+
 /// What a `%` in a translation string introduces.
 enum Placeholder {
     /// `%%`, which stands for a single literal `%`.
@@ -328,6 +366,34 @@ pub fn reorder_substitutions(
     (substitutions, ranges)
 }
 
+/// Substitutes placeholders in `translation` using `render` to format each component.
+#[must_use]
+pub fn substitute_translation(
+    translation: &str,
+    with: Vec<TextComponentBase>,
+    render: impl Fn(TextComponentBase) -> String,
+) -> String {
+    if with.is_empty() || !translation.contains('%') {
+        return translation.to_string();
+    }
+
+    let (substitutions, indices) = reorder_substitutions(translation, with);
+    let mut result = String::new();
+    let mut pos = 0;
+
+    for (idx, &range) in indices.iter().enumerate() {
+        let sub_idx = idx.clamp(0, substitutions.len() - 1);
+        let substitution = render(substitutions[sub_idx].clone());
+
+        result.push_str(&translation[pos..range.start]);
+        result.push_str(&substitution);
+        pos = range.end + 1;
+    }
+
+    result.push_str(&translation[pos..]);
+    result
+}
+
 /// Resolves a translation into formatted console output.
 ///
 /// # Arguments
@@ -343,25 +409,7 @@ pub fn translation_to_pretty<P: Into<Cow<'static, str>>>(
     with: Vec<TextComponentBase>,
 ) -> String {
     let translation = get_translation(&namespaced_key.into(), locale);
-    if with.is_empty() || !translation.contains('%') {
-        return translation;
-    }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().to_pretty_console();
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
+    substitute_translation(&translation, with, TextComponentBase::to_pretty_console)
 }
 
 /// Resolves a translation into plain text.
@@ -379,33 +427,22 @@ pub fn get_translation_text<P: Into<Cow<'static, str>>>(
     with: Vec<TextComponentBase>,
 ) -> String {
     let translation = get_translation(&namespaced_key.into(), locale);
-    if with.is_empty() || !translation.contains('%') {
-        return translation;
-    }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().get_text(locale);
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
+    substitute_translation(&translation, with, |sub| sub.get_text(locale))
 }
 
 pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]>> =
     LazyLock::new(|| {
         let mut array: [HashMap<String, String>; Locale::COUNT] =
             std::array::from_fn(|_| HashMap::new());
-        let vanilla_en_us: HashMap<String, String> =
+        let mut vanilla_en_us: HashMap<String, String> =
             serde_json::from_str(VANILLA_EN_US_JSON).unwrap_or_default();
+        let renamed: HashMap<String, String> =
+            serde_json::from_str(VANILLA_RENAMED_JSON).unwrap_or_default();
+        for (from, to) in renamed {
+            if let Some(text) = vanilla_en_us.get(&from).cloned() {
+                vanilla_en_us.insert(to, text);
+            }
+        }
         let pumpkin_en_us: HashMap<String, String> =
             serde_json::from_str(PUMPKIN_EN_US_JSON).unwrap_or_default();
 
@@ -707,5 +744,25 @@ impl FromStr for Locale {
             "zlm_arab" => Ok(Self::ZlmArab), // Malay (Jawi)
             _ => Ok(Self::EnUs),             // Default to English (US) if not found
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_vanilla_keys_carry_the_new_text() {
+        assert_eq!(
+            get_translation(
+                "minecraft:commands.effect.give.success.single",
+                Locale::EnUs
+            ),
+            "Applied %s effect(s) to %s"
+        );
+        assert_eq!(
+            get_translation("minecraft:gamerule.minecraft.pvp", Locale::EnUs),
+            "Enable pvp"
+        );
     }
 }

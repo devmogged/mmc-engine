@@ -151,7 +151,13 @@ mod tests {
     }
 
     fn roundtrip(chunk: &ChunkData, expected: &[(usize, i32, usize, BlockStateId)]) {
-        for bytes in [chunk.internal_to_bytes(), chunk.internal_to_pump_bytes()] {
+        for bytes in [
+            chunk.internal_to_bytes(),
+            chunk.internal_to_pump_bytes(),
+            chunk
+                .to_pump_v4()
+                .expect("ordered beds serialize in PUMP v4"),
+        ] {
             let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
             for &(x, y, z, expected) in expected {
                 assert_eq!(loaded.section.get_block_absolute_y(x, y, z), Some(expected));

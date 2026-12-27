@@ -143,6 +143,64 @@ pub(super) fn update_neighbors_at(
 ) {
     let source_block = source_block.id;
     let source_position = *position;
+    if !world.has_plugin_event(crate::plugin::EVENT_FLAG_BLOCK_PHYSICS) {
+        let lx = position.0.x & 15;
+        let lz = position.0.z & 15;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let chunk_pos =
+                pumpkin_util::math::vector2::Vector2::new(position.0.x >> 4, position.0.z >> 4);
+            let filtered = world.with_cached_chunk(&chunk_pos, |chunk| {
+                let rel_y = position.0.y - chunk.section.min_y;
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let max_y = (sections.len() as i32) * 16 - 1;
+                if rel_y < 1 || rel_y >= max_y {
+                    return None;
+                }
+                let mut out: [Option<UpdateKind>; 6] = [None; 6];
+                let mut count = 0usize;
+                for direction in BlockDirection::update_order() {
+                    if except == Some(direction) {
+                        continue;
+                    }
+                    let off = direction.to_offset();
+                    let ny = (rel_y + off.y) as usize;
+                    let nx = (lx + off.x) as usize;
+                    let nz = (lz + off.z) as usize;
+                    let state_id = sections[ny >> 4].get(nx, ny & 15, nz);
+                    if state_id == Block::AIR.default_state.id || state_id.to_state().is_air() {
+                        continue;
+                    }
+                    if world
+                        .block_registry
+                        .get_pumpkin_block(state_id.to_block_id())
+                        .is_none()
+                        && pumpkin_data::fluid::Fluid::of_block_state(state_id).id
+                            == pumpkin_data::fluid::Fluid::EMPTY.id
+                    {
+                        continue;
+                    }
+                    out[count] = Some(UpdateKind::Neighbor {
+                        position: position.offset(off),
+                        source_position,
+                        source_block,
+                        include_fluid: true,
+                    });
+                    count += 1;
+                }
+                Some((out, count))
+            });
+            if let Some(Some((out, count))) = filtered {
+                if count > 0 {
+                    submit(world, out[..count].iter().filter_map(|u| *u));
+                }
+                return;
+            }
+        }
+    }
     submit(
         world,
         BlockDirection::update_order()
@@ -177,6 +235,84 @@ pub(super) fn update_neighbors_in_front(
 ) {
     let source_block = source_block.id;
     let front = *front_pos;
+    if !world.has_plugin_event(crate::plugin::EVENT_FLAG_BLOCK_PHYSICS) {
+        let lx = front.0.x & 15;
+        let lz = front.0.z & 15;
+        if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+            let chunk_pos =
+                pumpkin_util::math::vector2::Vector2::new(front.0.x >> 4, front.0.z >> 4);
+            let filtered = world.with_cached_chunk(&chunk_pos, |chunk| {
+                let rel_y = front.0.y - chunk.section.min_y;
+                let sections = chunk
+                    .section
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let max_y = (sections.len() as i32) * 16 - 1;
+                if rel_y < 1 || rel_y >= max_y {
+                    return None;
+                }
+                let mut out: [Option<UpdateKind>; 6] = [None; 6];
+                let mut count = 0usize;
+                let front_state = sections[(rel_y as usize) >> 4].get(
+                    lx as usize,
+                    (rel_y as usize) & 15,
+                    lz as usize,
+                );
+                if front_state != Block::AIR.default_state.id
+                    && !front_state.to_state().is_air()
+                    && world
+                        .block_registry
+                        .get_pumpkin_block(front_state.to_block_id())
+                        .is_some()
+                {
+                    out[count] = Some(UpdateKind::Neighbor {
+                        position: front,
+                        source_position: front,
+                        source_block,
+                        include_fluid: false,
+                    });
+                    count += 1;
+                }
+                for direction in BlockDirection::update_order() {
+                    if direction == except {
+                        continue;
+                    }
+                    let off = direction.to_offset();
+                    let ny = (rel_y + off.y) as usize;
+                    let nx = (lx + off.x) as usize;
+                    let nz = (lz + off.z) as usize;
+                    let state_id = sections[ny >> 4].get(nx, ny & 15, nz);
+                    if state_id == Block::AIR.default_state.id || state_id.to_state().is_air() {
+                        continue;
+                    }
+                    if world
+                        .block_registry
+                        .get_pumpkin_block(state_id.to_block_id())
+                        .is_none()
+                        && pumpkin_data::fluid::Fluid::of_block_state(state_id).id
+                            == pumpkin_data::fluid::Fluid::EMPTY.id
+                    {
+                        continue;
+                    }
+                    out[count] = Some(UpdateKind::Neighbor {
+                        position: front.offset(off),
+                        source_position: front,
+                        source_block,
+                        include_fluid: true,
+                    });
+                    count += 1;
+                }
+                Some((out, count))
+            });
+            if let Some(Some((out, count))) = filtered {
+                if count > 0 {
+                    submit(world, out[..count].iter().filter_map(|u| *u));
+                }
+                return;
+            }
+        }
+    }
     let first = std::iter::once(UpdateKind::Neighbor {
         position: front,
         source_position: front,
@@ -261,6 +397,61 @@ pub(super) fn update_shapes_around(
     flags: BlockFlags,
 ) {
     let neighbor_position = *position;
+    let lx = neighbor_position.0.x & 15;
+    let lz = neighbor_position.0.z & 15;
+    if (1..=14).contains(&lx) && (1..=14).contains(&lz) {
+        let chunk_pos = pumpkin_util::math::vector2::Vector2::new(
+            neighbor_position.0.x >> 4,
+            neighbor_position.0.z >> 4,
+        );
+        let skip_wire = flags.contains(BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT);
+        let filtered = world.with_cached_chunk(&chunk_pos, |chunk| {
+            let rel_y = neighbor_position.0.y - chunk.section.min_y;
+            let sections = chunk
+                .section
+                .block_sections
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let max_y = (sections.len() as i32) * 16 - 1;
+            if rel_y < 1 || rel_y >= max_y {
+                return None;
+            }
+            let mut out: [Option<UpdateKind>; 6] = [None; 6];
+            let mut count = 0usize;
+            for direction in BlockDirection::abstract_block_update_order() {
+                let off = direction.to_offset();
+                let ny = (rel_y + off.y) as usize;
+                let nx = (lx + off.x) as usize;
+                let nz = (lz + off.z) as usize;
+                let state_id = sections[ny >> 4].get(nx, ny & 15, nz);
+                if state_id == Block::AIR.default_state.id || state_id.to_state().is_air() {
+                    continue;
+                }
+                let block_id = state_id.to_block_id();
+                if skip_wire && block_id == Block::REDSTONE_WIRE.id {
+                    continue;
+                }
+                if world.block_registry.get_pumpkin_block(block_id).is_none() {
+                    continue;
+                }
+                out[count] = Some(UpdateKind::Shape {
+                    position: neighbor_position.offset(off),
+                    direction: direction.opposite(),
+                    neighbor_position,
+                    neighbor_state_id,
+                    flags,
+                });
+                count += 1;
+            }
+            Some((out, count))
+        });
+        if let Some(Some((out, count))) = filtered {
+            if count > 0 {
+                submit(world, out[..count].iter().filter_map(|u| *u));
+            }
+            return;
+        }
+    }
     submit(
         world,
         BlockDirection::abstract_block_update_order()

@@ -662,13 +662,13 @@ mod tests {
     use crate::entity::passive::goat::GoatEntity;
     use crate::entity::{Entity, EntityBase};
 
-    fn fixture_world(folder: &tempfile::TempDir) -> Arc<World> {
+    fn fixture_world(folder: &tempfile::TempDir) -> std::io::Result<Arc<World>> {
         let level = Level::from_root_folder(
             &LevelConfig::default(),
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD.clone(),
-        );
+        )?;
         let world = World::load(
             level,
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
@@ -680,7 +680,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-        world
+        Ok(world)
     }
 
     #[test]
@@ -761,7 +761,7 @@ mod tests {
     async fn long_jump_skips_walkable_flat_ground_and_jumps_across_gap()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let flat_world = fixture_world(&folder);
+        let flat_world = fixture_world(&folder)?;
         let stone = Block::STONE.default_state.id;
         for x in 2..=13 {
             for z in 2..=13 {
@@ -815,7 +815,7 @@ mod tests {
         flat_world.level.shutdown().await;
 
         let gap_folder = tempfile::tempdir()?;
-        let gap_world = fixture_world(&gap_folder);
+        let gap_world = fixture_world(&gap_folder)?;
         gap_world.set_block_state(&BlockPos::new(7, 63, 7), stone, BlockFlags::empty());
         gap_world.set_block_state(&BlockPos::new(10, 63, 7), stone, BlockFlags::empty());
         let jumper = GoatEntity::new(Entity::new(

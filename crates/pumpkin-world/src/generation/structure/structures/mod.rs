@@ -756,7 +756,7 @@ impl StructurePiecesCollector {
     /// Iterates over all pieces and generates them if they intersect the current chunk.
     pub fn generate_in_chunk(
         &mut self,
-        cache: &mut dyn GenerationCache,
+        cache: &mut impl GenerationCache,
         block_registry: &dyn WorldPortalExt,
         random: &mut RandomGenerator,
         seed: i64,
@@ -775,7 +775,31 @@ impl StructurePiecesCollector {
 
         for piece in &mut self.pieces {
             if piece.bounding_box().intersects(&chunk_box) {
-                piece.place_in_cache(cache, block_registry, random, seed, &chunk_box);
+                // PoolElementStructurePiece::place normally has just the center chunk.
+                // A city patch needs the region for its spread and offset growths.
+                if let Some(pool) = piece
+                    .as_any()
+                    .downcast_ref::<jigsaw::PoolElementStructurePiece>()
+                    && let Some(
+                        feature
+                        @ pumpkin_data::placed_feature::PlacedFeature::SculkPatchAncientCity,
+                    ) = pool.element.feature()
+                    && let Some(placed) =
+                        crate::generation::feature::placed_features::PLACED_FEATURES.get(&feature)
+                {
+                    let center = cache.get_center_chunk();
+                    placed.generate(
+                        cache,
+                        block_registry,
+                        center.generation_bottom_y(),
+                        center.generation_height(),
+                        feature,
+                        random,
+                        pool.pos,
+                    );
+                } else {
+                    piece.place_in_cache(cache, block_registry, random, seed, &chunk_box);
+                }
             }
         }
     }

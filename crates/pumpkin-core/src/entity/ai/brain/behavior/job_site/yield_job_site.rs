@@ -304,13 +304,13 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn fixture_world(folder: &tempfile::TempDir) -> Arc<World> {
+    fn fixture_world(folder: &tempfile::TempDir) -> std::io::Result<Arc<World>> {
         let level = Level::from_root_folder(
             &LevelConfig::default(),
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD.clone(),
-        );
+        )?;
         let world = World::load(
             level,
             Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
@@ -331,7 +331,7 @@ mod tests {
                 );
             }
         }
-        world
+        Ok(world)
     }
 
     fn spawn_villager(
@@ -391,7 +391,7 @@ mod tests {
     #[tokio::test]
     async fn yields_potential_job_site_to_first_reachable_matching_villager() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let world = fixture_world(&folder);
+        let world = fixture_world(&folder)?;
         let poi_pos = BlockPos::new(8, 64, 8);
         let site = GlobalPos::new(&Dimension::OVERWORLD, poi_pos);
         world.set_block_state(
@@ -427,7 +427,7 @@ mod tests {
     #[tokio::test]
     async fn unreachable_cache_invalidates_on_block_change_and_mob_move() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let world = fixture_world(&folder);
+        let world = fixture_world(&folder)?;
         let poi_pos = BlockPos::new(8, 64, 8);
         let site = GlobalPos::new(&Dimension::OVERWORLD, poi_pos);
         world.set_block_state(

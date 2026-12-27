@@ -11,7 +11,7 @@ import net.minecraft.world.level.block.SupportType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
-// Read-only data preparation for #1675. Run against the exact 26.3 server jar.
+// Read-only data preparation for #1675. Run against the exact 26.4 server jar.
 class SupportProbe {
     static String boxes(List<AABB> boxes) {
         StringJoiner list = new StringJoiner(";");

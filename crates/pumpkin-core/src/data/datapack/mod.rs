@@ -171,6 +171,7 @@ pub struct DatapackManager {
     known_packs_packets: Mutex<Option<KnownPacksPacketCache>>,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
+    has_tick_functions: std::sync::atomic::AtomicBool,
     #[cfg(feature = "gametest")]
     test_instances: RwLock<TestInstanceRegistry>,
     context_int_providers: RwLock<ContextProviderRegistry>,
@@ -331,6 +332,7 @@ impl DatapackManager {
             known_packs_packets: Mutex::new(None),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
+            has_tick_functions: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "gametest")]
             test_instances: RwLock::new(HashMap::new()),
             context_int_providers: RwLock::new(HashMap::new()),
@@ -474,10 +476,15 @@ impl DatapackManager {
             .functions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_functions;
+        let has_tick = all_function_tags
+            .get("minecraft:tick")
+            .is_some_and(|entries| !entries.is_empty());
         *self
             .function_tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
+        self.has_tick_functions
+            .store(has_tick, std::sync::atomic::Ordering::Release);
         #[cfg(feature = "gametest")]
         let _ = std::mem::replace(
             &mut *self
@@ -494,30 +501,58 @@ impl DatapackManager {
             .context_float_providers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
+        // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
+        // damage types and the other synced registries keep their startup contents, so the raw
+        // IDs clients, chunks and plugins hold stay valid.
         for (id, entry) in &damage_type_registry {
             all_dynamic_registries
                 .entry("minecraft:damage_type".to_string())
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
-        if self.generation() == 0
-            && let Some(entries) = all_dynamic_registries.get("minecraft:enchantment")
-            && !entries.is_empty()
-        {
+        let mut install_enchantments = false;
+        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
+            all_dynamic_registries,
+            |mut registries, preserved| {
+                register_command_damage_types(&damage_type_registry);
+                *self
+                    .damage_types
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                let mut current = self
+                    .dynamic_registries
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for &id in preserved {
+                    for key in [id, id.trim_start_matches("minecraft:")] {
+                        registries.remove(key);
+                        if let Some(entries) = current.remove(key) {
+                            registries.insert(key.to_owned(), entries);
+                        }
+                    }
+                }
+                install_enchantments = self.generation() == 0
+                    && registries
+                        .get("minecraft:enchantment")
+                        .is_some_and(|entries| !entries.is_empty());
+                *current = registries;
+            },
+        ) {
+            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
+        }
+        if install_enchantments {
             pumpkin_data::enchantment_registry::install(
                 &self.get_dynamic_registry_entries("minecraft:enchantment"),
             );
         }
-
-        tag_loader::publish_overlay(&all_tags, |name| {
-            damage_type_loader::registry_id(&damage_type_registry, name)
-        });
-        *self
+        let damage_types = self
             .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tag_loader::publish_overlay(&all_tags, |name| {
+            damage_type_loader::registry_id(&damage_types, name)
+        });
+        drop(damage_types);
         *self
             .loot_tables
             .write()
@@ -526,10 +561,6 @@ impl DatapackManager {
                 tables: all_loot_tables,
                 additions,
             };
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
 
         *self
             .trade_registry
@@ -1226,6 +1257,17 @@ impl DatapackManager {
             .get_registry_entries(registry_id)
     }
 
+    pub fn register_dynamic_registry_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Result<u32, dynamic_registry_manager::RegisterEntryError> {
+        self.dynamic_registry_manager
+            .register_entry(registry_id, entry_id, data, max_raw_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -1250,7 +1292,7 @@ impl DatapackManager {
         #[cfg_attr(not(feature = "gametest"), allow(unused_mut))]
         let mut registries = self
             .dynamic_registry_manager
-            .get_synced_registries_for_known_packs(client_knows_vanilla_core);
+            .get_synced_registries_for_client(client_knows_vanilla_core);
         #[cfg(feature = "gametest")]
         if let Some(test_instances) = registries
             .iter_mut()
@@ -1798,6 +1840,14 @@ impl DatapackManager {
     }
 
     /// Runs every line of a function or function tag; also the single place chains are bounded.
+    /// Lock-free check for whether `#minecraft:tick` has any functions registered.
+    #[inline]
+    #[must_use]
+    pub fn has_tick_functions(&self) -> bool {
+        self.has_tick_functions
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn execute_function(
         &self,
         server: &Arc<Server>,
@@ -2013,14 +2063,14 @@ impl DatapackManager {
                 "vanilla".to_string(),
                 "vanilla".to_string(),
                 "The default data pack".to_string(),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if Self::is_embedded_pack(resolved_name) {
             (
                 resolved_name.to_owned(),
                 resolved_name.to_owned(),
                 format!("Embedded datapack: {resolved_name}"),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
             let pack_path = server
@@ -2277,8 +2327,6 @@ fn build_damage_type_registry(
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
@@ -2287,7 +2335,6 @@ fn build_damage_type_registry(
         let Some(def) = all_damage_type_defs.remove(&id) else {
             continue;
         };
-        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
         let numeric_id = id
             .strip_prefix("minecraft:")
             .and_then(DamageType::from_name)
@@ -2302,10 +2349,6 @@ fn build_damage_type_registry(
 
         let dt = damage_type_loader::to_damage_type(numeric_id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
-        names.push(id.clone());
 
         damage_type_registry.insert(
             id.clone(),
@@ -2319,12 +2362,24 @@ fn build_damage_type_registry(
         );
     }
 
+    damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
         Box::new(move |req_id: &str| static_map.get(req_id).copied()),
         names,
     );
-
-    damage_type_registry
 }
 
 #[derive(Clone)]
@@ -4148,7 +4203,8 @@ fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
                     .or_else(|| p.get("min_format"))
             })
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(61) as u32;
+            .unwrap_or(pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u64)
+            as u32;
 
         let mut known_packs = Vec::new();
         let parse_item = |item: &serde_json::Value| -> Option<KnownPackData> {
@@ -4296,6 +4352,23 @@ mod bundle_tests {
     #[test]
     fn encoded_known_packs_packets_match_fresh_and_invalidate_on_mutation() {
         let manager = DatapackManager::new();
+        let mut custom = HashMap::new();
+        custom.insert(
+            "minecraft:painting_variant".to_string(),
+            HashMap::from([(
+                "test:cached_painting".to_string(),
+                RegistryEntryData {
+                    entry_id: "test:cached_painting".to_string(),
+                    data: None,
+                },
+            )]),
+        );
+        let revision = manager.dynamic_registry_manager.revision();
+        manager
+            .dynamic_registry_manager
+            .apply_custom_registries(custom, |_, _| {})
+            .unwrap();
+        assert_ne!(manager.dynamic_registry_manager.revision(), revision);
         let first = manager.encoded_known_packs_packets(false, true);
         let second = manager.encoded_known_packs_packets(false, true);
         assert!(Arc::ptr_eq(&first, &second));
@@ -4321,20 +4394,19 @@ mod bundle_tests {
         assert!(!Arc::ptr_eq(&first, &compact));
         assert!(compact[0].len() < first[0].len());
 
-        let mut custom = HashMap::new();
-        custom.insert(
-            "minecraft:painting_variant".to_string(),
-            HashMap::from([(
-                "test:cached_painting".to_string(),
-                RegistryEntryData {
-                    entry_id: "test:cached_painting".to_string(),
-                    data: None,
-                },
-            )]),
-        );
+        let mut published = false;
         manager
             .dynamic_registry_manager
-            .apply_custom_registries(&custom);
+            .apply_custom_registries(HashMap::new(), |_, _| published = true)
+            .unwrap();
+        assert!(!published);
+        let frozen = manager.encoded_known_packs_packets(false, true);
+        assert!(Arc::ptr_eq(&first, &frozen));
+
+        // A reload can still change tags. Re-encode the frozen registry IDs with
+        // the new tag generation instead of accepting new IDs after login.
+        let world = tempfile::tempdir().unwrap();
+        manager.load_all(world.path(), &[], &RecipeManager::new());
         let after_mutation = manager.encoded_known_packs_packets(false, true);
         assert!(!Arc::ptr_eq(&first, &after_mutation));
         let marker = b"test:cached_painting";
@@ -4342,5 +4414,45 @@ mod bundle_tests {
             .iter()
             .any(|pkt| pkt.windows(marker.len()).any(|w| w == marker));
         assert!(has_marker);
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    #[test]
+    fn reload_keeps_plugin_biome_raw_ids() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/biomes");
+        std::fs::create_dir_all(pack.join("data/test/worldgen/biome")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/worldgen/biome/added.json"),
+            r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":true,"effects":{"water_color":0},"carvers":[],"features":[]}"#,
+        )
+        .unwrap();
+
+        let manager = super::DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        manager.load_all(world.path(), &[], &recipes);
+        let registry = "minecraft:worldgen/biome";
+        let plugin_id = manager
+            .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
+            .unwrap();
+
+        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
+            Some(plugin_id)
+        );
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "test:added"),
+            None
+        );
+        assert!(
+            manager
+                .get_custom_registry_entry(registry, "test:added")
+                .is_none()
+        );
     }
 }
