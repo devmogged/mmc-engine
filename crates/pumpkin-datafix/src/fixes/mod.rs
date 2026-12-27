@@ -18,6 +18,7 @@ mod v5012_rename_explorer_maps;
 mod v5013_merge_terrain_status;
 mod v5014_remove_block_transformer;
 mod v5016_unfilled_buried_treasure_map;
+mod v5024_legacy_area_effect_cloud;
 mod v5116_move_noise_biomes;
 mod v5122_blending_data;
 mod v5123_fluid_rename;
@@ -29,7 +30,7 @@ pub struct DataFixEntry {
     pub apply: fn(DataFixType, &mut NbtCompound, &FixContext<'_>),
 }
 
-/// Registered vanilla data fixers in strictly ascending data version order
+/// Registered data fixers in strictly ascending data version order
 /// (starting after 1.21.11 / data version 4671).
 pub const FIXES: &[DataFixEntry] = &[
     DataFixEntry {
@@ -91,6 +92,11 @@ pub const FIXES: &[DataFixEntry] = &[
     DataFixEntry {
         version: 5016,
         apply: v5016_unfilled_buried_treasure_map::apply,
+    },
+    // Repair the fork's incomplete cloud records on the first upgrade out of 26.3.
+    DataFixEntry {
+        version: 5024,
+        apply: v5024_legacy_area_effect_cloud::apply,
     },
     DataFixEntry {
         version: 5116,

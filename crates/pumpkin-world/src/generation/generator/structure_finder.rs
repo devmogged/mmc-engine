@@ -41,6 +41,7 @@ pub const fn locate_pos(placement: &StructurePlacement, chunk_x: i32, chunk_z: i
 ///
 /// Returns [`StructureSearch::Pending`] while the stronghold positions are still
 /// being computed, so the caller can retry instead of reporting a wrong result.
+#[must_use]
 pub fn find_nearest_structure(
     origin: BlockPos,
     set_indices: &[usize],
