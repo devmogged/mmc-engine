@@ -1138,6 +1138,28 @@ impl Registry {
     /// Like [`Registry::open_with_fluids`], with the ids at `path` already read.
     pub fn open_with_saved_ids(
         path: &Path,
+        saved_ids: SavedIds,
+        definitions: &[BlockDefinition],
+        item_definitions: &[ItemDefinition],
+        fluid_definitions: &[FluidDefinition],
+        comparator_output: impl Fn(&str, usize) -> Option<u8>,
+        physics: impl Fn(&str) -> Option<BlockPhysics>,
+    ) -> io::Result<Self> {
+        Self::from_saved_ids(
+            Some(path),
+            saved_ids,
+            definitions,
+            item_definitions,
+            fluid_definitions,
+            comparator_output,
+            physics,
+        )
+    }
+
+    /// Build a registry from saved ids. With no output path, reject new ids so an
+    /// offline converter cannot write chunks that depend on unpersisted assignments.
+    pub fn from_saved_ids(
+        path: Option<&Path>,
         SavedIds(mut ids): SavedIds,
         definitions: &[BlockDefinition],
         item_definitions: &[ItemDefinition],
@@ -1759,6 +1781,9 @@ impl Registry {
         }
 
         if ids.len() != saved_ids {
+            let path = path.ok_or_else(|| {
+                invalid("open the world with its pack before converting new registry ids")
+            })?;
             let parent = path
                 .parent()
                 .ok_or_else(|| invalid("registry path has no parent"))?;

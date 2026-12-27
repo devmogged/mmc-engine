@@ -67,11 +67,14 @@ pub struct Launch {
     /// Run in order before the server creates or loads any worlds.
     pub before_worlds_loaded: Vec<Box<dyn FnOnce() + Send>>,
     before_world_open: Vec<WorldOpenHook>,
+    before_world_conversion: Vec<WorldConversionHook>,
     /// Run in order after the server is created and before any plugin loads.
     pub on_server_created: Vec<ServerHook>,
     /// Plugins compiled into this binary. They load in order, before the plugin folder.
     pub builtin_plugins: Vec<(PluginMetadata, Arc<dyn Plugin>)>,
 }
+
+type WorldConversionHook = Box<dyn FnOnce(&std::path::Path) -> std::io::Result<()> + Send>;
 
 type WorldOpenHook = Box<
     dyn FnOnce(&std::path::Path, &mut pumpkin_config::AdvancedConfiguration) -> std::io::Result<()>
@@ -79,6 +82,16 @@ type WorldOpenHook = Box<
 >;
 
 impl Launch {
+    /// Load saved content for offline conversion without starting a server.
+    #[must_use]
+    pub fn before_world_conversion(
+        mut self,
+        hook: impl FnOnce(&std::path::Path) -> std::io::Result<()> + Send + 'static,
+    ) -> Self {
+        self.before_world_conversion.push(Box::new(hook));
+        self
+    }
+
     /// Initialize content from the root world directory before any world loads.
     #[must_use]
     pub fn before_world_open(

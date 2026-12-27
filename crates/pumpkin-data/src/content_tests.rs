@@ -1097,6 +1097,35 @@ fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()>
 }
 
 #[test]
+fn offline_conversion_reuses_saved_ids_without_writing_or_allocating()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("registry.dat");
+    let initial = Registry::open(&path, &[definition("test:ore")], &[])?;
+    let saved = std::fs::read(&path)?;
+    let reopen = |blocks: &[BlockDefinition]| {
+        Registry::from_saved_ids(
+            None,
+            super::SavedIds::read(&path)?,
+            blocks,
+            &[],
+            &[],
+            |_, _| None,
+            |_| None,
+        )
+    };
+    let reopened = reopen(&[definition("test:ore")])?;
+    let old = initial.block("test:ore").ok_or("missing initial ore")?;
+    let new = reopened.block("test:ore").ok_or("missing reopened ore")?;
+    assert_eq!(old.id, new.id);
+    assert_eq!(old.default_state.id, new.default_state.id);
+    assert!(reopen(&[definition("test:ore"), definition("test:new")]).is_err());
+    assert_eq!(std::fs::read(&path)?, saved);
+    assert!(!path.with_extension("tmp").exists());
+    Ok(())
+}
+
+#[test]
 fn saved_ids_list_every_saved_block_item_and_fluid_name() -> Result<(), Box<dyn std::error::Error>>
 {
     let dir = tempfile::tempdir()?;

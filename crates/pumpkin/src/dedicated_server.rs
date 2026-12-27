@@ -50,6 +50,12 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
         let target_format =
             pumpkin_world::chunk::io::converter::RegionFormat::from_config(&target_config);
         let world_dir = exec_dir.join(config.basic.get_world_path());
+        for hook in launch.before_world_conversion {
+            if let Err(err) = hook(&world_dir) {
+                tracing::error!("Could not open world content for conversion: {err}");
+                exit(1);
+            }
+        }
         info!(
             "Converting world at {} to {} format...",
             world_dir.display(),
@@ -114,13 +120,29 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
     }
     print_support_links_and_warning();
 
-    let world_dir = exec_dir.join(config.basic.get_world_path());
+    #[cfg(feature = "wasm-plugins")]
+    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![Arc::new(WasmPluginLoader::new(
+        config.advanced.plugins.verify_signatures,
+    ))];
+    #[cfg(not(feature = "wasm-plugins"))]
+    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = Vec::new();
+
+    for hook in launch.before_worlds_loaded {
+        hook();
+    }
+    let mut advanced_config = config.advanced;
+    for hook in launch.before_world_open {
+        if let Err(err) = hook(&config.basic.get_world_path(), &mut advanced_config) {
+            tracing::error!("Could not open world content: {err}");
+            exit(1);
+        }
+    }
     if options.force_upgrade {
-        let anvil_cfg = match &config.advanced.world.chunk {
+        let anvil_cfg = match &advanced_config.world.chunk {
             pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
             _ => pumpkin_config::chunk::AnvilChunkConfig::default(),
         };
-        let upgrade_dir = world_dir.clone();
+        let upgrade_dir = exec_dir.join(config.basic.get_world_path());
         info!("Forcing world upgrade for {}...", upgrade_dir.display());
         let upgrade_started = Instant::now();
         match tokio::task::spawn_blocking(move || {
@@ -147,23 +169,6 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
         }
     }
 
-    #[cfg(feature = "wasm-plugins")]
-    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![Arc::new(WasmPluginLoader::new(
-        config.advanced.plugins.verify_signatures,
-    ))];
-    #[cfg(not(feature = "wasm-plugins"))]
-    let plugin_loaders: Vec<Arc<dyn PluginLoader>> = Vec::new();
-
-    for hook in launch.before_worlds_loaded {
-        hook();
-    }
-    let mut advanced_config = config.advanced;
-    for hook in launch.before_world_open {
-        if let Err(err) = hook(&config.basic.get_world_path(), &mut advanced_config) {
-            tracing::error!("Could not open world content: {err}");
-            exit(1);
-        }
-    }
     let pumpkin_server = PumpkinServer::new(
         config.basic,
         advanced_config,
