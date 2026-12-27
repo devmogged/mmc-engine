@@ -23,7 +23,10 @@ pub struct RevengeGoal {
     timestamp: i32,
     target_predicate: TargetPredicate,
     ignore_damage_from: Option<EntityTypeFilter>,
+    ignore_damage_family: Option<FamilyFilter>,
     alert_others: bool,
+    alert_when: Option<MobFilter>,
+    alert_same_owner: bool,
     ignore_alert: Option<EntityTypeFilter>,
     alert_only: Option<MobFilter>,
     alert_family: Option<FamilyFilter>,
@@ -44,7 +47,10 @@ impl RevengeGoal {
             timestamp: 0,
             target_predicate,
             ignore_damage_from: None,
+            ignore_damage_family: None,
             alert_others: false,
+            alert_when: None,
+            alert_same_owner: false,
             ignore_alert: None,
             alert_only: None,
             alert_family: None,
@@ -92,6 +98,29 @@ impl RevengeGoal {
         self
     }
 
+    /// Native HurtByTarget for an exact logical animal family. Every age retains its own
+    /// grudge, but only a juvenile alerts idle same-owner family members.
+    #[must_use]
+    pub fn defending_juveniles(
+        mut self,
+        family: impl Fn(&dyn EntityBase) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let family = Arc::new(family);
+        let ignored = Arc::clone(&family);
+        self.ignore_damage_family = Some(Box::new(move |candidate| ignored(candidate)));
+        self.alert_family = Some(Box::new(move |candidate| family(candidate)));
+        self.alert_others = true;
+        self.alert_when = Some(|mob| {
+            if mob.has_logical_breeding() {
+                mob.get_entity().age.load(std::sync::atomic::Ordering::Relaxed) < 0
+            } else {
+                mob.as_ageable().is_some_and(|ageable| ageable.get_age() < 0)
+            }
+        });
+        self.alert_same_owner = true;
+        self
+    }
+
     /// While `filter` holds for the mob, being hurt only raises the alarm: the mob alerts
     /// others, then drops the grudge itself.
     #[must_use]
@@ -131,7 +160,9 @@ impl RevengeGoal {
             if other_mob.get_mob_entity().get_target().is_some() {
                 continue;
             }
-            if mob.as_tamable().is_some() && mob.get_owner_uuid() != other_mob.get_owner_uuid() {
+            if (self.alert_same_owner || mob.as_tamable().is_some())
+                && mob.get_owner_uuid() != other_mob.get_owner_uuid()
+            {
                 continue;
             }
             if other.is_allied_to(attacker.as_ref()) {
@@ -179,6 +210,10 @@ impl Goal for RevengeGoal {
         if self
             .ignore_damage_from
             .is_some_and(|filter| filter(attacker.get_entity().entity_type))
+            || self
+                .ignore_damage_family
+                .as_ref()
+                .is_some_and(|filter| filter(attacker.as_ref()))
         {
             return false;
         }
@@ -215,7 +250,8 @@ impl Goal for RevengeGoal {
         self.track_target_goal.max_time_without_visibility = 300;
 
         let alarm = self.alarm_when.is_some_and(|filter| filter(mob));
-        if (self.alert_others || alarm)
+        let alert = self.alert_others && self.alert_when.is_none_or(|filter| filter(mob));
+        if (alert || alarm)
             && let Some(attacker) = target
             // A logical filter may veto a friendly attacker. Do not relay
             // the alarm before the hurt mob actually accepts that threat.
@@ -255,5 +291,27 @@ impl Goal for RevengeGoal {
             reach.links.push(target.get_entity().entity_id);
         }
         Some(reach)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RevengeGoal;
+
+    #[test]
+    fn juvenile_defense_does_not_modify_ordinary_revenge() {
+        let ordinary = RevengeGoal::new(true);
+        assert!(!ordinary.alert_others);
+        assert!(ordinary.alert_when.is_none());
+        assert!(!ordinary.alert_same_owner);
+        assert!(ordinary.ignore_damage_family.is_none());
+
+        let family = RevengeGoal::new(true).defending_juveniles(|_| false);
+        assert!(family.alert_others);
+        assert!(family.alert_when.is_some());
+        assert!(family.alert_same_owner);
+        assert!(family.ignore_damage_family.is_some());
+        assert!(family.alert_family.is_some());
+        assert!(family.alarm_when.is_none());
     }
 }
