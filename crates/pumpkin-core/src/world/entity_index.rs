@@ -1511,6 +1511,16 @@ impl EntityIndex {
         self.query_boxes(store, area, |_| true, true)
     }
 
+    /// Like [`Self::query_with_parts`], limited to entity types that pass `matches`.
+    pub(super) fn query_types_with_parts<F: Fn(&'static EntityType) -> bool>(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        matches: F,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        self.query_boxes(store, area, matches, true)
+    }
+
     /// Appends entities intersecting `area` that pass `type_matches` and `entity_filter` into
     /// `out`, checking reach and filtering before cloning `Arc` handles.
     pub(super) fn collect_filtered_with_parts_into(
@@ -1568,7 +1578,7 @@ impl EntityIndex {
         }
         self.with_index(store, |index| {
             let mut slots = CANDIDATE_SLOTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-            index.candidates_into(&area, matches, &mut slots);
+            index.candidates_into(&area, &matches, &mut slots);
             let mut out = Vec::with_capacity(slots.len());
             for &slot in &slots {
                 if let Some(entity) = index.get(slot) {
@@ -1586,13 +1596,10 @@ impl EntityIndex {
                 }
             });
             if include_parts && !index.parts.is_empty() {
-                out.extend(
-                    index
-                        .parts
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|part| part.get_entity().bounding_box.load().intersects(&area)),
-                );
+                out.extend(index.parts.iter().filter_map(Weak::upgrade).filter(|part| {
+                    let entity = part.get_entity();
+                    matches(entity.entity_type) && entity.bounding_box.load().intersects(&area)
+                }));
             }
             out
         })

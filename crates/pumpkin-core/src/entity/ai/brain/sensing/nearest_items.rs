@@ -31,11 +31,12 @@ impl Sensor for NearestItemSensor {
         let entity = tick.mob.get_entity();
         let position = entity.pos.load();
         let mut wanted = Vec::new();
-        for candidate in tick.world.get_entities_at_box(
+        for candidate in tick.world.get_entities_of_type_at_box(
             &entity
                 .bounding_box
                 .load()
                 .expand(XZ_RANGE, Y_RANGE, XZ_RANGE),
+            |ty| ty.id == pumpkin_data::entity::EntityType::ITEM.id,
         ) {
             let Some(item) = candidate.cast_any().downcast_ref::<ItemEntity>() else {
                 continue;

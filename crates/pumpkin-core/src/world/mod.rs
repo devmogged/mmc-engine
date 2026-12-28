@@ -10198,6 +10198,24 @@ impl World {
         }
     }
 
+    /// Visits non-player entities intersecting `aabb` whose type passes `type_matches` in list order.
+    pub fn visit_entities_of_type_at_box(
+        &self,
+        aabb: &BoundingBox,
+        type_matches: impl Fn(&'static EntityType) -> bool,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        for entity in self
+            .entity_index
+            .query_types_with_parts(&self.entities, *aabb, type_matches)
+        {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+            if visit(entity).is_break() {
+                break;
+            }
+        }
+    }
+
     /// Multipart bounds are combat geometry only; keep them out of the physical entity index.
     pub fn track_multipart_entity(&self, id: i32, active: bool) {
         if active {

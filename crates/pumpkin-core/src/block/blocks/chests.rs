@@ -8,7 +8,7 @@ use crate::block::entities::jukebox::JukeboxBlockEntity;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
-use pumpkin_data::entity::EntityPose;
+use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
@@ -1005,12 +1005,15 @@ fn has_block_on_top(world: &World, block_pos: &BlockPos) -> bool {
 
 fn is_cat_sitting_on_chest(world: &World, block_pos: &BlockPos) -> bool {
     let search_box = BoundingBox::from_block(&block_pos.up());
-    world.get_entities_at_box(&search_box).iter().any(|entity| {
-        entity
-            .cast_any()
-            .downcast_ref::<CatEntity>()
-            .is_some_and(TamableAnimal::is_in_sitting_pose)
-    })
+    world
+        .get_entities_of_type_at_box(&search_box, |ty| ty.id == EntityType::CAT.id)
+        .iter()
+        .any(|entity| {
+            entity
+                .cast_any()
+                .downcast_ref::<CatEntity>()
+                .is_some_and(TamableAnimal::is_in_sitting_pose)
+        })
 }
 
 trait ChestTypeExt {

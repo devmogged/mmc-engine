@@ -62,16 +62,13 @@ impl Goal for OfferFlowerGoal {
 
         let position = entity.pos.load();
         let nearest = world
-            .get_entities_at_box(&Self::golem_bounding_box(mob))
+            .get_entities_of_type_at_box(&Self::golem_bounding_box(mob), |ty| {
+                ty.has_tag(&tag::EntityType::MINECRAFT_CANDIDATE_FOR_IRON_GOLEM_GIFT)
+            })
             .into_iter()
             .filter(|candidate| {
-                candidate
-                    .get_entity()
-                    .entity_type
-                    .has_tag(&tag::EntityType::MINECRAFT_CANDIDATE_FOR_IRON_GOLEM_GIFT)
-                    && self
-                        .offer_targeting
-                        .test(&world, Some(mob), candidate.as_ref())
+                self.offer_targeting
+                    .test(&world, Some(mob), candidate.as_ref())
             })
             .min_by(|a, b| {
                 let distance = |entity: &dyn EntityBase| {

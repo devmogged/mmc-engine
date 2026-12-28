@@ -398,20 +398,76 @@ impl PathfindingContext {
         let max = bb.max_block_pos();
         let mut collided = false;
 
-        for pos in BlockPos::iterate(min, max) {
-            let state = self.world.get_block_state(&pos);
-            if state.is_air() {
-                continue;
-            }
-            for shape in state.get_block_collision_shapes_at(&pos) {
-                let world_shape = shape.at_pos(pos);
-                if world_shape.intersects(bb) {
-                    collided = true;
+        let min_cx = min.0.x >> 4;
+        let min_cz = min.0.z >> 4;
+        if min_cx == (max.0.x >> 4)
+            && min_cz == (max.0.z >> 4)
+            && World::is_valid_horizontally(min)
+            && World::is_valid_horizontally(max)
+        {
+            let chunk_coord = Vector2::new(min_cx, min_cz);
+            let min_build_y = self.world.get_bottom_y();
+            let top_build_y = self.world.get_top_y();
+            collided = self
+                .world
+                .with_cached_chunk(&chunk_coord, |chunk| {
+                    let sections = chunk
+                        .section
+                        .block_sections
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let chunk_min_y = chunk.section.min_y;
+                    let y_lo = min.0.y.max(min_build_y);
+                    let y_hi = max.0.y.min(top_build_y);
+                    for y in y_lo..=y_hi {
+                        let rel = y - chunk_min_y;
+                        if rel < 0 {
+                            continue;
+                        }
+                        let rel_y = rel as usize;
+                        let Some(section) = sections.get(rel_y >> 4) else {
+                            continue;
+                        };
+                        if section.non_air_block_count() == 0 {
+                            continue;
+                        }
+                        let ly = rel_y & 15;
+                        for x in min.0.x..=max.0.x {
+                            let lx = (x & 15) as usize;
+                            for z in min.0.z..=max.0.z {
+                                let lz = (z & 15) as usize;
+                                let state = BlockState::from_id(section.get(lx, ly, lz));
+                                if state.is_air() {
+                                    continue;
+                                }
+                                let pos = BlockPos::new(x, y, z);
+                                for shape in state.get_block_collision_shapes_at(&pos) {
+                                    if shape.at_pos(pos).intersects(bb) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    false
+                })
+                .unwrap_or(false);
+        } else {
+            for pos in BlockPos::iterate(min, max) {
+                let state = self.world.get_block_state(&pos);
+                if state.is_air() {
+                    continue;
+                }
+                for shape in state.get_block_collision_shapes_at(&pos) {
+                    let world_shape = shape.at_pos(pos);
+                    if world_shape.intersects(bb) {
+                        collided = true;
+                        break;
+                    }
+                }
+                if collided {
                     break;
                 }
-            }
-            if collided {
-                break;
             }
         }
 

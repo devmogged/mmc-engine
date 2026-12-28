@@ -14,6 +14,7 @@ use crate::world::World;
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, FacingHopper, HopperLikeProperties,
 };
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
@@ -532,11 +533,13 @@ impl HopperBlockEntity {
         if !world.has_entities_in_box(&search_box) {
             return None;
         }
-        let candidates: Vec<Arc<dyn EntityBase>> = world
-            .get_entities_at_box(&search_box)
-            .into_iter()
-            .filter(|entity| entity.get_entity().is_alive() && entity.has_container_inventory())
-            .collect();
+        let mut candidates = world.get_entities_of_type_at_box(&search_box, |ty| {
+            ty.id == EntityType::CHEST_MINECART.id
+                || ty.id == EntityType::HOPPER_MINECART.id
+                || crate::entity::vehicle::boat::is_chest_boat(ty)
+        });
+        candidates
+            .retain(|entity| entity.get_entity().is_alive() && entity.has_container_inventory());
         if candidates.is_empty() {
             return None;
         }
@@ -860,7 +863,8 @@ impl HopperBlockEntity {
             return moved;
         }
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
-            let entities = world.get_entities_at_box(&suck_box);
+            let entities =
+                world.get_entities_of_type_at_box(&suck_box, |ty| ty.id == EntityType::ITEM.id);
             for entity_base in entities {
                 if let Some(item_entity) = entity_base.get_item_entity()
                     && self.pull_item_entity(world, item_entity)
