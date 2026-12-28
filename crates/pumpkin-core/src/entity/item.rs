@@ -888,13 +888,13 @@ impl ItemEntity {
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
         let rate = if moved { 2 } else { 40 };
         let tick_count = entity.tick_count.load(Ordering::Relaxed);
-        self.process_age_and_merge_inner(tick_count, rate)
+        self.process_age_and_merge_inner(tick_count, rate, false)
     }
 
-    fn process_age_and_merge_inner(&self, tick_count: i32, rate: i32) -> bool {
+    fn process_age_and_merge_inner(&self, tick_count: i32, rate: i32, resting: bool) -> bool {
         let entity = &self.entity;
 
-        if tick_count % rate == 0 {
+        if tick_count % rate == 0 && !(resting && self.resting_merged.load(Relaxed)) {
             self.merge_with_neighbours();
             if entity.removed.load(Ordering::SeqCst) {
                 return false;
@@ -919,28 +919,32 @@ impl ItemEntity {
             }
             if !world.cancelled_by_plugin(|| {
                 crate::plugin::api::events::entity::item_despawn::ItemDespawnEvent::new(entity_id)
-            }) && let Some(e) = world.get_entity_by_id(entity_id)
+            }) && !entity.is_removed()
             {
                 if let Some(hook) = ITEM_DESTROYED_HOOK.get() {
-                    let original = {
-                        let mut stack = self
-                            .item_stack
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if stack.is_empty() {
-                            None
-                        } else {
-                            let original = stack.clone();
-                            stack.set_count(0);
-                            self.refresh_mergeable_cache(&stack);
-                            Some(original)
+                    if world.get_entity_by_id(entity_id).is_some() {
+                        let original = {
+                            let mut stack = self
+                                .item_stack
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if stack.is_empty() {
+                                None
+                            } else {
+                                let original = stack.clone();
+                                stack.set_count(0);
+                                self.refresh_mergeable_cache(&stack);
+                                Some(original)
+                            }
+                        };
+                        if let Some(original) = original {
+                            hook(&world, &original, None);
                         }
-                    };
-                    if let Some(original) = original {
-                        hook(&world, &original, None);
+                        entity.remove();
                     }
+                } else {
+                    entity.remove();
                 }
-                e.get_entity().remove();
             }
             return false;
         }
@@ -1026,7 +1030,10 @@ impl EntityBase for ItemEntity {
         }
         let entity = &self.entity;
         let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
-        if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
+        if next_tick % 40 == 0
+            && !self.resting_merged.load(Relaxed)
+            && self.mergeable_item_id().is_some()
+        {
             return false;
         }
         let age = self.item_age.load(Relaxed);
@@ -1126,7 +1133,10 @@ impl EntityBase for ItemEntity {
         let world = entity.world.load();
         if let Some(pos) = self.resting_pos(&world) {
             let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
-            let entities = if next_tick % 40 == 0 && self.mergeable_item_id().is_some() {
+            let entities = if next_tick % 40 == 0
+                && !self.resting_merged.load(Relaxed)
+                && self.mergeable_item_id().is_some()
+            {
                 MERGE_DISTANCE
             } else {
                 -1.0
@@ -1265,7 +1275,7 @@ impl EntityBase for ItemEntity {
         if self.resting_block_gen.load(Relaxed) == block_gen && self.can_rest(&world) {
             let tick_count = entity.tick_count.load(Relaxed);
             self.decrement_pickup_delay();
-            let _ = self.process_age_and_merge_inner(tick_count, 40);
+            let _ = self.process_age_and_merge_inner(tick_count, 40, true);
             return;
         }
         if self.resting_block_gen.load(Relaxed) != u64::MAX {
