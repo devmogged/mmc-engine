@@ -1,5 +1,5 @@
 use pumpkin_data::block_properties::WhiteBedLikeProperties as BedProperties;
-use pumpkin_data::entity::EntityPose;
+use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -79,7 +79,9 @@ fn bed_is_occupied(poi_level: &World, poi_pos: BlockPos, body: &dyn Mob) -> bool
 
 fn bed_is_occupied_by_villager(poi_level: &World, poi_pos: BlockPos) -> bool {
     poi_level
-        .get_entities_at_box(&BoundingBox::from_block(&poi_pos))
+        .get_entities_of_type_at_box(&BoundingBox::from_block(&poi_pos), |ty| {
+            ty.id == EntityType::VILLAGER.id
+        })
         .iter()
         .filter_map(|entity| entity.cast_any().downcast_ref::<VillagerEntity>())
         .any(|villager| villager.get_entity().pose.load() == EntityPose::Sleeping)

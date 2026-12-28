@@ -80,10 +80,10 @@ impl BlockBehaviour for ButtonBlock {
                 false
             } else {
                 let aabb = BoundingBox::from_block(args.position);
-                args.world
-                    .get_entities_at_box(&aabb)
-                    .iter()
-                    .any(|e| is_abstract_arrow(e.get_entity().entity_type))
+                !args
+                    .world
+                    .get_entities_of_type_at_box(&aabb, is_abstract_arrow)
+                    .is_empty()
             };
 
             if stay_pressed {

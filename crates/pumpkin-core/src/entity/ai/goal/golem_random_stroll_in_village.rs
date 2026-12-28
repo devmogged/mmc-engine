@@ -49,12 +49,9 @@ fn get_position_towards_villager_who_wants_golem(mob: &dyn Mob) -> Option<Vector
         VILLAGER_SCAN_RADIUS,
         VILLAGER_SCAN_RADIUS,
     );
-    let villagers: Vec<_> = world
-        .get_entities_at_box(&search_box)
-        .into_iter()
-        .filter(|entity| entity.get_entity().entity_type == &EntityType::VILLAGER)
-        .filter(|entity| does_villager_want_golem(entity.as_ref(), game_time))
-        .collect();
+    let mut villagers =
+        world.get_entities_of_type_at_box(&search_box, |ty| ty.id == EntityType::VILLAGER.id);
+    villagers.retain(|entity| does_villager_want_golem(entity.as_ref(), game_time));
     if villagers.is_empty() {
         return None;
     }
