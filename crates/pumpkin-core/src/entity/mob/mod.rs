@@ -4971,10 +4971,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         } else {
             // No current registered profile may inherit the new hydration-only bit.
             // Keep the legacy no-profile treatment of every other carrier override.
-            self.get_mob_entity().carrier_overrides.fetch_and(
-                !carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD,
-                Relaxed,
-            );
+            self.get_mob_entity()
+                .carrier_overrides
+                .fetch_and(!carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD, Relaxed);
         }
         self.get_mob_entity().read_mob_nbt(nbt);
         if let Some(brain) = nbt.get_compound("Brain") {

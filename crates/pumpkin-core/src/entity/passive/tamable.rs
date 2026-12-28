@@ -210,9 +210,10 @@ pub trait TamableAnimal: Animal {
         self.set_owner(owner);
         if owner.is_some() || nbt.get_bool("IsTame").unwrap_or(false) {
             self.set_tame_flag(true);
-        } else if self.get_mob_entity().carrier_behavior_disabled(
-            carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD,
-        ) && self.get_entity().entity_type == &EntityType::WOLF
+        } else if self
+            .get_mob_entity()
+            .carrier_behavior_disabled(carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD)
+            && self.get_entity().entity_type == &EntityType::WOLF
             && crate::entity::named_entity::type_name(self.get_entity()).is_some()
         {
             // Saved logical attributes and health were restored before this step.

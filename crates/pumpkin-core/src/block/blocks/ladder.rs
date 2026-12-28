@@ -121,7 +121,8 @@ impl BlockBehaviour for LadderBlock {
         if managed && freestanding_enabled(args.block) && args.direction == BlockDirection::Up {
             // Registered freestanding ladders deliberately lose upper support
             // one scheduled tick at a time, rather than an instant chain erase.
-            args.world.schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
+            args.world
+                .schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
             return args.state_id;
         }
         if (support == args.direction || (!managed && args.block != &Block::LADDER))
@@ -157,7 +158,8 @@ impl BlockBehaviour for LadderBlock {
             props.facing.to_block_direction().opposite(),
             actual,
         ) {
-            args.world.break_block(args.position, None, BlockFlags::NOTIFY_ALL);
+            args.world
+                .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
         }
     }
 }
