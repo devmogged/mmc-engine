@@ -480,6 +480,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:place_feature_rejects_invalid_position" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/place_feature_rejects_invalid_position.json"
         )),
+        "pumpkin:place_structure_rejects_invalid_position" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/place_structure_rejects_invalid_position.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
