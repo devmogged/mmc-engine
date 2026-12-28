@@ -246,6 +246,13 @@ pub trait BlockBehaviour: Send + Sync {
         block.bounce_restitution
     }
 
+    /// An explicitly registered legacy vertical rebound coefficient. None
+    /// leaves vanilla restitution (including its partial-tick compensation) in
+    /// control. Only a downward vertical collision may use this override.
+    fn legacy_landing_restitution(&self, _block: &Block, _living: bool) -> Option<f64> {
+        None
+    }
+
     /// Vanilla `PistonStructureResolver.isSticky`: pulls its neighbours along when moved.
     fn is_sticky(&self) -> bool {
         false
