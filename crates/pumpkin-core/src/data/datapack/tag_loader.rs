@@ -488,3 +488,41 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
         }
     }
 }
+
+#[cfg(test)]
+mod fall_damage_entity_tag_tests {
+    use super::*;
+
+    #[test]
+    fn fall_damage_tag_loads_named_entities_and_keeps_generated_vanilla_members()
+    -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        // Both actual supported resource layouts contribute to the same
+        // current registry tag. Use names that are not vanilla wire carriers.
+        for (category, member) in [
+            ("entity_type", "fixture:fall_safe"),
+            ("entity_types", "fixture:other_fall_safe"),
+        ] {
+            let directory = temp.path().join(category);
+            fs::create_dir_all(&directory)?;
+            fs::write(
+                directory.join("fall_damage_immune.json"),
+                serde_json::json!({"replace": false, "values": [member]}).to_string(),
+            )?;
+        }
+        let mut tags: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
+        load_tags_from_dir("minecraft", temp.path(), &mut tags);
+        let name = "minecraft:fall_damage_immune";
+        let member = |kind: &str| {
+            entity_type_member(tags.get("entity_type"), name, kind, 0, &mut HashMap::new())
+        };
+        assert!(member("fixture:fall_safe"));
+        assert!(member("fixture:other_fall_safe"));
+        assert!(!member("fixture:untagged"));
+        let vanilla = pumpkin_data::tag::get_tag_values(RegistryKey::EntityType, name)
+            .ok_or_else(|| std::io::Error::other("missing generated fall-damage tag"))?;
+        assert!(!vanilla.is_empty());
+        assert!(vanilla.iter().all(|kind| member(kind)));
+        Ok(())
+    }
+}

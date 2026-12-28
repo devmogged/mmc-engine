@@ -2975,9 +2975,7 @@ impl LivingEntity {
     }
 
     pub fn is_immune_to_fall_damage(&self) -> bool {
-        self.entity
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
+        self.entity.is_fall_damage_immune()
     }
 
     pub(crate) fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {

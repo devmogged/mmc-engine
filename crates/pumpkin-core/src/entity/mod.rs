@@ -6000,6 +6000,12 @@ impl Entity {
         named_entity::environmental_tag(self, &tag::EntityType::MINECRAFT_IMMUNE_TO_FREEZING)
     }
 
+    /// Registered living carriers use their logical fall-damage tag, not
+    /// the borrowed vanilla type. This does not suppress landing events.
+    pub(crate) fn is_fall_damage_immune(&self) -> bool {
+        named_entity::environmental_tag(self, &tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
+    }
+
     /// Mirrors vanilla `LivingEntity#canFreeze`: spectators and entities wearing
     /// freeze-immune wearables (e.g. leather armor) cannot freeze.
     pub fn can_freeze(&self, caller: &dyn EntityBase) -> bool {
@@ -7024,9 +7030,7 @@ impl Entity {
             || (self.invulnerable.load(Ordering::Relaxed) && !bypasses && !creative_cause)
             || (damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE) && self.is_fire_immune())
             || (damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FALL)
-                && self
-                    .entity_type
-                    .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE))
+                && self.is_fall_damage_immune())
             // Plugin immunities, which never block damage that bypasses invulnerability.
             || (!bypasses
                 && self.cold().is_some_and(|cold| {
@@ -8485,10 +8489,7 @@ impl Entity {
         damage_modifier: f32,
         damage_type: DamageType,
     ) -> bool {
-        if !self
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
-        {
+        if !self.is_fall_damage_immune() {
             self.propagate_fall_to_passengers(fall_distance, damage_modifier, damage_type);
         }
         false
