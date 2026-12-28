@@ -118,6 +118,18 @@ pub fn restitute_movement_after_collisions(
             (0.0, 1.0)
         };
         after.y = (gravity_compensation - current.y) * effective_drag * restitution;
+
+        // Keep the current vanilla collision/event admission and horizontal
+        // restitution. A content block with an explicit legacy registration
+        // owns only the final Y reflection on a downward contact.
+        if vertical_collision_below {
+            let legacy = base
+                .world
+                .load()
+                .block_registry
+                .legacy_landing_restitution(effect_block, entity.get_living_entity().is_some());
+            after.y = legacy_landing_velocity(current.y, after.y, suppressing_bounce, legacy);
+        }
     }
 
     if bounced {
@@ -139,5 +151,81 @@ pub fn restitute_movement_after_collisions(
     // without vertical speed into a ceiling divides by zero above.
     if after.y.is_finite() {
         base.velocity.store(after);
+    }
+}
+
+// The old registered block callback directly reflected the incoming motion,
+// rather than the fraction-adjusted vanilla motion of the current release.
+fn legacy_landing_velocity(
+    incoming: f64,
+    vanilla: f64,
+    suppressing: bool,
+    restitution: Option<f64>,
+) -> f64 {
+    let Some(restitution) = restitution else {
+        return vanilla;
+    };
+    if suppressing {
+        0.0
+    } else if incoming < 0.0 {
+        -incoming * restitution
+    } else {
+        incoming
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_legacy_landing_reflects_exact_incoming_motion_only() {
+        let living = f64::from(0.66f32);
+        let nonliving = living * 0.8;
+        let incoming = -0.651_708_834_162_617_3;
+        let vanilla = 0.363_197_859_652_138_7 / f64::from(0.98f32) + 0.08;
+        let reflected = legacy_landing_velocity(incoming, vanilla, false, Some(living));
+        assert_eq!(reflected.to_bits(), (-incoming * living).to_bits());
+        assert_eq!(
+            ((reflected - 0.08) * f64::from(0.98f32)).to_bits(),
+            0.343_125_297_364_449f64.to_bits()
+        );
+
+        let item_incoming = -0.461_955_221_479_791_75;
+        let item = legacy_landing_velocity(item_incoming, 0.25, false, Some(nonliving));
+        assert_eq!(item.to_bits(), (-item_incoming * nonliving).to_bits());
+        assert_eq!(
+            (item * 0.98).to_bits(),
+            0.239_034_119_300_865_57f64.to_bits()
+        );
+
+        // Explicit legacy bounces had no vanilla gravity threshold.
+        assert_eq!(legacy_landing_velocity(-0.01, 0.0, false, Some(0.6)), 0.006);
+        assert_eq!(
+            legacy_landing_velocity(incoming, vanilla, true, Some(living)),
+            0.0
+        );
+        assert_eq!(
+            legacy_landing_velocity(0.01, vanilla, false, Some(living)),
+            0.01
+        );
+        assert_eq!(
+            legacy_landing_velocity(0.01, vanilla, true, Some(living)),
+            0.0
+        );
+        assert_eq!(
+            legacy_landing_velocity(incoming, vanilla, false, Some(0.0)),
+            0.0
+        );
+
+        // Without an explicit registration, preserve the entire vanilla result.
+        assert_eq!(
+            legacy_landing_velocity(incoming, vanilla, false, None),
+            vanilla
+        );
+        assert_eq!(
+            legacy_landing_velocity(incoming, vanilla, true, None),
+            vanilla
+        );
     }
 }

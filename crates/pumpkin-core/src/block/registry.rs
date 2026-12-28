@@ -2343,6 +2343,13 @@ impl BlockRegistry {
             })
     }
 
+    /// Only an explicit native block policy can replace the final vertical
+    /// restitution. Vanilla/unregistered blocks keep their ordinary result.
+    pub fn legacy_landing_restitution(&self, block: &Block, living: bool) -> Option<f64> {
+        self.get_pumpkin_block(block.id)
+            .and_then(|pumpkin_block| pumpkin_block.legacy_landing_restitution(block, living))
+    }
+
     pub fn attack(
         &self,
         world: &Arc<World>,
