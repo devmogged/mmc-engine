@@ -3182,10 +3182,27 @@ impl LivingEntity {
         }
         let mut own_team: Option<Option<crate::world::scoreboard::TeamCollisionInfo>> = None;
 
-        let pushable: Vec<Arc<dyn EntityBase>> = world
-            .get_all_at_box(&entity_bb)
-            .into_iter()
-            .filter(|entity| {
+        thread_local! {
+            static PUSHABLE_SCRATCH: std::cell::RefCell<Vec<Arc<dyn EntityBase>>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        const MAX_RETAINED_PUSHABLE: usize = 64;
+
+        let mut pushable = PUSHABLE_SCRATCH.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        pushable.clear();
+        world.collect_all_at_box_filtered_into(
+            &entity_bb,
+            |ty| {
+                const SKIP_IDS: [u16; 5] = [
+                    EntityType::ITEM.id,
+                    EntityType::EXPERIENCE_ORB.id,
+                    EntityType::BLOCK_DISPLAY.id,
+                    EntityType::ITEM_DISPLAY.id,
+                    EntityType::TEXT_DISPLAY.id,
+                ];
+                !SKIP_IDS.contains(&ty.id)
+            },
+            |entity| {
                 let entity_ref = entity.get_entity();
                 if entity_ref.entity_id == self.entity.entity_id
                     || entity.is_spectator()
@@ -3199,10 +3216,17 @@ impl LivingEntity {
                     own.as_ref(),
                     entity.get_team_collision_info().as_ref(),
                 )
-            })
-            .collect();
+            },
+            &mut pushable,
+        );
 
         if pushable.is_empty() {
+            PUSHABLE_SCRATCH.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.capacity() < pushable.capacity() {
+                    *slot = pushable;
+                }
+            });
             return;
         }
 
@@ -3224,14 +3248,24 @@ impl LivingEntity {
             }
         }
 
-        for entity in pushable {
+        for entity in &pushable {
             if let Some(mob) = mob {
-                mob.do_push(&entity);
+                mob.do_push(entity);
             }
             if mob.is_none_or(|mob| mob.can_push_entity(entity.as_ref())) {
                 entity.push(dyn_self);
             }
         }
+        pushable.clear();
+        if pushable.capacity() > MAX_RETAINED_PUSHABLE {
+            pushable.shrink_to(MAX_RETAINED_PUSHABLE);
+        }
+        PUSHABLE_SCRATCH.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.capacity() < pushable.capacity() {
+                *slot = pushable;
+            }
+        });
     }
 
     /// Vanilla `LivingEntity.travel`, without gliding yet. Returns the horizontal friction.

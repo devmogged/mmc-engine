@@ -561,6 +561,11 @@ fn flow_event_allows(
     expected: BlockStateId,
     result: BlockStateId,
 ) -> bool {
+    if !world.has_block_event_handlers::<
+        crate::plugin::api::events::block::block_from_to::BlockFromToEvent,
+    >() {
+        return Block::from_state_id(world.get_block_state_id(pos)) == expected.to_block();
+    }
     // TODO: pass the source position as `from`, not the target.
     let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
         world.clone(),
