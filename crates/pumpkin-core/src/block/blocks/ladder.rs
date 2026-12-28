@@ -1,16 +1,18 @@
 use crate::block::{
     BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
+    OnScheduledTickArgs,
 };
 use crate::entity::EntityBase;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{BlockProperties, Facing, LadderLikeProperties};
 use pumpkin_data::fluid::Fluid;
-use pumpkin_data::{Block, BlockDirection, FacingExt, HorizontalFacingExt};
+use pumpkin_data::tag::RegistryKey;
+use pumpkin_data::{Block, BlockDirection, FacingExt, HorizontalFacingExt, tag_overlay};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
-use pumpkin_world::world::BlockAccessor;
+use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 #[pumpkin_block("minecraft:ladder")]
 pub struct LadderBlock;
@@ -115,7 +117,14 @@ impl BlockBehaviour for LadderBlock {
             return args.state_id;
         };
         let support = props.facing.to_block_direction().opposite();
-        if (support == args.direction || args.block != &Block::LADDER)
+        let managed = freestanding_member(args.block);
+        if managed && freestanding_enabled(args.block) && args.direction == BlockDirection::Up {
+            // Registered freestanding ladders deliberately lose upper support
+            // one scheduled tick at a time, rather than an instant chain erase.
+            args.world.schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
+            return args.state_id;
+        }
+        if (support == args.direction || (!managed && args.block != &Block::LADDER))
             && !can_place_ladder_at(args.world, args.position, support, args.block)
         {
             return BlockStateId::AIR;
@@ -130,6 +139,27 @@ impl BlockBehaviour for LadderBlock {
         }
         args.state_id
     }
+
+    fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
+        if !freestanding_member(args.block) || !freestanding_enabled(args.block) {
+            return;
+        }
+        let (actual, state) = args.world.get_block_and_state_id(args.position);
+        if actual != args.block {
+            return;
+        }
+        let Some(props) = ladder_properties(actual, state) else {
+            return;
+        };
+        if !can_place_ladder_at(
+            args.world.as_ref(),
+            args.position,
+            props.facing.to_block_direction().opposite(),
+            actual,
+        ) {
+            args.world.break_block(args.position, None, BlockFlags::NOTIFY_ALL);
+        }
+    }
 }
 
 #[must_use]
@@ -143,17 +173,48 @@ pub const fn horizontal_facing_from_offset(offset: Vector3<i32>) -> Option<Block
     }
 }
 
+// Two explicit datapack tags: the membership opts a ladder into ordinary
+// or enabled mixed-group support; the active tag enables the feature. No
+// registered ladder from an unrelated pack changes by default.
+fn freestanding_member(block: &Block) -> bool {
+    tag_overlay::contains_static(
+        RegistryKey::Block,
+        block.id.as_u16(),
+        "moddedmc:freestanding_ladder_members",
+    )
+}
+
+fn freestanding_enabled(block: &Block) -> bool {
+    tag_overlay::contains_static(
+        RegistryKey::Block,
+        block.id.as_u16(),
+        "moddedmc:freestanding_ladders",
+    )
+}
+
 fn can_place_ladder_at(
     block_accessor: &dyn BlockAccessor,
     block_pos: &BlockPos,
     support: BlockDirection,
     block: &Block,
 ) -> bool {
-    if block_accessor
-        .get_block_state(&block_pos.offset(support.to_offset()))
-        .is_side_solid(support.opposite())
+    let managed = freestanding_member(block);
+    let (backing, backing_state) =
+        block_accessor.get_block_and_state(&block_pos.offset(support.to_offset()));
+    if backing_state.is_side_solid(support.opposite())
+        && (!managed || !freestanding_member(backing))
     {
         return true;
+    }
+    if managed {
+        if !freestanding_enabled(block) {
+            return false;
+        }
+        let (above, state) = block_accessor.get_block_and_state(&block_pos.up());
+        return freestanding_member(above)
+            && freestanding_enabled(above)
+            && ladder_properties(above, state.id)
+                .is_some_and(|props| props.facing.to_block_direction() == support.opposite());
     }
     if block == &Block::LADDER {
         return false;
