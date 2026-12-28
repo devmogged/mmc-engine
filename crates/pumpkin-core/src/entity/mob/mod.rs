@@ -88,6 +88,8 @@ pub mod carrier_behavior {
     pub const LOCAL_REACH: u32 = 1 << 17;
     /// Leave the original Witch carrier's hand to its registered logical actor.
     pub const WITCH_SELF_DRINK: u32 = 1 << 18;
+    /// Inherited checkFallDamage is empty for this registered logical kind.
+    pub const SKIP_LANDING_IMPACT: u32 = 1 << 20;
 }
 
 pub struct EmbeddedMobProfile {

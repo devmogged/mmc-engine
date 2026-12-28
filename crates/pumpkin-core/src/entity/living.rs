@@ -3724,10 +3724,12 @@ impl LivingEntity {
     }
 
     pub fn fall(&self, caller: &dyn EntityBase, height_difference: f64, ground: bool) {
-        if caller
-            .get_mob()
-            .is_some_and(|mob| !mob.should_check_fall_damage())
-        {
+        if caller.get_mob().is_some_and(|mob| {
+            !mob.should_check_fall_damage()
+                || mob
+                    .get_mob_entity()
+                    .carrier_behavior_disabled(carrier_behavior::SKIP_LANDING_IMPACT)
+        }) {
             return;
         }
         if !ground && height_difference >= 0.0 {
@@ -8089,6 +8091,88 @@ mod completed_hand_potion_tests {
         };
         assert!(has_poison(&ordinary));
         assert!(!has_poison(&fixed));
+    }
+}
+
+#[cfg(test)]
+mod landing_impact_tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    // Internal owner seam: use actual native fallOn/health paths in a real loaded
+    // world. The opt-in flag is set directly here, not a fake logical registry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opted_in_early_landing_skip_preserves_tagged_and_ordinary_controls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let origin = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(origin.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.mob_griefing = true;
+            info
+        });
+
+        for (x, kind, opted_in, tagged) in [
+            (5, &EntityType::COW, true, false),
+            (8, &EntityType::COW, false, false),
+            (11, &EntityType::IRON_GOLEM, false, true),
+        ] {
+            let support = BlockPos::new(x, 64, 8);
+            world.set_block_state(
+                &support,
+                Block::FARMLAND.default_state.id,
+                BlockFlags::FORCE_STATE,
+            );
+            let base = crate::entity::r#type::from_type(
+                kind,
+                Vector3::new(f64::from(x) + 0.5, 64.9375, 8.5),
+                &world,
+                uuid::Uuid::new_v4(),
+            );
+            let mob = base.get_mob().ok_or("fixture mob")?;
+            let living = base.get_living_entity().ok_or("fixture living mob")?;
+            assert!(mob.should_check_fall_damage());
+            assert_eq!(living.is_immune_to_fall_damage(), tagged);
+            if opted_in {
+                mob.get_mob_entity()
+                    .set_carrier_overrides(carrier_behavior::SKIP_LANDING_IMPACT);
+            }
+            let before = living.health.load();
+            living.fall(base.as_ref(), -4.0, false);
+            assert_eq!(
+                base.get_entity().fall_distance.load().to_bits(),
+                (if opted_in { 0.0_f64 } else { 4.0 }).to_bits()
+            );
+            living.fall(base.as_ref(), -1.0, true);
+            assert_eq!(
+                base.get_entity().fall_distance.load().to_bits(),
+                0.0_f64.to_bits()
+            );
+            assert_eq!(
+                world.get_block(&support),
+                if opted_in { &Block::FARMLAND } else { &Block::DIRT }
+            );
+            if opted_in || tagged {
+                assert_eq!(living.health.load().to_bits(), before.to_bits());
+            } else {
+                assert!(living.health.load() < before);
+            }
+            if opted_in {
+                // The early check is not a late causeFallDamage veto.
+                assert!(living.cause_fall_damage(base.as_ref(), 5.0, 1.0, DamageType::FALL));
+                assert!(living.health.load() < before);
+            }
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 }
 
