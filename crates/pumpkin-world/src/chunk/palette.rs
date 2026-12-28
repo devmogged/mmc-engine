@@ -1941,10 +1941,10 @@ impl BlockPalette {
     /// Returns `Some(Some(vanilla_id))` if homogeneous, `Some(None)` after filling
     /// `palette_out` (vanilla u16 IDs, len 2..=256) and `vals_out` (4096 YZX indices),
     /// or `None` when the caller should fall back to `convert_network()`.
-    pub fn decode_for_compact_chunk(
+    pub fn decode_for_compact_chunk_into(
         &self,
         palette_out: &mut Vec<u16>,
-        vals_out: &mut Vec<u16>,
+        vals_out: &mut [u16; Self::VOLUME],
     ) -> Option<Option<u16>> {
         match self {
             Self::Homogeneous(id) => Some(Some(id.vanilla_view().as_u16())),
@@ -1957,7 +1957,6 @@ impl BlockPalette {
                 }
                 palette_out.clear();
                 palette_out.extend(data.entries.iter().map(|&(v, _)| v.vanilla_view().as_u16()));
-                vals_out.resize(Self::VOLUME, 0);
                 match &data.storage {
                     PaletteStorage::Layered(layered) => {
                         let mut flat = [0u8; Self::VOLUME];
@@ -2001,6 +2000,31 @@ impl BlockPalette {
                     PaletteStorage::Dense(_) => unreachable!(),
                 }
                 Some(None)
+            }
+        }
+    }
+
+    /// Direct decode for `compact_chunk` encoding without packing/unpacking `Box<[i64]>`.
+    /// Returns `Some(Some(vanilla_id))` if homogeneous, `Some(None)` after filling
+    /// `palette_out` (vanilla u16 IDs, len 2..=256) and `vals_out` (4096 YZX indices),
+    /// or `None` when the caller should fall back to `convert_network()`.
+    pub fn decode_for_compact_chunk(
+        &self,
+        palette_out: &mut Vec<u16>,
+        vals_out: &mut Vec<u16>,
+    ) -> Option<Option<u16>> {
+        match self {
+            Self::Homogeneous(id) => Some(Some(id.vanilla_view().as_u16())),
+            Self::Heterogeneous(data) => {
+                if data.entries.len() <= 1
+                    || data.entries.len() > 256
+                    || matches!(data.storage, PaletteStorage::Dense(_))
+                {
+                    return None;
+                }
+                vals_out.resize(Self::VOLUME, 0);
+                let arr: &mut [u16; Self::VOLUME] = vals_out.as_mut_slice().try_into().ok()?;
+                self.decode_for_compact_chunk_into(palette_out, arr)
             }
         }
     }
@@ -2376,7 +2400,20 @@ impl SectionBiomePalette {
             },
             Self::Heterogeneous(data) => {
                 let bits_per_entry = encompassing_bits(data.entries.len());
-                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+                let (palette, packed_data) = if let PaletteStorage::Dense(cube) = &data.storage {
+                    let mut lookup = [0u8; 256];
+                    for (idx, &(biome, _)) in data.entries.iter().enumerate() {
+                        lookup[usize::from(biome)] = idx as u8;
+                    }
+                    let flat = cube.as_flattened().as_flattened();
+                    let packed =
+                        Self::pack_by_index(bits_per_entry, (64 / bits_per_entry) as usize, |i| {
+                            lookup[usize::from(flat[i])]
+                        });
+                    (data.entries.iter().map(|&(v, _)| v).collect(), packed)
+                } else {
+                    self.to_palette_and_packed_data(bits_per_entry)
+                };
                 NetworkSerialization {
                     bits_per_entry,
                     palette: NetworkPalette::Indirect(palette),

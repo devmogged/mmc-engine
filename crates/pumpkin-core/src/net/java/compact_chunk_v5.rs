@@ -1654,6 +1654,7 @@ struct V5Scratch {
     op_em_slab: Vec<u8>,
     dedup_seen: FxHashMap<u16, u16>,
     dedup_remap: Vec<u16>,
+    raw_pal: Vec<u16>,
     unique_pal: Vec<u16>,
     mtf: Vec<u16>,
     sec_dict_ids: Vec<usize>,
@@ -1687,6 +1688,7 @@ impl V5Scratch {
             op_em_slab: Vec::with_capacity(64 * 1024),
             dedup_seen: FxHashMap::default(),
             dedup_remap: Vec::with_capacity(64),
+            raw_pal: Vec::with_capacity(64),
             unique_pal: Vec::with_capacity(64),
             mtf: Vec::with_capacity(64),
             sec_dict_ids: Vec::with_capacity(64),
@@ -1833,160 +1835,189 @@ fn encode_compact_chunk_batch_payload_v5_with_scratch(
                     sidecar.push(snapshot);
                 }
 
-                let block_net = block_palette.convert_network();
-                match block_net.palette {
-                    NetworkPalette::Single(registry_id) => {
-                        let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
+                let encode_single = |registry_id: u16,
+                                     s: &mut V5Scratch,
+                                     prev_top: &mut [i16; 256],
+                                     sec_props: &mut Vec<SectionLightProps>|
+                 -> Result<(), WritingError> {
+                    let d = intern_state(&mut s.dict, &mut s.dict_map, registry_id);
+                    s.chunk_headers.write_u8(0)?;
+                    s.chunk_headers.write_var_int(&VarInt(d))?;
+                    prev_top.fill(d as i16);
+                    let (op, em) = state_opacity_and_emission(registry_id);
+                    sec_props.push(SectionLightProps::Uniform { op, em });
+                    Ok(())
+                };
+
+                let encode_indirect_v5 = |s: &mut V5Scratch,
+                                          prev_top: &mut [i16; 256],
+                                          sec_props: &mut Vec<SectionLightProps>|
+                 -> Result<(), WritingError> {
+                    deduplicate_palette(
+                        &s.raw_pal,
+                        &mut s.vals,
+                        &mut s.dedup_seen,
+                        &mut s.dedup_remap,
+                        &mut s.unique_pal,
+                    );
+                    if s.unique_pal.len() == 1 {
+                        let id = s.unique_pal[0];
+                        let d = intern_state(&mut s.dict, &mut s.dict_map, id);
                         s.chunk_headers.write_u8(0)?;
                         s.chunk_headers.write_var_int(&VarInt(d))?;
                         prev_top.fill(d as i16);
-                        let (op, em) = state_opacity_and_emission(registry_id);
+                        let (op, em) = state_opacity_and_emission(id);
                         sec_props.push(SectionLightProps::Uniform { op, em });
-                    }
-                    NetworkPalette::Indirect(palette)
-                        if palette.len() > 1
-                            && palette.len() <= 256
-                            && block_net.bits_per_entry >= 4 =>
-                    {
-                        unpack_longs_i64_into(
-                            &block_net.packed_data,
-                            block_net.bits_per_entry,
-                            &mut s.vals,
-                        );
-                        deduplicate_palette(
-                            &palette,
-                            &mut s.vals,
-                            &mut s.dedup_seen,
-                            &mut s.dedup_remap,
-                            &mut s.unique_pal,
-                        );
-                        if s.unique_pal.len() == 1 {
-                            let id = s.unique_pal[0];
+                    } else {
+                        let bits = ((s.unique_pal.len() - 1).ilog2() as u8 + 1).max(4);
+                        s.chunk_headers.write_u8(1)?;
+                        s.chunk_headers.write_u8(bits)?;
+                        s.chunk_headers
+                            .write_var_int(&VarInt(s.unique_pal.len() as i32))?;
+                        s.sec_dict_ids.clear();
+                        let mut pal_oe = [0u8; 256];
+                        let mut any_em = false;
+                        for (pi, &id) in s.unique_pal.iter().enumerate() {
                             let d = intern_state(&mut s.dict, &mut s.dict_map, id);
-                            s.chunk_headers.write_u8(0)?;
                             s.chunk_headers.write_var_int(&VarInt(d))?;
-                            prev_top.fill(d as i16);
-                            let (op, em) = state_opacity_and_emission(id);
-                            sec_props.push(SectionLightProps::Uniform { op, em });
+                            s.sec_dict_ids.push(d as usize);
+                            let (o, e) = state_opacity_and_emission(id);
+                            pal_oe[pi] = o | (e << 4);
+                            if e != 0 {
+                                any_em = true;
+                            }
+                        }
+                        if s.above_of.len() < s.dict.len() {
+                            s.above_of.resize(s.dict.len(), -1);
+                            s.dict_to_local.resize(s.dict.len(), -1);
+                        }
+                        encode_block_section_v5(
+                            &s.vals,
+                            &s.sec_dict_ids,
+                            prev_top,
+                            &mut s.above_of,
+                            &mut s.dict_to_local,
+                            &mut s.grid,
+                            &mut s.lit_rows,
+                            &mut s.block_models,
+                            &mut s.enc,
+                            &mut s.literal_escapes,
+                            &mut s.mtf,
+                        );
+                        let first_oe = pal_oe[0];
+                        if pal_oe[..s.unique_pal.len()].iter().all(|&x| x == first_oe) {
+                            sec_props.push(SectionLightProps::Uniform {
+                                op: first_oe & 0x0F,
+                                em: first_oe >> 4,
+                            });
                         } else {
-                            let bits = ((s.unique_pal.len() - 1).ilog2() as u8 + 1).max(4);
-                            s.chunk_headers.write_u8(1)?;
-                            s.chunk_headers.write_u8(bits)?;
+                            let offset = s.op_em_slab.len();
+                            s.op_em_slab.reserve(4096);
+                            for &v in &*s.vals {
+                                s.op_em_slab.push(pal_oe[usize::from(v)]);
+                            }
+                            sec_props.push(SectionLightProps::Slab {
+                                offset,
+                                any_emissive: any_em,
+                            });
+                        }
+                    }
+                    Ok(())
+                };
+
+                if let Some(fast) =
+                    block_palette.decode_for_compact_chunk_into(&mut s.raw_pal, &mut s.vals)
+                {
+                    if let Some(registry_id) = fast {
+                        encode_single(registry_id, s, &mut prev_top, &mut sec_props)?;
+                    } else {
+                        encode_indirect_v5(s, &mut prev_top, &mut sec_props)?;
+                    }
+                } else {
+                    let block_net = block_palette.convert_network();
+                    match block_net.palette {
+                        NetworkPalette::Single(registry_id) => {
+                            encode_single(registry_id, s, &mut prev_top, &mut sec_props)?;
+                        }
+                        NetworkPalette::Indirect(palette)
+                            if palette.len() > 1
+                                && palette.len() <= 256
+                                && block_net.bits_per_entry >= 4 =>
+                        {
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
+                            );
+                            s.raw_pal.clear();
+                            s.raw_pal.extend_from_slice(&palette);
+                            encode_indirect_v5(s, &mut prev_top, &mut sec_props)?;
+                        }
+                        NetworkPalette::Indirect(palette) => {
+                            s.chunk_headers.write_u8(2)?;
+                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
                             s.chunk_headers
-                                .write_var_int(&VarInt(s.unique_pal.len() as i32))?;
-                            s.sec_dict_ids.clear();
-                            let mut pal_oe = [0u8; 256];
+                                .write_var_int(&VarInt(palette.len() as i32))?;
+                            for &id in &palette {
+                                s.chunk_headers.write_var_int(&id.into())?;
+                            }
+                            s.chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                s.chunk_headers.write_i64_be(*packed)?;
+                            }
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
+                            );
+                            prev_top.fill(-1);
+                            let offset = s.op_em_slab.len();
+                            s.op_em_slab.reserve(4096);
                             let mut any_em = false;
-                            for (pi, &id) in s.unique_pal.iter().enumerate() {
-                                let d = intern_state(&mut s.dict, &mut s.dict_map, id);
-                                s.chunk_headers.write_var_int(&VarInt(d))?;
-                                s.sec_dict_ids.push(d as usize);
+                            for &v in &*s.vals {
+                                let id = palette.get(usize::from(v)).copied().unwrap_or(0);
                                 let (o, e) = state_opacity_and_emission(id);
-                                pal_oe[pi] = o | (e << 4);
                                 if e != 0 {
                                     any_em = true;
                                 }
+                                s.op_em_slab.push(o | (e << 4));
                             }
-                            if s.above_of.len() < s.dict.len() {
-                                s.above_of.resize(s.dict.len(), -1);
-                                s.dict_to_local.resize(s.dict.len(), -1);
+                            sec_props.push(SectionLightProps::Slab {
+                                offset,
+                                any_emissive: any_em,
+                            });
+                        }
+                        NetworkPalette::Direct => {
+                            s.chunk_headers.write_u8(2)?;
+                            s.chunk_headers.write_u8(block_net.bits_per_entry)?;
+                            s.chunk_headers.write_var_int(&VarInt(0))?;
+                            s.chunk_headers
+                                .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
+                            for packed in &block_net.packed_data {
+                                s.chunk_headers.write_i64_be(*packed)?;
                             }
-                            encode_block_section_v5(
-                                &s.vals,
-                                &s.sec_dict_ids,
-                                &mut prev_top,
-                                &mut s.above_of,
-                                &mut s.dict_to_local,
-                                &mut s.grid,
-                                &mut s.lit_rows,
-                                &mut s.block_models,
-                                &mut s.enc,
-                                &mut s.literal_escapes,
-                                &mut s.mtf,
+                            unpack_longs_i64_into(
+                                &block_net.packed_data,
+                                block_net.bits_per_entry,
+                                &mut s.vals,
                             );
-                            let first_oe = pal_oe[0];
-                            if pal_oe[..s.unique_pal.len()].iter().all(|&x| x == first_oe) {
-                                sec_props.push(SectionLightProps::Uniform {
-                                    op: first_oe & 0x0F,
-                                    em: first_oe >> 4,
-                                });
-                            } else {
-                                let offset = s.op_em_slab.len();
-                                s.op_em_slab.reserve(4096);
-                                for &v in &*s.vals {
-                                    s.op_em_slab.push(pal_oe[usize::from(v)]);
+                            prev_top.fill(-1);
+                            let offset = s.op_em_slab.len();
+                            s.op_em_slab.reserve(4096);
+                            let mut any_em = false;
+                            for &id in &*s.vals {
+                                let (o, e) = state_opacity_and_emission(id);
+                                if e != 0 {
+                                    any_em = true;
                                 }
-                                sec_props.push(SectionLightProps::Slab {
-                                    offset,
-                                    any_emissive: any_em,
-                                });
+                                s.op_em_slab.push(o | (e << 4));
                             }
+                            sec_props.push(SectionLightProps::Slab {
+                                offset,
+                                any_emissive: any_em,
+                            });
                         }
-                    }
-                    NetworkPalette::Indirect(palette) => {
-                        s.chunk_headers.write_u8(2)?;
-                        s.chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        s.chunk_headers
-                            .write_var_int(&VarInt(palette.len() as i32))?;
-                        for &id in &palette {
-                            s.chunk_headers.write_var_int(&id.into())?;
-                        }
-                        s.chunk_headers
-                            .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            s.chunk_headers.write_i64_be(*packed)?;
-                        }
-                        unpack_longs_i64_into(
-                            &block_net.packed_data,
-                            block_net.bits_per_entry,
-                            &mut s.vals,
-                        );
-                        prev_top.fill(-1);
-                        let offset = s.op_em_slab.len();
-                        s.op_em_slab.reserve(4096);
-                        let mut any_em = false;
-                        for &v in &*s.vals {
-                            let id = palette.get(usize::from(v)).copied().unwrap_or(0);
-                            let (o, e) = state_opacity_and_emission(id);
-                            if e != 0 {
-                                any_em = true;
-                            }
-                            s.op_em_slab.push(o | (e << 4));
-                        }
-                        sec_props.push(SectionLightProps::Slab {
-                            offset,
-                            any_emissive: any_em,
-                        });
-                    }
-                    NetworkPalette::Direct => {
-                        s.chunk_headers.write_u8(2)?;
-                        s.chunk_headers.write_u8(block_net.bits_per_entry)?;
-                        s.chunk_headers.write_var_int(&VarInt(0))?;
-                        s.chunk_headers
-                            .write_var_int(&VarInt(block_net.packed_data.len() as i32))?;
-                        for packed in &block_net.packed_data {
-                            s.chunk_headers.write_i64_be(*packed)?;
-                        }
-                        unpack_longs_i64_into(
-                            &block_net.packed_data,
-                            block_net.bits_per_entry,
-                            &mut s.vals,
-                        );
-                        prev_top.fill(-1);
-                        let offset = s.op_em_slab.len();
-                        s.op_em_slab.reserve(4096);
-                        let mut any_em = false;
-                        for &id in &*s.vals {
-                            let (o, e) = state_opacity_and_emission(id);
-                            if e != 0 {
-                                any_em = true;
-                            }
-                            s.op_em_slab.push(o | (e << 4));
-                        }
-                        sec_props.push(SectionLightProps::Slab {
-                            offset,
-                            any_emissive: any_em,
-                        });
                     }
                 }
 
@@ -2343,5 +2374,47 @@ mod interior_parity_tests {
         assert_eq!(enc_a.finish_slice(), enc_b.finish_slice());
         assert_eq!(esc_a, esc_b);
         assert_eq!(mtf_a, mtf_b);
+    }
+
+    #[test]
+    fn direct_palette_decode_matches_convert_network_for_all_storage_modes() {
+        use pumpkin_world::chunk::palette::BlockPalette;
+
+        // Exercise Homogeneous (1), Packed1 (2), Packed2 (4), Packed4 (12), and Indexed (24)
+        // palettes across both layered and non-layered patterns.
+        for distinct in [1usize, 2, 4, 12, 24] {
+            let mut palette = BlockPalette::default();
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let id = ((x * 7 + y * 13 + z * 3) % distinct) as u16;
+                        if let Some(state) = BlockStateId::new(id) {
+                            palette.set(x, y, z, state);
+                        }
+                    }
+                }
+            }
+
+            let net = palette.convert_network();
+            let mut direct_pal = Vec::new();
+            let mut direct_vals = Box::new([0u16; 4096]);
+            let direct = palette.decode_for_compact_chunk_into(&mut direct_pal, &mut direct_vals);
+
+            match net.palette {
+                NetworkPalette::Single(id) => {
+                    assert_eq!(direct, Some(Some(id)));
+                }
+                NetworkPalette::Indirect(net_pal) => {
+                    assert_eq!(direct, Some(None));
+                    assert_eq!(direct_pal.as_slice(), &*net_pal);
+                    let mut net_vals = Box::new([0u16; 4096]);
+                    unpack_longs_i64_into(&net.packed_data, net.bits_per_entry, &mut net_vals);
+                    assert_eq!(direct_vals, net_vals);
+                }
+                NetworkPalette::Direct => {
+                    assert_eq!(direct, None);
+                }
+            }
+        }
     }
 }

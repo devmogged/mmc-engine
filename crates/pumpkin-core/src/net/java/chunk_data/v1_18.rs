@@ -88,24 +88,29 @@ pub(crate) fn write_chunk_data_with_shapes(
     drop(heightmaps);
 
     {
+        enum BiomeSource<'a> {
+            Zoomed(Box<[pumpkin_world::chunk::palette::SectionBiomePalette]>),
+            Raw(std::sync::RwLockReadGuard<'a, Box<[pumpkin_world::chunk::palette::BiomePalette]>>),
+        }
+
         let mut blocks_and_biomes_buf = Vec::with_capacity(16 * 1024);
-        let block_biomes = (version >= JavaMinecraftVersion::V_26_4).then(|| zoom.sections(chunk));
+        let zoomed_biomes = (version >= JavaMinecraftVersion::V_26_4).then(|| zoom.sections(chunk));
         let block_sections = chunk
             .section
             .block_sections
             .read()
             .map_err(|_| WritingError::Message("block_sections read lock poisoned".into()))?;
-        let biome_sections = chunk
-            .section
-            .biome_sections
-            .read()
-            .map_err(|_| WritingError::Message("biome_sections read lock poisoned".into()))?;
+        let biomes =
+            match zoomed_biomes {
+                Some(sections) => BiomeSource::Zoomed(sections),
+                None => BiomeSource::Raw(chunk.section.biome_sections.read().map_err(|_| {
+                    WritingError::Message("biome_sections read lock poisoned".into())
+                })?),
+            };
 
         let mut zero_bytes_count = 0;
 
-        for (section_index, (block_palette, biome_palette)) in
-            block_sections.iter().zip(biome_sections.iter()).enumerate()
-        {
+        for (section_index, block_palette) in block_sections.iter().enumerate() {
             if let Some(sidecar) = shapes.as_deref_mut()
                 && let Some(snapshot) = logical_shapes::snapshot(
                     pumpkin_util::math::vector3::Vector3::new(
@@ -159,10 +164,10 @@ pub(crate) fn write_chunk_data_with_shapes(
                 }
             }
 
-            let biome_network = block_biomes.as_ref().map_or_else(
-                || biome_palette.convert_network(),
-                |sections| sections[section_index].convert_network(),
-            );
+            let biome_network = match &biomes {
+                BiomeSource::Zoomed(sections) => sections[section_index].convert_network(),
+                BiomeSource::Raw(sections) => sections[section_index].convert_network(),
+            };
             blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
 
             match biome_network.palette {
