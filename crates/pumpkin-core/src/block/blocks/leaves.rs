@@ -1,6 +1,9 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, block_properties::OakLeavesLikeProperties,
-    content::physical_state, tag, tag::Taggable,
+    Block, BlockDirection, BlockState, BlockStateId,
+    block_properties::{BlockProperties, OakLeavesLikeProperties},
+    content::physical_state,
+    tag,
+    tag::Taggable,
 };
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
@@ -103,14 +106,28 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        // The scheduler's earlier block check is not a reservation of this cell.
+        // Do not decode properties from an unloaded or subsequently replaced state.
+        let Some(state_id) = args.world.get_block_state_id_if_loaded(args.position) else {
+            return;
+        };
+        if Block::from_state_id(state_id).id != args.block.id {
+            return;
+        }
         let physical = physical_state(state_id);
+        if !OakLeavesLikeProperties::handles_block_id(physical.to_block_id()) {
+            return;
+        }
         let props = OakLeavesLikeProperties::from_state_id(physical);
         let updated_props = update_distance(&**args.world, args.position, props);
         let new_state_id = leaf_state(args.block, physical, updated_props);
         if new_state_id != state_id {
-            args.world
-                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
+            let _ = args.world.set_block_state_if(
+                args.position,
+                new_state_id,
+                BlockFlags::NOTIFY_ALL,
+                |current| current == state_id,
+            );
         }
     }
 

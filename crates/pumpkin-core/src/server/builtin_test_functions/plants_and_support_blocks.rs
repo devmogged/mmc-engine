@@ -3,11 +3,85 @@ use pumpkin_data::{
     block_properties::{
         AttachFace, GlowLichenLikeProperties, HorizontalFacing, LadderLikeProperties,
         LanternLikeProperties, LeverLikeProperties, OakFenceGateLikeProperties,
-        WallTorchLikeProperties,
+        OakLeavesLikeProperties, WallTorchLikeProperties,
     },
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::math::position::BlockPos;
+
+use crate::{
+    block::{BlockBehaviour, OnScheduledTickArgs, blocks::leaves::LeavesBlock},
+    server::server_test_manager::server_world,
+};
+
+pub(super) async fn test_leaves_stale_scheduled_callback(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let pos = BlockPos::new(2, 2, 2);
+    for neighbor in [
+        pos.north(),
+        pos.south(),
+        pos.east(),
+        pos.west(),
+        pos.up(),
+        pos.down(),
+    ] {
+        test.set_block_default(&neighbor, &Block::AIR).await?;
+    }
+    let world = server_world(&test)?;
+    let absolute = test.absolute_pos(&pos);
+    // Force the stale callback boundary deterministically, without needing a
+    // concurrent scheduler/world mutation or a chunk-unload race.
+    for replacement in [&Block::AIR, &Block::STONE] {
+        test.set_block_default(&pos, replacement).await?;
+        let expected = replacement.default_state.id;
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Expected explicitly loaded replacement state",
+        )?;
+        LeavesBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::OAK_LEAVES,
+            position: &absolute,
+        });
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Stale scheduled leaf callback changed the replacement",
+        )?;
+    }
+
+    for (persistent, waterlogged) in [(true, true), (false, false)] {
+        let props = OakLeavesLikeProperties {
+            distance: 1,
+            persistent,
+            waterlogged,
+        };
+        let initial = props.to_state_id(&Block::OAK_LEAVES);
+        let expected = OakLeavesLikeProperties {
+            distance: 7,
+            ..props
+        }
+        .to_state_id(&Block::OAK_LEAVES);
+        test.set_block(&pos, initial).await?;
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(initial),
+            "Expected exact loaded leaf before its callback",
+        )?;
+        LeavesBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::OAK_LEAVES,
+            position: &absolute,
+        });
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Valid isolated leaf did not update distance while preserving flags",
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
 
 pub(super) async fn test_cactus_breaks_when_solid_block_placed_adjacent(
     test: GameTestContext,

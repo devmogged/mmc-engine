@@ -341,6 +341,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:campfire_waterlogged_extinguishes_lit", walls_stairs_and_shapes::test_campfire_waterlogged_extinguishes_lit);
 
         // plants_and_support_blocks
+        register_test_function("pumpkin:leaves_stale_scheduled_callback", plants_and_support_blocks::test_leaves_stale_scheduled_callback);
         register_test_function("pumpkin:cactus_breaks_when_solid_block_placed_adjacent", plants_and_support_blocks::test_cactus_breaks_when_solid_block_placed_adjacent);
         register_test_function("pumpkin:cactus_breaks_when_sand_below_removed", plants_and_support_blocks::test_cactus_breaks_when_sand_support_removed);
         register_test_function("pumpkin:sugar_cane_breaks_when_water_removed", plants_and_support_blocks::test_sugar_cane_breaks_when_water_removed);
