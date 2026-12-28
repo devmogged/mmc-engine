@@ -28,11 +28,24 @@ const MAX_ENTITY_CELLS: u64 = 64;
 const MAX_ENTITY_CHUNK_COLS: u64 = 16;
 const FINE_CELL_QUERY_LIMIT: u64 = 32;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
+const MULTI_BUCKET_POS: u32 = u32::MAX;
 
 #[inline]
 fn swap_remove_slot(members: &mut Vec<usize>, slot: usize) {
     if let Some(pos) = members.iter().position(|member| *member == slot) {
         members.swap_remove(pos);
+    }
+}
+
+#[inline]
+fn swap_remove_slot_tracked(members: &mut Vec<usize>, slot: usize, single_pos: &mut [u32]) {
+    if let Some(pos) = members.iter().position(|member| *member == slot) {
+        members.swap_remove(pos);
+        if let Some(&moved) = members.get(pos)
+            && single_pos[moved] != MULTI_BUCKET_POS
+        {
+            single_pos[moved] = u32::try_from(pos).unwrap_or(MULTI_BUCKET_POS);
+        }
     }
 }
 
@@ -532,6 +545,14 @@ impl CellRange {
     fn contains(self, cell: Cell) -> bool {
         (0..3).all(|axis| self.min[axis] <= cell[axis] && cell[axis] <= self.max[axis])
     }
+
+    const fn single_cell(self) -> Option<Cell> {
+        if self.min[0] == self.max[0] && self.min[1] == self.max[1] && self.min[2] == self.max[2] {
+            Some(self.min)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -580,6 +601,14 @@ impl ChunkColRange {
             && self.min[1] <= col[1]
             && col[1] <= self.max[1]
     }
+
+    const fn single_col(self) -> Option<ChunkCol> {
+        if self.min[0] == self.max[0] && self.min[1] == self.max[1] {
+            Some(self.min)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -591,6 +620,10 @@ struct Index {
     uuids: FxHashMap<Uuid, usize>,
     ranges: Vec<Option<CellRange>>,
     chunk_ranges: Vec<Option<ChunkColRange>>,
+    /// Position of `slot` within its `cells` bucket when it spans exactly one cell, else `MULTI_BUCKET_POS`.
+    single_cell_pos: Vec<u32>,
+    /// Position of `slot` within its `chunk_cols` bucket when it spans exactly one chunk column, else `MULTI_BUCKET_POS`.
+    single_chunk_pos: Vec<u32>,
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
     types: Vec<&'static EntityType>,
@@ -618,20 +651,7 @@ impl Index {
     }
 
     fn rebuild_from(&mut self, store: &EntityStore) {
-        self.entries.clear();
-        self.live_count = 0;
-        self.slots.clear();
-        self.uuids.clear();
-        self.ranges.clear();
-        self.chunk_ranges.clear();
-        self.cells.clear();
-        self.oversized.clear();
-        self.chunk_cols.clear();
-        self.chunk_oversized.clear();
-        self.types.clear();
-        self.bounds.clear();
-        self.listeners.clear();
-        self.collidables.clear();
+        self.clear_all();
         self.parts.clear();
         self.generation = store.for_each_live_with_generation(|registered| {
             self.push_entity(registered);
@@ -660,52 +680,114 @@ impl Index {
         self.ranges.push(range);
         let chunk_range = Self::entity_chunk_range(&bounds);
         self.chunk_ranges.push(chunk_range);
+        self.single_cell_pos.push(MULTI_BUCKET_POS);
+        self.single_chunk_pos.push(MULTI_BUCKET_POS);
         self.entries.push(Some(Arc::downgrade(registered)));
         self.live_count += 1;
         self.insert(slot, range);
         self.insert_chunk(slot, chunk_range);
     }
 
+    fn remove_from_cells(&mut self, slot: usize, range: Option<CellRange>) {
+        let tracked = std::mem::replace(&mut self.single_cell_pos[slot], MULTI_BUCKET_POS);
+        let Some(range) = range else {
+            swap_remove_slot(&mut self.oversized, slot);
+            return;
+        };
+        if tracked != MULTI_BUCKET_POS
+            && let Some(cell) = range.single_cell()
+        {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = self.cells.entry(cell) {
+                let members = entry.get_mut();
+                let pos = tracked as usize;
+                debug_assert_eq!(members.get(pos).copied(), Some(slot));
+                if members.get(pos).copied() == Some(slot) {
+                    members.swap_remove(pos);
+                    if let Some(&moved) = members.get(pos)
+                        && self.single_cell_pos[moved] != MULTI_BUCKET_POS
+                    {
+                        self.single_cell_pos[moved] = tracked;
+                    }
+                } else {
+                    swap_remove_slot_tracked(members, slot, &mut self.single_cell_pos);
+                }
+                if members.is_empty() {
+                    entry.remove();
+                }
+            }
+            return;
+        }
+        for cell in range.cells() {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = self.cells.entry(cell) {
+                swap_remove_slot_tracked(entry.get_mut(), slot, &mut self.single_cell_pos);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+    }
+
+    fn remove_from_chunks(&mut self, slot: usize, chunk_range: Option<ChunkColRange>) {
+        let tracked = std::mem::replace(&mut self.single_chunk_pos[slot], MULTI_BUCKET_POS);
+        let Some(chunk_range) = chunk_range else {
+            swap_remove_slot(&mut self.chunk_oversized, slot);
+            return;
+        };
+        if tracked != MULTI_BUCKET_POS
+            && let Some(col) = chunk_range.single_col()
+        {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.chunk_cols.entry(col)
+            {
+                let members = entry.get_mut();
+                let pos = tracked as usize;
+                debug_assert_eq!(members.get(pos).copied(), Some(slot));
+                if members.get(pos).copied() == Some(slot) {
+                    members.swap_remove(pos);
+                    if let Some(&moved) = members.get(pos)
+                        && self.single_chunk_pos[moved] != MULTI_BUCKET_POS
+                    {
+                        self.single_chunk_pos[moved] = tracked;
+                    }
+                } else {
+                    swap_remove_slot_tracked(members, slot, &mut self.single_chunk_pos);
+                }
+                if members.is_empty() {
+                    entry.remove();
+                }
+            }
+            return;
+        }
+        for col in chunk_range.cols() {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.chunk_cols.entry(col)
+            {
+                swap_remove_slot_tracked(entry.get_mut(), slot, &mut self.single_chunk_pos);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+    }
+
     fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
         // The parent can still have strong references after it leaves this world.
-        self.parts.retain(|part| {
-            part.upgrade()
-                .is_some_and(|part| part.get_entity().part_of != Some(entity_id))
-        });
+        if !self.parts.is_empty() {
+            self.parts.retain(|part| {
+                part.upgrade()
+                    .is_some_and(|part| part.get_entity().part_of != Some(entity_id))
+            });
+        }
         let Some(slot) = self.slots.remove(&entity_id) else {
             return;
         };
         if self.uuids.get(&entity_uuid) == Some(&slot) {
             self.uuids.remove(&entity_uuid);
         }
-        if let Some(range) = self.ranges[slot].take() {
-            for cell in range.cells() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.cells.entry(cell)
-                {
-                    swap_remove_slot(entry.get_mut(), slot);
-                    if entry.get().is_empty() {
-                        entry.remove();
-                    }
-                }
-            }
-        } else {
-            swap_remove_slot(&mut self.oversized, slot);
-        }
-        if let Some(chunk_range) = self.chunk_ranges[slot].take() {
-            for col in chunk_range.cols() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    self.chunk_cols.entry(col)
-                {
-                    swap_remove_slot(entry.get_mut(), slot);
-                    if entry.get().is_empty() {
-                        entry.remove();
-                    }
-                }
-            }
-        } else {
-            swap_remove_slot(&mut self.chunk_oversized, slot);
-        }
+        let range = self.ranges[slot].take();
+        self.remove_from_cells(slot, range);
+        let chunk_range = self.chunk_ranges[slot].take();
+        self.remove_from_chunks(slot, chunk_range);
         if let Ok(pos) = self.listeners.binary_search(&slot) {
             self.listeners.remove(pos);
         }
@@ -715,18 +797,22 @@ impl Index {
         if self.entries[slot].take().is_some() {
             self.live_count = self.live_count.saturating_sub(1);
         }
-        if self.entries.len() >= 256 && self.live_count * 2 <= self.entries.len() {
+        if self.live_count == 0 {
+            self.clear_all();
+        } else if self.entries.len() >= 256 && self.live_count * 2 <= self.entries.len() {
             self.compact();
         }
     }
 
-    fn compact(&mut self) {
-        let old_entries = std::mem::take(&mut self.entries);
+    fn clear_all(&mut self) {
+        self.entries.clear();
         self.live_count = 0;
         self.slots.clear();
         self.uuids.clear();
         self.ranges.clear();
         self.chunk_ranges.clear();
+        self.single_cell_pos.clear();
+        self.single_chunk_pos.clear();
         self.cells.clear();
         self.oversized.clear();
         self.chunk_cols.clear();
@@ -735,6 +821,11 @@ impl Index {
         self.bounds.clear();
         self.listeners.clear();
         self.collidables.clear();
+    }
+
+    fn compact(&mut self) {
+        let old_entries = std::mem::take(&mut self.entries);
+        self.clear_all();
         for weak in old_entries.into_iter().flatten() {
             if let Some(entity) = weak.upgrade() {
                 self.push_entity(&entity);
@@ -752,20 +843,38 @@ impl Index {
 
     fn insert(&mut self, slot: usize, range: Option<CellRange>) {
         if let Some(range) = range {
-            for cell in range.cells() {
-                self.cells.entry(cell).or_default().push(slot);
+            if let Some(cell) = range.single_cell() {
+                let members = self.cells.entry(cell).or_default();
+                let pos = members.len();
+                members.push(slot);
+                self.single_cell_pos[slot] = u32::try_from(pos).unwrap_or(MULTI_BUCKET_POS);
+            } else {
+                self.single_cell_pos[slot] = MULTI_BUCKET_POS;
+                for cell in range.cells() {
+                    self.cells.entry(cell).or_default().push(slot);
+                }
             }
         } else {
+            self.single_cell_pos[slot] = MULTI_BUCKET_POS;
             self.oversized.push(slot);
         }
     }
 
     fn insert_chunk(&mut self, slot: usize, range: Option<ChunkColRange>) {
         if let Some(range) = range {
-            for col in range.cols() {
-                self.chunk_cols.entry(col).or_default().push(slot);
+            if let Some(col) = range.single_col() {
+                let members = self.chunk_cols.entry(col).or_default();
+                let pos = members.len();
+                members.push(slot);
+                self.single_chunk_pos[slot] = u32::try_from(pos).unwrap_or(MULTI_BUCKET_POS);
+            } else {
+                self.single_chunk_pos[slot] = MULTI_BUCKET_POS;
+                for col in range.cols() {
+                    self.chunk_cols.entry(col).or_default().push(slot);
+                }
             }
         } else {
+            self.single_chunk_pos[slot] = MULTI_BUCKET_POS;
             self.chunk_oversized.push(slot);
         }
     }
@@ -778,40 +887,14 @@ impl Index {
         let next = Self::entity_range(area);
         let previous = self.ranges[slot];
         if previous != next {
-            if let Some(previous) = previous {
-                for cell in previous.cells() {
-                    if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                        self.cells.entry(cell)
-                    {
-                        swap_remove_slot(entry.get_mut(), slot);
-                        if entry.get().is_empty() {
-                            entry.remove();
-                        }
-                    }
-                }
-            } else {
-                swap_remove_slot(&mut self.oversized, slot);
-            }
+            self.remove_from_cells(slot, previous);
             self.ranges[slot] = next;
             self.insert(slot, next);
         }
         let next_chunk = Self::entity_chunk_range(area);
         let prev_chunk = self.chunk_ranges[slot];
         if prev_chunk != next_chunk {
-            if let Some(prev_chunk) = prev_chunk {
-                for col in prev_chunk.cols() {
-                    if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                        self.chunk_cols.entry(col)
-                    {
-                        swap_remove_slot(entry.get_mut(), slot);
-                        if entry.get().is_empty() {
-                            entry.remove();
-                        }
-                    }
-                }
-            } else {
-                swap_remove_slot(&mut self.chunk_oversized, slot);
-            }
+            self.remove_from_chunks(slot, prev_chunk);
             self.chunk_ranges[slot] = next_chunk;
             self.insert_chunk(slot, next_chunk);
         }
@@ -1581,5 +1664,76 @@ impl EntityIndex {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         index.update(entity_id, &area);
         bounds.store(area);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn tracked_swap_remove_preserves_single_bucket_positions() {
+        let mut single_pos = vec![0u32, 1, MULTI_BUCKET_POS, 3, 4];
+        let mut members = vec![0usize, 1, 2, 3, 4];
+
+        // Remove slot 1 (single-bucket) -> slot 4 moves into index 1.
+        swap_remove_slot_tracked(&mut members, 1, &mut single_pos);
+        single_pos[1] = MULTI_BUCKET_POS;
+        assert_eq!(members, vec![0, 4, 2, 3]);
+        assert_eq!(single_pos[4], 1);
+
+        // Remove slot 0 -> slot 3 moves into index 0.
+        swap_remove_slot_tracked(&mut members, 0, &mut single_pos);
+        single_pos[0] = MULTI_BUCKET_POS;
+        assert_eq!(members, vec![3, 4, 2]);
+        assert_eq!(single_pos[3], 0);
+
+        // Remove slot 4 -> multi-bucket slot 2 moves into index 1; its marker stays MULTI_BUCKET_POS.
+        swap_remove_slot_tracked(&mut members, 4, &mut single_pos);
+        single_pos[4] = MULTI_BUCKET_POS;
+        assert_eq!(members, vec![3, 2]);
+        assert_eq!(single_pos[2], MULTI_BUCKET_POS);
+
+        // Remove multi-bucket slot 2 -> leaves only slot 3 at index 0.
+        swap_remove_slot_tracked(&mut members, 2, &mut single_pos);
+        assert_eq!(members, vec![3]);
+        assert_eq!(single_pos[3], 0);
+    }
+
+    #[test]
+    fn single_cell_and_single_col_detect_boundaries() {
+        let inside = BoundingBox::new(
+            Vector3::new(1.0, 64.0, 1.0),
+            Vector3::new(1.25, 64.25, 1.25),
+        );
+        assert_eq!(
+            CellRange::of(&inside).and_then(CellRange::single_cell),
+            Some([0, 16, 0])
+        );
+        assert_eq!(
+            ChunkColRange::of(&inside).and_then(ChunkColRange::single_col),
+            Some([0, 0])
+        );
+
+        let crosses_cell =
+            BoundingBox::new(Vector3::new(3.9, 64.0, 1.0), Vector3::new(4.1, 64.25, 1.25));
+        assert_eq!(
+            CellRange::of(&crosses_cell).and_then(CellRange::single_cell),
+            None
+        );
+        assert_eq!(
+            ChunkColRange::of(&crosses_cell).and_then(ChunkColRange::single_col),
+            Some([0, 0])
+        );
+
+        let crosses_chunk = BoundingBox::new(
+            Vector3::new(15.9, 64.0, 1.0),
+            Vector3::new(16.1, 64.25, 1.25),
+        );
+        assert_eq!(
+            ChunkColRange::of(&crosses_chunk).and_then(ChunkColRange::single_col),
+            None
+        );
     }
 }

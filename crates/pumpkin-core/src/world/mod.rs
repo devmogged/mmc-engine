@@ -12027,6 +12027,8 @@ impl World {
         let base_entity = entity.get_entity();
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().clear_cached_job_site(self);
+            self.unregister_navigating_mob(base_entity.entity_id);
+            self.unregister_game_event_listener(base_entity.entity_id);
         }
         if self.has_multipart_entities.load(Ordering::Acquire)
             && self
@@ -12037,8 +12039,6 @@ impl World {
         {
             self.has_multipart_entities.store(false, Ordering::Release);
         }
-        self.unregister_navigating_mob(base_entity.entity_id);
-        self.unregister_game_event_listener(base_entity.entity_id);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
             vehicle
