@@ -137,7 +137,14 @@ impl Compression {
                 encoder
                     .write_all(uncompressed_data)
                     .map_err(CompressionError::LZ4Error)?;
+                encoder.flush().map_err(CompressionError::LZ4Error)?;
                 drop(encoder);
+
+                // lz4-java-wrc flushes data blocks only. Java's finish() also writes
+                // an empty raw block with the same level and zero lengths and checksum.
+                compressed_data.extend_from_slice(b"LZ4Block");
+                compressed_data.push(0x10 | compression_level as u8);
+                compressed_data.extend_from_slice(&[0; 12]);
                 Ok(compressed_data)
             }
             Self::Custom => Err(CompressionError::UnknownCompression),
@@ -875,4 +882,53 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
         self.to_bytes()
     }
     fn position(&self) -> (i32, i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnvilChunkConfig, AnvilChunkData, Compression};
+    use bytes::{Buf, Bytes};
+
+    #[test]
+    fn lz4_record_includes_java_end_block_in_length() {
+        let nbt = b"\x0a\0\0\0";
+        let chunk = AnvilChunkData::compress(nbt, &AnvilChunkConfig::default()).unwrap();
+        let record = chunk.to_record();
+        let mut input = record.as_slice();
+        let length = input.get_u32() as usize;
+        assert_eq!(length, 1 + 21 + nbt.len() + 21);
+        assert_eq!(input.get_u8(), 4);
+        let payload = &input[..length - 1];
+        assert_eq!(&payload[..9], b"LZ4Block\x16");
+        assert_eq!(&payload[21..25], nbt);
+        assert_eq!(&payload[25..34], b"LZ4Block\x16");
+        assert_eq!(&payload[34..], &[0; 12]);
+    }
+
+    #[test]
+    fn lz4_finishes_once_after_multiple_full_blocks() {
+        let data = vec![42; 2048];
+        let encoded = Compression::LZ4.compress_data(&data, 0).unwrap();
+        let mut blocks = encoded.as_slice();
+        for _ in 0..2 {
+            assert_eq!(&blocks[..9], b"LZ4Block\x20");
+            blocks.advance(9);
+            let size = blocks.get_u32_le() as usize;
+            assert_eq!(blocks.get_u32_le(), 1024);
+            blocks.advance(4 + size);
+        }
+        assert_eq!(&blocks[..9], b"LZ4Block\x10");
+        assert_eq!(&blocks[9..], &[0; 12]);
+        let decoded = Compression::LZ4.decompress_data(&encoded).unwrap();
+        assert_eq!(decoded.as_ref(), data.as_slice());
+    }
+
+    #[test]
+    fn lz4_reads_legacy_unterminated_record() {
+        let record = Bytes::from_static(
+            b"\0\0\0\x19\x04LZ4Block\x16\x03\0\0\0\x03\0\0\0\x52\xe4\x77\x06...",
+        );
+        let chunk = AnvilChunkData::from_bytes(record).unwrap();
+        assert_eq!(chunk.decompress().unwrap().as_ref(), b"...");
+    }
 }
