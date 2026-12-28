@@ -136,17 +136,14 @@ impl ConduitBlockEntity {
     }
 
     fn select_new_target(&self, world: &Arc<World>) -> Option<Arc<dyn EntityBase>> {
-        let candidates: Vec<_> = world
-            .get_entities_at_box(&self.get_destroy_range_aabb())
-            .into_iter()
-            .filter(|candidate| {
-                let entity = candidate.get_entity();
-                candidate.get_living_entity().is_some()
-                    && !entity.is_removed()
-                    && entity.entity_type.is_enemy
-                    && entity.is_in_water_or_rain()
-            })
-            .collect();
+        let mut candidates =
+            world.get_entities_of_type_at_box(&self.get_destroy_range_aabb(), |ty| ty.is_enemy);
+        candidates.retain(|candidate| {
+            let entity = candidate.get_entity();
+            candidate.get_living_entity().is_some()
+                && !entity.is_removed()
+                && entity.is_in_water_or_rain()
+        });
         candidates.choose(&mut rand::rng()).cloned()
     }
 

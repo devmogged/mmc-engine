@@ -48,7 +48,9 @@ impl BeehiveBlock {
         }
 
         let mut rng = rand::rng();
-        for entity in world.get_entities_at_box(&search_box) {
+        for entity in
+            world.get_entities_of_type_at_box(&search_box, |ty| ty.id == EntityType::BEE.id)
+        {
             let Some(mob) = entity.get_mob() else {
                 continue;
             };

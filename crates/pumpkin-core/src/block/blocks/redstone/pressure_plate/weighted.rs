@@ -106,16 +106,27 @@ impl PressurePlate for WeightedPressurePlateBlock {
             150
         };
         let aabb = detection_box_at(pos);
-        let len = world
-            .get_entities_at_box(&aabb)
-            .iter()
-            .filter(|e| !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers())
-            .count()
-            + world
-                .get_players_at_box(&aabb)
-                .iter()
-                .filter(|p| !p.get_entity().is_spectator())
-                .count();
+        let mut len = 0usize;
+        world.visit_players_at_box(&aabb, |p| {
+            if !p.get_entity().is_spectator() {
+                len += 1;
+                if len >= weight {
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+        if len < weight && world.has_entities_in_box(&aabb) {
+            world.visit_entities_at_box(&aabb, |e| {
+                if !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers() {
+                    len += 1;
+                    if len >= weight {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
         signal_strength(len, weight)
     }
 
