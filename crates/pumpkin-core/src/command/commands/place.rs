@@ -296,6 +296,7 @@ impl CommandExecutor for PlaceStructureExecutor {
             let p = context.source.position;
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
+        check_place_position(block_pos)?;
 
         let (_piece_count, placer) = {
             let world_gen = context.world().level.world_gen();
@@ -459,8 +460,8 @@ impl CommandExecutor for PlaceStructureExecutor {
 }
 
 // Use the same broad world-coordinate policy as existing native commands,
-// before a place-feature position reaches synthetic generation arithmetic.
-fn check_place_feature_position(position: BlockPos) -> Result<(), CommandSyntaxError> {
+// before a structure or feature position reaches synthetic generation arithmetic.
+fn check_place_position(position: BlockPos) -> Result<(), CommandSyntaxError> {
     if World::is_valid(position) {
         Ok(())
     } else {
@@ -495,7 +496,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
 
-        check_place_feature_position(block_pos)?;
+        check_place_position(block_pos)?;
 
         let world_gen = context.world().level.world_gen();
         let cx = block_pos.0.x >> 4;
@@ -690,7 +691,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
 
 #[cfg(test)]
 mod tests {
-    use super::check_place_feature_position;
+    use super::check_place_position;
     use pumpkin_util::math::position::BlockPos;
 
     #[test]
@@ -700,7 +701,7 @@ mod tests {
             BlockPos::new(-30_000_000, -20_000_000, -30_000_000),
             BlockPos::new(29_999_999, 19_999_999, 29_999_999),
         ] {
-            assert!(check_place_feature_position(pos).is_ok());
+            assert!(check_place_position(pos).is_ok());
         }
 
         for pos in [
@@ -713,7 +714,7 @@ mod tests {
             BlockPos::new(0, i32::MIN, 0),
             BlockPos::new(0, i32::MAX, 0),
         ] {
-            assert!(check_place_feature_position(pos).is_err());
+            assert!(check_place_position(pos).is_err());
         }
     }
 }
