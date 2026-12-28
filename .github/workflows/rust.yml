@@ -242,7 +242,7 @@ jobs:
             rustup update "${{ env.CI_RUST_TOOLCHAIN_VER }}"
           fi
           rustup default "${{ env.CI_RUST_TOOLCHAIN_VER }}"
-          if [[ "${{ needs.prepare.outputs.affected_packages }}" == *'"pumpkin-wasm-host"'* ]]; then
+          if printf '%s' "$CI_AFFECTED_PACKAGES" | grep -qE 'pumpkin-(plugin-api|wasm-host)'; then
             # The v0.2 guest SDK tests build a fixture component for this target
             rustup target add wasm32-wasip3
           fi
@@ -252,7 +252,8 @@ jobs:
         shell: bash
         run: |
           HOST=$(rustc -vV | awk '/^host:/ {print $2}')
-          GCC_LD="$(rustc --print sysroot)/lib/rustlib/${HOST}/bin/gcc-ld"
+          TOOLCHAIN_BIN="$(rustc --print sysroot)/lib/rustlib/${HOST}/bin"
+          GCC_LD="${TOOLCHAIN_BIN}/gcc-ld"
           if [ "${{ runner.os }}" = "Linux" ]; then
             if [ -x "$GCC_LD/ld.lld" ]; then
               echo "$GCC_LD" >> "$GITHUB_PATH"
@@ -264,10 +265,10 @@ jobs:
             echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${RUSTFLAGS} -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
             echo "CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS=${RUSTFLAGS}" >> "$GITHUB_ENV"
           elif [ "${{ runner.os }}" = "Windows" ]; then
-            if [ -f "$GCC_LD/lld-link.exe" ]; then
-              echo "$(cygpath -w "$GCC_LD")" >> "$GITHUB_PATH"
-              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link.exe" >> "$GITHUB_ENV"
-              echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=lld-link.exe" >> "$GITHUB_ENV"
+            if [ -f "$TOOLCHAIN_BIN/rust-lld.exe" ]; then
+              echo "$(cygpath -w "$TOOLCHAIN_BIN")" >> "$GITHUB_PATH"
+              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> "$GITHUB_ENV"
+              echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> "$GITHUB_ENV"
             fi
           fi
       - uses: taiki-e/install-action@nextest
