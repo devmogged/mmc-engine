@@ -369,6 +369,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:leashed_bucket_pickup_respects_unleash" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/leashed_bucket_pickup_respects_unleash.json"
         )),
+        "pumpkin:leaves_stale_scheduled_callback" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/leaves_stale_scheduled_callback.json"
+        )),
         "pumpkin:lever_breaks_when_support_removed" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/lever_breaks_when_support_removed.json"
         )),
@@ -1076,6 +1079,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:lava_source_turned_to_obsidian_by_water",
         "pumpkin:leashed_bucket_pickup_cancelled_unleash",
         "pumpkin:leashed_bucket_pickup_respects_unleash",
+        "pumpkin:leaves_stale_scheduled_callback",
         "pumpkin:lever_breaks_when_support_removed",
         "pumpkin:lever_strong_powers_supporting_block",
         "pumpkin:lever_toggles_power",
