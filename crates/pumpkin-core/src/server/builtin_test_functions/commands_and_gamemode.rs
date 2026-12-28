@@ -88,6 +88,51 @@ pub(super) async fn test_commands_gamemode_give_setblock(
     Ok(())
 }
 
+pub(super) async fn test_place_feature_rejects_invalid_position(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let marker = BlockPos::new(3, 2, 3);
+    test.set_block_default(&marker, &Block::EMERALD_BLOCK)
+        .await?;
+    let absolute = test.absolute_pos(&marker);
+    let player = test
+        .spawn_simulated_player(
+            "PlaceBoundTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Creative,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+
+    // Acacia is a registered placed feature with a configured feature.
+    // Reject before its synthetic chunk/generation path, including the
+    // extreme Y that could overflow ground_y's signed subtraction.
+    for [x, y, z] in [
+        [absolute.0.x, i32::MIN, absolute.0.z],
+        [absolute.0.x, i32::MAX, absolute.0.z],
+        [absolute.0.x, -20_000_001, absolute.0.z],
+        [absolute.0.x, 20_000_000, absolute.0.z],
+        [-30_000_001, absolute.0.y, absolute.0.z],
+        [30_000_000, absolute.0.y, absolute.0.z],
+        [absolute.0.x, absolute.0.y, -30_000_001],
+        [absolute.0.x, absolute.0.y, 30_000_000],
+    ] {
+        let result = player.run_command(&format!("place feature minecraft:acacia {x} {y} {z}"));
+        test.assert_true(
+            matches!(result, Err(GameTestError::World(message)) if message.contains("That position is outside the allowed boundaries")),
+            format!("/place feature did not reject coordinates {x} {y} {z}"),
+        )?;
+        test.assert_true(
+            test.block_state_id(&marker).await == Block::EMERALD_BLOCK.default_state.id,
+            "/place feature changed the owned marker after rejecting coordinates",
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(3, 3, 3).await?;
     test.build_floor(3, 3, &Block::STONE).await?;
