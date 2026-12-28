@@ -117,17 +117,14 @@ pub trait AbstractSchoolingFish: AbstractFish {
 
     fn school_neighbors(&self) -> Vec<Arc<dyn EntityBase>> {
         let entity = self.get_entity();
-        entity
-            .world
-            .load()
-            .get_entities_at_box(&entity.bounding_box.load().expand(
+        entity.world.load().get_entities_of_type_at_box(
+            &entity.bounding_box.load().expand(
                 SCHOOL_SEARCH_RANGE,
                 SCHOOL_SEARCH_RANGE,
                 SCHOOL_SEARCH_RANGE,
-            ))
-            .into_iter()
-            .filter(|other| other.get_entity().entity_type == entity.entity_type)
-            .collect()
+            ),
+            |ty| ty.id == entity.entity_type.id,
+        )
     }
 
     fn schooling_tick(&self) {

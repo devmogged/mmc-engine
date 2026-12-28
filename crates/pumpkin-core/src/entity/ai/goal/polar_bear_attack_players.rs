@@ -46,14 +46,13 @@ impl Goal for PolarBearAttackPlayersGoal {
         entity
             .world
             .load()
-            .get_entities_at_box(&area)
+            .get_entities_of_type_at_box(&area, |ty| ty.id == EntityType::POLAR_BEAR.id)
             .iter()
             .any(|other| {
-                other.get_entity().entity_type == &EntityType::POLAR_BEAR
-                    && other
-                        .get_mob()
-                        .and_then(|mob| mob.as_ageable())
-                        .is_some_and(AgeableMob::is_baby)
+                other
+                    .get_mob()
+                    .and_then(|mob| mob.as_ageable())
+                    .is_some_and(AgeableMob::is_baby)
             })
     }
 

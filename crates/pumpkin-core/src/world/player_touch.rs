@@ -30,6 +30,28 @@ pub fn pickup_area(player: &Player) -> BoundingBox {
     }
 }
 
+const fn may_receive_player_touch(entity_type: &EntityType) -> bool {
+    const TOUCHABLE_IDS: [u16; 9] = [
+        EntityType::ITEM.id,
+        EntityType::EXPERIENCE_ORB.id,
+        EntityType::ARROW.id,
+        EntityType::SPECTRAL_ARROW.id,
+        EntityType::TRIDENT.id,
+        EntityType::SLIME.id,
+        EntityType::MAGMA_CUBE.id,
+        EntityType::SULFUR_CUBE.id,
+        EntityType::PUFFERFISH.id,
+    ];
+    let mut i = 0;
+    while i < TOUCHABLE_IDS.len() {
+        if entity_type.id == TOUCHABLE_IDS[i] {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Vanilla `Player.aiStep` pickup: touches every entity in the area, then one random orb.
 /// Runs after the player moved and before entities tick, like `doTick` after the level tick.
 pub(super) fn touch_entities(world: &World, player: &Arc<Player>) {
@@ -40,9 +62,12 @@ pub(super) fn touch_entities(world: &World, player: &Arc<Player>) {
         return;
     }
     let area = pickup_area(player);
+    if !world.has_entities_in_box(&area) {
+        return;
+    }
     let mut orbs = Vec::new();
     // Removed entities may still be indexed; vanilla's section lookup no longer has them
-    for entity in world.get_entities_at_box(&area) {
+    for entity in world.get_entities_of_type_at_box(&area, may_receive_player_touch) {
         if !entity.receives_player_touch() || entity.get_entity().is_removed() {
             continue;
         }
