@@ -816,6 +816,38 @@ impl ItemDisplayEntity {
             })
     }
 
+    /// An optional ordinary player rise on the existing stationary-seat rule.
+    /// Removed support, unloaded cells and malformed or legacy rules retain
+    /// the native default. Read the loaded cell before the entity-data lock,
+    /// as the stationary-seat lifetime check does.
+    fn fixed_seat_player_dismount_rise(&self) -> Option<f64> {
+        if !self.tameable_seat.load(Ordering::Relaxed) {
+            return None;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        let support = world.get_block_state_if_loaded(&entity.block_pos.load())?;
+        let saved = entity.custom_data_if_present()?;
+        let saved = saved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rule = saved.get_compound("moddedmc:stationary_seat")?;
+        let tag = rule.get_string("support_tag")?;
+        if !pumpkin_data::tag_overlay::contains(
+            pumpkin_data::tag::RegistryKey::Block,
+            pumpkin_data::Block::from_state_id(support.id).id.as_u16(),
+            tag,
+        ) {
+            return None;
+        }
+        Self::bounded_player_dismount_rise(rule)
+    }
+
+    fn bounded_player_dismount_rise(rule: &NbtCompound) -> Option<f64> {
+        rule.get_double("player_dismount_rise")
+            .filter(|rise| (0.0..=1.0).contains(rise))
+    }
+
     fn update_rider_pose(&self, rider: &dyn EntityBase, seated: bool) {
         if self.tameable_seat.load(Ordering::Relaxed)
             && let Some(pet) = rider.get_mob().and_then(|mob| mob.as_tamable())
@@ -875,6 +907,15 @@ impl EntityBase for ItemDisplayEntity {
 
     fn on_passenger_removed(&self, rider: &dyn EntityBase, _last: bool) {
         self.update_rider_pose(rider, false);
+    }
+
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        let top = crate::entity::dismount_helper::vehicle_top(self.get_entity());
+        if passenger.get_player().is_none() {
+            return top;
+        }
+        self.fixed_seat_player_dismount_rise()
+            .map_or(top, |rise| top.add_raw(0.0, rise, 0.0))
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -1316,5 +1357,26 @@ impl EntityBase for TextDisplayEntity {
         _cause: Option<&dyn EntityBase>,
     ) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod fixed_seat_dismount_tests {
+    use super::{ItemDisplayEntity, NbtCompound};
+
+    #[test]
+    fn optional_player_rise_is_typed_and_bounded() {
+        let mut rule = NbtCompound::new();
+        assert_eq!(ItemDisplayEntity::bounded_player_dismount_rise(&rule), None);
+        rule.put_float("player_dismount_rise", 0.5);
+        assert_eq!(ItemDisplayEntity::bounded_player_dismount_rise(&rule), None);
+        for rise in [f64::NAN, f64::INFINITY, -0.1, 1.01] {
+            rule.put_double("player_dismount_rise", rise);
+            assert_eq!(ItemDisplayEntity::bounded_player_dismount_rise(&rule), None);
+        }
+        for rise in [0.0, 0.6124999970197678, 1.0] {
+            rule.put_double("player_dismount_rise", rise);
+            assert_eq!(ItemDisplayEntity::bounded_player_dismount_rise(&rule), Some(rise));
+        }
     }
 }
