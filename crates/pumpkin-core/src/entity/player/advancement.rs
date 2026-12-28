@@ -484,8 +484,9 @@ impl PlayerAdvancement {
             &mut |player_advancement, node| {
                 player_advancement
                     .progress
-                    .get_mut_or_start_progress(node.value)
-                    .is_done()
+                    .map
+                    .get(node.value)
+                    .is_some_and(AdvancementProgress::is_done)
             },
             &mut move |player_advancement, node, should_be_visible| {
                 let advancement = node.value;
