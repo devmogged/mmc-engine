@@ -88,6 +88,8 @@ pub mod carrier_behavior {
     pub const LOCAL_REACH: u32 = 1 << 17;
     /// Leave the original Witch carrier's hand to its registered logical actor.
     pub const WITCH_SELF_DRINK: u32 = 1 << 18;
+    /// Preserve a logical Wolf carrier's declared health on untamed NBT hydration.
+    pub const PRESERVE_WOLF_HEALTH_ON_LOAD: u32 = 1 << 19;
 }
 
 pub struct EmbeddedMobProfile {
@@ -4966,6 +4968,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         if let Some(profile) = embedded_profile(self.get_entity()) {
             self.get_mob_entity()
                 .set_carrier_overrides(profile.carrier_overrides);
+        } else {
+            // No current registered profile may inherit the new hydration-only bit.
+            // Keep the legacy no-profile treatment of every other carrier override.
+            self.get_mob_entity().carrier_overrides.fetch_and(
+                !carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD,
+                Relaxed,
+            );
         }
         self.get_mob_entity().read_mob_nbt(nbt);
         if let Some(brain) = nbt.get_compound("Brain") {

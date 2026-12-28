@@ -2,12 +2,13 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::FoodImpl;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use uuid::Uuid;
 
 use crate::entity::EntityBase;
-use crate::entity::mob::Mob;
+use crate::entity::mob::{Mob, carrier_behavior};
 use crate::entity::passive::animal::Animal;
 use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_toggle_sit::EntityToggleSitEvent;
@@ -209,6 +210,14 @@ pub trait TamableAnimal: Animal {
         self.set_owner(owner);
         if owner.is_some() || nbt.get_bool("IsTame").unwrap_or(false) {
             self.set_tame_flag(true);
+        } else if self.get_mob_entity().carrier_behavior_disabled(
+            carrier_behavior::PRESERVE_WOLF_HEALTH_ON_LOAD,
+        ) && self.get_entity().entity_type == &EntityType::WOLF
+            && crate::entity::named_entity::type_name(self.get_entity()).is_some()
+        {
+            // Saved logical attributes and health were restored before this step.
+            // Do not apply the unrelated native Wolf untame health reset on load.
+            self.set_tame_flag(false);
         } else {
             self.set_tame(false);
         }

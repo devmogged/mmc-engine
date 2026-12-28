@@ -101,6 +101,9 @@ pub struct WolfEntity {
 }
 
 impl WolfEntity {
+    /// Native untamed max-health base used when the Wolf's tame state changes.
+    pub const UNTAMED_MAX_HEALTH: f64 = 8.0;
+
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
         {
@@ -332,7 +335,6 @@ impl Animal for WolfEntity {
 impl TamableAnimal for WolfEntity {
     fn apply_taming_side_effects(&self) {
         const TAME_HEALTH: f32 = 40.0;
-        const START_HEALTH: f32 = 8.0;
         let living = &self.mob_entity.living_entity;
         if self.is_tame() {
             living.set_max_health(TAME_HEALTH);
@@ -340,7 +342,7 @@ impl TamableAnimal for WolfEntity {
         } else {
             living.set_attribute_base(
                 &pumpkin_data::attributes::Attributes::MAX_HEALTH,
-                f64::from(START_HEALTH),
+                Self::UNTAMED_MAX_HEALTH,
             );
         }
     }
