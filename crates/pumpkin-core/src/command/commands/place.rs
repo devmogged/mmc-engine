@@ -154,6 +154,7 @@ impl CommandExecutor for PlaceTemplateExecutor {
             );
         };
 
+        check_place_position(block_pos)?;
         let mut placer = WorldBlockPlacer::new(context.world());
         pumpkin_world::generation::structure::template::place_template(
             &mut placer,
@@ -460,7 +461,7 @@ impl CommandExecutor for PlaceStructureExecutor {
 }
 
 // Use the same broad world-coordinate policy as existing native commands,
-// before a structure or feature position reaches synthetic generation arithmetic.
+// before a template, structure or feature position reaches generation arithmetic.
 fn check_place_position(position: BlockPos) -> Result<(), CommandSyntaxError> {
     if World::is_valid(position) {
         Ok(())

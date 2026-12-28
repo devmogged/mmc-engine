@@ -180,6 +180,106 @@ pub(super) async fn test_place_structure_rejects_invalid_position(
     Ok(())
 }
 
+pub(super) async fn test_place_template_rejects_invalid_position(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    use pumpkin_nbt::{NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes, tag::NbtTag};
+    use pumpkin_world::generation::structure::template::{get_template, global_cache};
+
+    const NAME: &str = "minecraft:dot_gametest/place_template_invalid_position";
+    struct RegisteredTemplate(&'static str);
+    impl Drop for RegisteredTemplate {
+        fn drop(&mut self) {
+            pumpkin_world::generation::structure::template::global_cache().remove_dynamic(self.0);
+        }
+    }
+
+    // A unique authored template exercises the actual dynamic lookup and
+    // nonzero local offset without loading any embedded structure asset.
+    test.assert_true(
+        !global_cache().has_dynamic(NAME) && get_template(NAME).is_none(),
+        "place template test key already exists",
+    )?;
+    let mut template = NbtCompound::new();
+    template.put_list("size", vec![NbtTag::Int(2), NbtTag::Int(2), NbtTag::Int(2)]);
+    let mut palette = NbtCompound::new();
+    palette.put_string("Name", "minecraft:stone".to_owned());
+    template.put_list("palette", vec![NbtTag::Compound(palette)]);
+    let mut block = NbtCompound::new();
+    block.put_list("pos", vec![NbtTag::Int(1), NbtTag::Int(1), NbtTag::Int(1)]);
+    block.put_int("state", 0);
+    template.put_list("blocks", vec![NbtTag::Compound(block)]);
+    template.put_list("entities", vec![]);
+    let bytes = write_gzip_compound_tag_to_bytes(template)
+        .map_err(|error| GameTestError::World(error.to_string()))?;
+    global_cache().register_template(NAME, std::sync::Arc::from(bytes));
+    let _registration = RegisteredTemplate(NAME);
+    let parsed = get_template(NAME)
+        .ok_or_else(|| GameTestError::World("missing authored place template".to_owned()))?;
+    test.assert_true(
+        parsed.size == Vector3::new(2, 2, 2)
+            && parsed.blocks.len() == 1
+            && parsed.blocks[0].pos == Vector3::new(1, 1, 1)
+            && parsed
+                .palette
+                .get(parsed.blocks[0].state as usize)
+                .is_some_and(|entry| entry.name == "minecraft:stone"),
+        "authored place template did not preserve its actual block and offset",
+    )?;
+
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let marker = BlockPos::new(3, 2, 3);
+    test.set_block_default(&marker, &Block::EMERALD_BLOCK)
+        .await?;
+    let origin = test.absolute_pos(&BlockPos::new(2, 1, 2));
+    let player = test
+        .spawn_simulated_player(
+            "TemplateTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Creative,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+
+    // The authored offset is positive on every axis. Reject the invalid
+    // origin before any local-position addition or world placement.
+    for [x, y, z] in [
+        [i32::MAX, origin.0.y, origin.0.z],
+        [i32::MIN, origin.0.y, origin.0.z],
+        [origin.0.x, i32::MAX, origin.0.z],
+        [origin.0.x, i32::MIN, origin.0.z],
+        [origin.0.x, origin.0.y, i32::MAX],
+        [origin.0.x, origin.0.y, i32::MIN],
+        [-30_000_001, origin.0.y, origin.0.z],
+        [30_000_000, origin.0.y, origin.0.z],
+        [origin.0.x, -20_000_001, origin.0.z],
+        [origin.0.x, 20_000_000, origin.0.z],
+        [origin.0.x, origin.0.y, -30_000_001],
+        [origin.0.x, origin.0.y, 30_000_000],
+    ] {
+        let result = player.run_command(&format!("place template {NAME} {x} {y} {z}"));
+        test.assert_true(
+            matches!(result, Err(GameTestError::World(message)) if message.contains("That position is outside the allowed boundaries")),
+            format!("/place template did not reject coordinates {x} {y} {z}"),
+        )?;
+        test.assert_true(
+            test.block_state_id(&marker).await == Block::EMERALD_BLOCK.default_state.id,
+            "/place template changed the owned marker after rejecting coordinates",
+        )?;
+    }
+    player.run_command(&format!(
+        "place template {NAME} {} {} {}",
+        origin.0.x, origin.0.y, origin.0.z
+    ))?;
+    test.assert_true(
+        test.block_state_id(&marker).await == Block::STONE.default_state.id,
+        "valid place template did not write the authored stone at its local offset",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(3, 3, 3).await?;
     test.build_floor(3, 3, &Block::STONE).await?;
