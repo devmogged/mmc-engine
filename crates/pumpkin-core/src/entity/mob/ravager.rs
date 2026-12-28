@@ -281,21 +281,26 @@ impl Mob for RavagerEntity {
             return;
         }
 
-        let current_speed = living.get_attribute_base(&Attributes::MOVEMENT_SPEED);
-        let target_speed = if self.is_mob_immobile() {
-            0.0
-        } else {
-            let goal_speed = if self.mob_entity.get_target().is_some() {
-                ATTACK_MOVEMENT_SPEED
+        if !self
+            .mob_entity
+            .carrier_behavior_disabled(super::carrier_behavior::GROUND_MOVEMENT)
+        {
+            let current_speed = living.get_attribute_base(&Attributes::MOVEMENT_SPEED);
+            let target_speed = if self.is_mob_immobile() {
+                0.0
             } else {
-                BASE_MOVEMENT_SPEED
+                let goal_speed = if self.mob_entity.get_target().is_some() {
+                    ATTACK_MOVEMENT_SPEED
+                } else {
+                    BASE_MOVEMENT_SPEED
+                };
+                current_speed + (goal_speed - current_speed) * 0.1
             };
-            current_speed + (goal_speed - current_speed) * 0.1
-        };
-        if target_speed != current_speed {
-            living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
-                speed.base_value = target_speed;
-            });
+            if target_speed != current_speed {
+                living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
+                    speed.base_value = target_speed;
+                });
+            }
         }
 
         let entity = &living.entity;
@@ -398,5 +403,55 @@ impl Raider for RavagerEntity {
 
     fn get_celebrate_sound(&self) -> Sound {
         Sound::EntityRavagerCelebrate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support::world, mob::carrier_behavior, passive::cow::CowEntity};
+
+    #[tokio::test]
+    async fn ground_steering_preserves_ravager_speed() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(12.5, 64.0, 8.5),
+            &EntityType::COW,
+        ));
+        for (flags, idle, targeting, immobile) in [
+            (0, 0.129, 0.206, 0.0),
+            (carrier_behavior::TICK, 0.129, 0.206, 0.0),
+            (carrier_behavior::GROUND_MOVEMENT, 0.11, 0.19, 0.19),
+        ] {
+            let ravager = RavagerEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(8.5, 64.0, 8.5),
+                &EntityType::RAVAGER,
+            ));
+            let mob = &ravager.mob_entity;
+            let living = &mob.living_entity;
+            let speed = &Attributes::MOVEMENT_SPEED;
+            mob.set_carrier_overrides(flags);
+
+            living.set_attribute_base(speed, 0.11);
+            ravager.post_tick();
+            assert!((living.get_attribute_base(speed) - idle).abs() < 1e-12);
+
+            mob.set_target(Some(cow.clone()));
+            assert!(mob.get_target().is_some());
+            living.set_attribute_base(speed, 0.19);
+            ravager.post_tick();
+            assert!((living.get_attribute_base(speed) - targeting).abs() < 1e-12);
+
+            ravager.attack_tick.store(2, Ordering::Relaxed);
+            living.set_attribute_base(speed, 0.19);
+            ravager.post_tick();
+            assert!((living.get_attribute_base(speed) - immobile).abs() < 1e-12);
+            assert_eq!(ravager.attack_tick.load(Ordering::Relaxed), 1);
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 }
