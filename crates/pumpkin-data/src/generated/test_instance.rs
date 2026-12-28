@@ -477,6 +477,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/piston_retracts_in_the_tick_its_repeater_turns_off.json"
         )),
+        "pumpkin:place_feature_rejects_invalid_position" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/place_feature_rejects_invalid_position.json"
+        )),
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/polar_bear_cub_defense_and_target_lifecycle.json"
         )),
@@ -1115,6 +1118,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:piston_pushes_upward_and_retracts",
         "pumpkin:piston_pushes_west_and_east",
         "pumpkin:piston_retracts_in_the_tick_its_repeater_turns_off",
+        "pumpkin:place_feature_rejects_invalid_position",
         "pumpkin:polar_bear_cub_defense_and_target_lifecycle",
         "pumpkin:polished_blackstone_button_20_tick_pulse",
         "pumpkin:powered_rail_bidirectional_boost_from_center",
