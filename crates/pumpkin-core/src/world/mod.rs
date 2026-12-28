@@ -16166,6 +16166,39 @@ impl World {
         }
     }
 
+    /// Updates a live block entity's persisted NBT snapshot without cloning `nbt` or queueing a
+    /// pending-entity migration scan when the entity is already live without a loot table.
+    pub fn sync_live_block_entity_nbt(&self, block_pos: BlockPos, mut nbt: NbtCompound) {
+        let _mutation = self.block_mutation();
+        let chunk_pos = block_pos.chunk_position();
+        let inserted = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let mut pending = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.copy_block_entity_metadata(&block_pos, &mut nbt);
+                pending.insert(block_pos, nbt);
+                chunk.mark_dirty(true);
+            })
+            .is_some();
+        if inserted {
+            let needs_migration = self
+                .block_entities
+                .get(&chunk_pos)
+                .and_then(|entities| {
+                    entities
+                        .get(&block_pos)
+                        .map(|entity| entity.has_loot_table())
+                })
+                .unwrap_or(true);
+            if needs_migration {
+                self.pending_block_entity_migrations.push(chunk_pos);
+            }
+        }
+    }
+
     pub(crate) fn sync_tickable_block_entity(
         &self,
         chunk_pos: Vector2<i32>,

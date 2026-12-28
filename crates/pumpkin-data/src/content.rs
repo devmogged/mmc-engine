@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, hash_map::Entry},
     fs,
     hash::Hasher,
-    io::{self, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     marker::PhantomData,
     path::Path,
     sync::{Arc, OnceLock},
@@ -720,11 +720,9 @@ impl SavedIds {
         match fs::read(path) {
             Ok(bytes) => {
                 if let Some(payload) = bytes.strip_prefix(&REGISTRY_COMPACT_MAGIC) {
-                    use std::io::Read;
-                    let mut dec = flate2::read::ZlibDecoder::new(payload);
-                    let mut raw = Vec::with_capacity(payload.len().saturating_mul(4));
-                    dec.read_to_end(&mut raw)?;
-                    let loaded = decode_id_map_binary(&raw)
+                    let dec = flate2::read::ZlibDecoder::new(payload);
+                    let mut reader = BufReader::with_capacity(64 * 1024, dec);
+                    let loaded = decode_id_map_reader(&mut reader)
                         .ok_or_else(|| invalid("corrupt compact registry id map"))?;
                     return Ok(Self(loaded));
                 }
@@ -754,39 +752,48 @@ impl IdMap {
     }
 }
 
-fn decode_compact_map<T: Copy>(
-    raw: &[u8],
-    pos: &mut usize,
-    min_entry_bytes: usize,
+const MAX_COMPACT_MAP_ENTRIES: usize = 4_000_000;
+const MAX_COMPACT_MAP_INITIAL_CAP: usize = 512_000;
+
+fn read_u16_le(reader: &mut impl Read) -> Option<u16> {
+    let mut buf = [0u8; 2];
+    reader.read_exact(&mut buf).ok()?;
+    Some(u16::from_le_bytes(buf))
+}
+
+fn read_u32_le(reader: &mut impl Read) -> Option<u32> {
+    let mut buf = [0u8; 4];
+    reader.read_exact(&mut buf).ok()?;
+    Some(u32::from_le_bytes(buf))
+}
+
+fn decode_compact_map_reader<T: Copy, R: Read>(
+    reader: &mut R,
     avg_key_len: usize,
-    read_val: impl Fn(&[u8], &mut usize) -> Option<T>,
+    tail_buf: &mut Vec<u8>,
+    read_val: impl Fn(&mut R) -> Option<T>,
 ) -> Option<CompactIdMap<T>> {
-    let count = u32::from_le_bytes(raw.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
-    *pos += 4;
-    if count > raw.len().saturating_sub(*pos) / min_entry_bytes {
+    let count = read_u32_le(reader)? as usize;
+    if count > MAX_COMPACT_MAP_ENTRIES {
         return None;
     }
-    let mut map = CompactIdMap::with_capacity(count, avg_key_len);
-    let mask = map.slots.len().saturating_sub(1);
+    // Cap initial preallocation so a corrupt count header cannot OOM before EOF fails `read_exact`.
+    let initial_cap = count.min(MAX_COMPACT_MAP_INITIAL_CAP);
+    let mut map = CompactIdMap::with_capacity(initial_cap, avg_key_len);
     let mut prev_start = 0usize;
     let mut prev_len = 0usize;
     for _ in 0..count {
-        let prefix = usize::from(u16::from_le_bytes(
-            raw.get(*pos..*pos + 2)?.try_into().ok()?,
-        ));
-        *pos += 2;
-        let suffix = usize::from(u16::from_le_bytes(
-            raw.get(*pos..*pos + 2)?.try_into().ok()?,
-        ));
-        *pos += 2;
+        let prefix = usize::from(read_u16_le(reader)?);
+        let suffix = usize::from(read_u16_le(reader)?);
         if prefix > prev_len
             || (prefix < prev_len && (map.arena[prev_start + prefix] & 0xC0) == 0x80)
         {
             return None;
         }
-        let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
-        *pos += suffix;
-        let val = read_val(raw, pos)?;
+        tail_buf.resize(suffix, 0);
+        reader.read_exact(tail_buf).ok()?;
+        let tail = std::str::from_utf8(tail_buf).ok()?;
+        let val = read_val(reader)?;
         let start = map.arena.len();
         let total_len = prefix + suffix;
         if start
@@ -795,9 +802,11 @@ fn decode_compact_map<T: Copy>(
         {
             return None;
         }
+        map.grow_if_needed();
         map.arena
             .extend_from_within(prev_start..prev_start + prefix);
         map.arena.extend_from_slice(tail.as_bytes());
+        let mask = map.slots.len() - 1;
         let key_bytes = &map.arena[start..start + total_len];
         let mut idx = (fx_hash_bytes(key_bytes) as usize) & mask;
         loop {
@@ -825,28 +834,25 @@ fn decode_compact_map<T: Copy>(
     Some(map)
 }
 
-fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
-    let mut pos = 0usize;
-    let read_u16 = |buf: &[u8], p: &mut usize| -> Option<u16> {
-        let v = u16::from_le_bytes(buf.get(*p..*p + 2)?.try_into().ok()?);
-        *p += 2;
-        Some(v)
-    };
-    let read_u32 = |buf: &[u8], p: &mut usize| -> Option<u32> {
-        let v = u32::from_le_bytes(buf.get(*p..*p + 4)?.try_into().ok()?);
-        *p += 4;
-        Some(v)
-    };
-    let blocks = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    let states = decode_compact_map(raw, &mut pos, 8, 56, read_u32)?;
-    let items = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    let fluids = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    (pos == raw.len()).then_some(IdMap {
+fn decode_id_map_reader<R: Read>(reader: &mut R) -> Option<IdMap> {
+    let mut tail_buf = Vec::with_capacity(256);
+    let blocks = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let states = decode_compact_map_reader(reader, 56, &mut tail_buf, read_u32_le)?;
+    let items = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let fluids = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let mut trailing = [0u8; 1];
+    (reader.read(&mut trailing).ok()? == 0).then_some(IdMap {
         blocks,
         states,
         items,
         fluids,
     })
+}
+
+#[cfg(test)]
+fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
+    let mut cursor = io::Cursor::new(raw);
+    decode_id_map_reader(&mut cursor)
 }
 
 #[inline]
@@ -864,41 +870,48 @@ fn shared_prefix_len(a: &[u8], b: &[u8]) -> usize {
 }
 
 fn write_compact_map<T: Copy>(
-    out: &mut Vec<u8>,
+    out: &mut impl Write,
     map: &CompactIdMap<T>,
     write_val: impl Fn(&mut Vec<u8>, T),
-) {
+) -> io::Result<()> {
     let entries = map.sorted_entries();
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    let mut chunk = Vec::with_capacity(64 * 1024);
+    chunk.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     let mut prev: &[u8] = &[];
     for (k, v) in entries {
         let prefix = shared_prefix_len(prev, k);
         let tail = &k[prefix..];
-        out.extend_from_slice(&(prefix as u16).to_le_bytes());
-        out.extend_from_slice(&(tail.len() as u16).to_le_bytes());
-        out.extend_from_slice(tail);
-        write_val(out, v);
+        chunk.extend_from_slice(&(prefix as u16).to_le_bytes());
+        chunk.extend_from_slice(&(tail.len() as u16).to_le_bytes());
+        chunk.extend_from_slice(tail);
+        write_val(&mut chunk, v);
         prev = k;
+        if chunk.len() >= 60 * 1024 {
+            out.write_all(&chunk)?;
+            chunk.clear();
+        }
     }
+    if !chunk.is_empty() {
+        out.write_all(&chunk)?;
+    }
+    Ok(())
 }
 
 fn write_id_map_compact(w: &mut impl Write, ids: &IdMap) -> io::Result<()> {
-    let mut raw = Vec::with_capacity(ids.len().saturating_mul(24).saturating_add(64));
-    write_compact_map(&mut raw, &ids.blocks, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.states, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.items, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.fluids, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
     w.write_all(&REGISTRY_COMPACT_MAGIC)?;
-    let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::default());
-    enc.write_all(&raw)?;
+    let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::fast());
+    write_compact_map(&mut enc, &ids.blocks, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.states, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.items, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.fluids, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
     enc.finish()?;
     Ok(())
 }
@@ -1552,6 +1565,16 @@ impl Registry {
         drop(seen_blocks);
         drop(seen_items);
         drop(live_items);
+        let fluids_known = fluid_definitions.iter().all(|def| {
+            ids.fluids.get(&def.source).is_some() && ids.fluids.get(&def.flowing).is_some()
+        });
+        let dropped_states = if ids.len() == saved_ids && fluids_known {
+            let count = ids.states.len();
+            ids.states = CompactIdMap::default();
+            count
+        } else {
+            0
+        };
 
         let leaked_text: &'static str = Box::leak(text_arena.into_boxed_str());
         let leaked_states: &'static [BlockState] = Box::leak(all_states.into_boxed_slice());
@@ -1780,7 +1803,7 @@ impl Registry {
             registry.add_fluid(definition, &mut fluid_ids)?;
         }
 
-        if ids.len() != saved_ids {
+        if ids.len() + dropped_states != saved_ids {
             let path = path.ok_or_else(|| {
                 invalid("open the world with its pack before converting new registry ids")
             })?;
@@ -2510,6 +2533,12 @@ mod compact_registry_tests {
         assert_eq!(decoded.items.get("mod:item"), Some(4000));
         assert_eq!(decoded.fluids.get("mod:oil"), Some(50));
         assert_eq!(decoded.len(), map.len());
+
+        // Reject trailing bytes and truncated streams.
+        let mut with_trailing = raw.clone();
+        with_trailing.push(0);
+        assert!(decode_id_map_binary(&with_trailing).is_none());
+        assert!(decode_id_map_binary(&raw[..raw.len() - 1]).is_none());
     }
 
     #[test]
