@@ -10132,6 +10132,49 @@ impl World {
         out
     }
 
+    /// Collects entities and players intersecting `aabb` that pass `type_matches` (for non-player
+    /// entities) and `entity_filter` into `out`, checking reach and filtering before cloning `Arc`
+    /// handles.
+    pub(crate) fn collect_all_at_box_filtered_into(
+        &self,
+        aabb: &BoundingBox,
+        type_matches: impl Fn(&'static EntityType) -> bool,
+        mut entity_filter: impl FnMut(&dyn EntityBase) -> bool,
+        out: &mut Vec<Arc<dyn EntityBase>>,
+    ) {
+        self.entity_index.collect_filtered_with_parts_into(
+            &self.entities,
+            *aabb,
+            type_matches,
+            |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                entity_filter(entity)
+            },
+            out,
+        );
+        let players = self.players.load();
+        if players.len() <= 64 {
+            for player in players.iter() {
+                if player.get_entity().bounding_box.load().intersects(aabb) {
+                    entity_islands::check_reached(player.entity_id());
+                    if entity_filter(player.as_ref()) {
+                        out.push(Arc::clone(player) as Arc<dyn EntityBase>);
+                    }
+                }
+            }
+        } else {
+            for player in self
+                .entity_index
+                .query_players(self.players.load_full(), *aabb)
+            {
+                entity_islands::check_reached(player.entity_id());
+                if entity_filter(player.as_ref()) {
+                    out.push(player as Arc<dyn EntityBase>);
+                }
+            }
+        }
+    }
+
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
         let out = self.entity_index.query_with_parts(&self.entities, *aabb);
@@ -14677,6 +14720,18 @@ impl World {
 
     /// Fires `event` and returns it, or `None` if it was cancelled, `block` is not at `position`,
     /// or a handler changed the state there.
+    /// Returns whether any plugin handler is registered for block event `E`.
+    #[inline]
+    #[must_use]
+    pub fn has_block_event_handlers<E>(&self) -> bool
+    where
+        E: crate::plugin::api::events::Payload + 'static,
+    {
+        self.server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<E>())
+    }
+
     pub fn fire_block_event<E>(&self, position: &BlockPos, block: &Block, mut event: E) -> Option<E>
     where
         E: crate::plugin::api::events::Payload + crate::plugin::api::events::Cancellable + 'static,

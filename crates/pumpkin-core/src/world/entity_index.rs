@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::{
     Arc, Mutex, PoisonError, RwLock, Weak,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -29,6 +30,11 @@ const MAX_ENTITY_CHUNK_COLS: u64 = 16;
 const FINE_CELL_QUERY_LIMIT: u64 = 32;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
 const MULTI_BUCKET_POS: u32 = u32::MAX;
+const MAX_RETAINED_CANDIDATE_SLOTS: usize = 1024;
+
+thread_local! {
+    static CANDIDATE_SLOTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
 
 #[inline]
 fn swap_remove_slot(members: &mut Vec<usize>, slot: usize) {
@@ -1062,18 +1068,22 @@ impl Index {
     }
 
     /// Slots in registry order whose type passes `matches` and whose bounds intersect `area`.
-    fn candidates(
+    fn candidates_into(
         &self,
         area: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
-    ) -> Vec<usize> {
+        slots: &mut Vec<usize>,
+    ) {
+        slots.clear();
         let matches = |slot: &usize| matches(self.types[*slot]) && self.intersects(*slot, area);
         let Some(range) = CellRange::of(area) else {
-            return (0..self.entries.len())
-                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
-                .collect();
+            for (slot, entry) in self.entries.iter().enumerate() {
+                if entry.is_some() && matches(&slot) {
+                    slots.push(slot);
+                }
+            }
+            return;
         };
-        let mut slots = Vec::new();
         let cell_count = range.count();
         if cell_count <= FINE_CELL_QUERY_LIMIT {
             if !self.oversized.is_empty() {
@@ -1134,16 +1144,18 @@ impl Index {
                 }
             }
         } else {
-            return (0..self.entries.len())
-                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
-                .collect();
+            for (slot, entry) in self.entries.iter().enumerate() {
+                if entry.is_some() && matches(&slot) {
+                    slots.push(slot);
+                }
+            }
+            return;
         }
         if slots.len() > 1 {
             // Keep the registry order, including entities spanning several cells.
             slots.sort_unstable();
             slots.dedup();
         }
-        slots
     }
 }
 
@@ -1499,6 +1511,51 @@ impl EntityIndex {
         self.query_boxes(store, area, |_| true, true)
     }
 
+    /// Appends entities intersecting `area` that pass `type_matches` and `entity_filter` into
+    /// `out`, checking reach and filtering before cloning `Arc` handles.
+    pub(super) fn collect_filtered_with_parts_into(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        type_matches: impl Fn(&'static EntityType) -> bool,
+        mut on_entity: impl FnMut(&dyn EntityBase) -> bool,
+        out: &mut Vec<Arc<dyn EntityBase>>,
+    ) {
+        if store.is_empty() {
+            return;
+        }
+        self.with_index(store, |index| {
+            let mut slots = CANDIDATE_SLOTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+            index.candidates_into(&area, type_matches, &mut slots);
+            for &slot in &slots {
+                if let Some(entity) = index.get(slot)
+                    && on_entity(entity.as_ref())
+                {
+                    out.push(entity);
+                }
+            }
+            slots.clear();
+            if slots.capacity() > MAX_RETAINED_CANDIDATE_SLOTS {
+                slots.shrink_to(MAX_RETAINED_CANDIDATE_SLOTS);
+            }
+            CANDIDATE_SLOTS.with(|cell| {
+                let mut slot_buf = cell.borrow_mut();
+                if slot_buf.capacity() < slots.capacity() {
+                    *slot_buf = slots;
+                }
+            });
+            if !index.parts.is_empty() {
+                for part in index.parts.iter().filter_map(Weak::upgrade) {
+                    if part.get_entity().bounding_box.load().intersects(&area)
+                        && on_entity(part.as_ref())
+                    {
+                        out.push(part);
+                    }
+                }
+            }
+        });
+    }
+
     fn query_boxes(
         &self,
         store: &EntityStore,
@@ -1510,13 +1567,24 @@ impl EntityIndex {
             return Vec::new();
         }
         self.with_index(store, |index| {
-            let slots = index.candidates(&area, matches);
+            let mut slots = CANDIDATE_SLOTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+            index.candidates_into(&area, matches, &mut slots);
             let mut out = Vec::with_capacity(slots.len());
-            for slot in slots {
+            for &slot in &slots {
                 if let Some(entity) = index.get(slot) {
                     out.push(entity);
                 }
             }
+            slots.clear();
+            if slots.capacity() > MAX_RETAINED_CANDIDATE_SLOTS {
+                slots.shrink_to(MAX_RETAINED_CANDIDATE_SLOTS);
+            }
+            CANDIDATE_SLOTS.with(|cell| {
+                let mut slot_buf = cell.borrow_mut();
+                if slot_buf.capacity() < slots.capacity() {
+                    *slot_buf = slots;
+                }
+            });
             if include_parts && !index.parts.is_empty() {
                 out.extend(
                     index
