@@ -968,6 +968,7 @@ pub struct VanillaGenerator {
     carver_biome_cache: Option<Box<[std::sync::atomic::AtomicU64]>>,
     pub possible_biomes: FxHashSet<u16>,
     pub(crate) feature_order: Option<super::feature_order::FeatureOrder>,
+    pub(crate) native_features: Option<super::native_features::DimensionFeatures>,
     pub(crate) native_surface_rules: Option<super::native_biomes::SurfaceRules>,
 }
 
@@ -1180,6 +1181,10 @@ impl VanillaGenerator {
             );
 
         Self {
+            native_features: super::native_features::DimensionFeatures::for_dimension(
+                dimension.minecraft_name,
+                &possible_biomes,
+            ),
             native_surface_rules: super::native_biomes::SurfaceRules::for_dimension(
                 dimension.minecraft_name,
             ),

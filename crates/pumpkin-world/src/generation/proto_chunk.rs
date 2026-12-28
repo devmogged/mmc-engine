@@ -3286,6 +3286,7 @@ impl ProtoChunk {
         }
 
         let mut selected = Vec::new();
+        let mut native_step_ctx = super::native_features::StepContext::new();
         for step in 0..11 {
             Self::generate_structure_step(
                 cache,
@@ -3320,7 +3321,7 @@ impl ProtoChunk {
                     );
                 }
             }
-            super::native_features::run_step(cache, generator, step);
+            super::native_features::run_step(cache, generator, step, &mut native_step_ctx);
         }
 
         let center = cache.get_center_chunk_mut();
