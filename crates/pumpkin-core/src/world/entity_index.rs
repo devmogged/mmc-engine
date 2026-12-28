@@ -507,6 +507,28 @@ impl EntityStore {
         }
         generation
     }
+
+    /// Visits every live entity in exact insertion order without materializing a snapshot `Vec`.
+    ///
+    /// Uses the cached snapshot lock-free when warm; otherwise iterates the store directly so
+    /// full-world scans after spawns or despawns do not clone every live entity `Arc`.
+    /// Callbacks must not mutate this `EntityStore`.
+    pub fn for_each_live(&self, mut f: impl FnMut(&Arc<dyn EntityBase>)) {
+        if let Some(cached) = self.snapshot.load_full() {
+            for entity in cached.iter() {
+                if !entity.get_entity().is_removed() {
+                    f(entity);
+                }
+            }
+            return;
+        }
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        for entity in inner.entries.iter().flatten() {
+            if !entity.get_entity().is_removed() {
+                f(entity);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -10311,6 +10311,35 @@ impl World {
             .collect()
     }
 
+    /// Visits players intersecting `aabb` without allocating a `Vec` for common player counts.
+    pub fn visit_players_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut visit: impl FnMut(&Arc<Player>) -> std::ops::ControlFlow<()>,
+    ) {
+        let players = self.players.load();
+        if players.len() <= 64 {
+            for player in players.iter() {
+                if player.get_entity().bounding_box.load().intersects(aabb) {
+                    entity_islands::check_reached(player.entity_id());
+                    if visit(player).is_break() {
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        for player in self
+            .entity_index
+            .query_players(self.players.load_full(), *aabb)
+        {
+            entity_islands::check_reached(player.entity_id());
+            if visit(&player).is_break() {
+                break;
+            }
+        }
+    }
+
     /// Retrieves a player by their unique UUID.
     ///
     /// This function searches the world's active player list for a player with the specified UUID.

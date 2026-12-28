@@ -2928,7 +2928,6 @@ impl EntityTracker {
         // chunks, and keep sleeping entities off the full-world snapshot scan.
         let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::new();
         let mut moved_prev_watched: Vec<Option<Cylindrical>> = Vec::new();
-        let mut moved_player_ids: FxHashSet<i32> = FxHashSet::default();
         {
             let mut last_watched = self
                 .player_last_watched
@@ -2951,16 +2950,27 @@ impl EntityTracker {
                         }
                         moved_snapshots.push(*snap);
                         moved_prev_watched.push(prev_watched);
-                        moved_player_ids.insert(snap.entity_id);
                     }
                 }
             }
         }
-        if !moved_snapshots.is_empty() {
+        if !moved_snapshots.is_empty() && moved_snapshots.len() < all_snapshots.len() {
+            let moved_set = (moved_snapshots.len() > 16).then(|| {
+                moved_snapshots
+                    .iter()
+                    .map(|snap| snap.entity_id)
+                    .collect::<FxHashSet<i32>>()
+            });
             for snap in &all_snapshots {
-                if !moved_player_ids.contains(&snap.entity_id)
-                    && let Some(tracked) = self.entity_map.get(&snap.entity_id)
-                {
+                let already_updated = moved_set.as_ref().map_or_else(
+                    || {
+                        moved_snapshots
+                            .iter()
+                            .any(|m| m.entity_id == snap.entity_id)
+                    },
+                    |set| set.contains(&snap.entity_id),
+                );
+                if !already_updated && let Some(tracked) = self.entity_map.get(&snap.entity_id) {
                     tracked.update_players_from_snapshots(&moved_snapshots, false);
                 }
             }
