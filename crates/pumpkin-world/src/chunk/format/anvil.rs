@@ -126,6 +126,13 @@ impl Compression {
                 Ok(chunk_data)
             }
             Self::LZ4 => {
+                // The Java block token reserves four low bits for the level.
+                if compression_level > 0x0f {
+                    return Err(CompressionError::LZ4Error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "LZ4 compression level must be between 0 and 15",
+                    )));
+                }
                 let mut compressed_data = Vec::new();
                 let block_size = 1 << (Self::LZ4_COMPRESSION_LEVEL_BASE + compression_level);
                 let mut encoder = lz4_java_wrc::Lz4BlockOutput::with_context(
@@ -888,6 +895,17 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
 mod tests {
     use super::{AnvilChunkConfig, AnvilChunkData, Compression};
     use bytes::{Buf, Bytes};
+
+    #[test]
+    fn lz4_rejects_levels_outside_the_java_token() {
+        for level in [16, 64, u32::MAX] {
+            assert!(matches!(
+                Compression::LZ4.compress_data(b"chunk", level),
+                Err(super::CompressionError::LZ4Error(e))
+                    if e.kind() == std::io::ErrorKind::InvalidInput
+            ));
+        }
+    }
 
     #[test]
     fn lz4_record_includes_java_end_block_in_length() {
