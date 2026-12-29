@@ -435,6 +435,13 @@ impl ItemRegistry {
                 .is_some_and(|handler| handler.fixed_potion_at_hand_finish(item))
     }
 
+    pub(crate) fn reset_rest_at_hand_finish(item: u16) -> bool {
+        item >= Item::VANILLA_COUNT
+            && CONTENT_BEHAVIOUR
+                .get()
+                .is_some_and(|handler| handler.reset_rest_at_hand_finish(item))
+    }
+
     pub(crate) fn content_use(
         stack: &ItemStack,
         player: &Player,
@@ -728,5 +735,17 @@ mod vanilla_primary_melee_tests {
     fn zero_and_finite_nonnegative_damage_are_intentional() {
         assert_eq!(checked_primary_hit_damage(6.0, Some(0.0)), 0.0);
         assert_eq!(checked_primary_hit_damage(6.0, Some(12.0)), 12.0);
+    }
+}
+
+#[cfg(test)]
+mod rest_reset_finish_tests {
+    use super::*;
+
+    #[test]
+    fn the_custom_rest_reset_policy_cannot_apply_to_vanilla_items() {
+        for item in [Item::AIR, Item::BREAD, Item::POTION] {
+            assert!(!ItemRegistry::reset_rest_at_hand_finish(item.id));
+        }
     }
 }

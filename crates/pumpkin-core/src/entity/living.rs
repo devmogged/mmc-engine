@@ -7187,6 +7187,14 @@ impl LivingEntity {
         }
         let potion = completed_hand_potion_source(expected, use_registered);
         self.complete_consumption(caller, expected, &potion);
+        // The held item and remainder are committed and native consumption has finished.
+        if let Some(player) = player
+            && !player.is_connectionless_actor()
+            && expected.get_data_component::<FoodImpl>().is_some()
+            && crate::item::registry::ItemRegistry::reset_rest_at_hand_finish(expected.item.id)
+        {
+            player.set_custom_stat(CustomStatistic::TimeSinceRest, 0);
+        }
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {

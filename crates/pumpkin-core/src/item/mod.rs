@@ -121,6 +121,12 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// Registered food policy: reset the actual player's insomnia only on native completed hand use.
+    /// No manual statistic edits or pre-finish effects are exposed here.
+    fn reset_rest_at_hand_finish(&self, _item: u16) -> bool {
+        false
+    }
+
     /// Handles a content item use and replaces the default completion when it returns true.
     fn content_use(
         &self,
