@@ -77,6 +77,10 @@ impl Mob for EndermiteEntity {
         &self.mob_entity
     }
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_int("Lifetime", self.lifetime.load(Ordering::Relaxed));
     }

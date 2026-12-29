@@ -181,4 +181,8 @@ impl Mob for BoggedSkeletonEntity {
         self.entity
             .populate_default_equipment_enchantments(difficulty);
     }
+
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
 }

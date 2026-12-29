@@ -110,6 +110,10 @@ impl Mob for BlazeEntity {
         &self.entity
     }
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         self.get_entity().entity_type.ambient_sound
     }
