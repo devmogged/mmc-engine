@@ -96,6 +96,15 @@ pub fn install_item_explosion_immunity(hook: ItemExplosionImmunity) -> bool {
     ITEM_EXPLOSION_IMMUNITY.set(hook).is_ok()
 }
 
+/// A registered item type may query additional fire immunity from its saved stack.
+pub type ItemFireImmunityQuery = fn(&Arc<World>, &ItemStack) -> bool;
+type ItemFireImmunityResolver = fn(u16) -> Option<ItemFireImmunityQuery>;
+static ITEM_FIRE_IMMUNITY_RESOLVER: OnceLock<ItemFireImmunityResolver> = OnceLock::new();
+
+pub fn install_item_fire_immunity_hooks(resolve: ItemFireImmunityResolver) -> bool {
+    ITEM_FIRE_IMMUNITY_RESOLVER.set(resolve).is_ok()
+}
+
 pub fn install_item_loss_veto(hook: ItemLossVeto) -> bool {
     ITEM_LOSS_VETO.set(hook).is_ok()
 }
@@ -984,7 +993,122 @@ fn spawn_replacement_excludes_fake_and_aged_items() {
     assert!(!replaceable_spawn(1, 10));
 }
 
+fn fire_immunity_snapshot_matches(snapshot: &ItemStack, current: &ItemStack) -> bool {
+    !current.is_empty() && snapshot.uid == current.uid && snapshot.are_equal(current)
+}
+
+// The host may replace the physical stack without refreshing the legacy native
+// flag. For registered items only, evaluate the same native criterion live.
+fn registered_item_raw_fire_immunity(inherent: bool, stack: &ItemStack) -> bool {
+    inherent || (!stack.is_empty() && !stack.can_be_hurt_by(DamageType::IN_FIRE))
+}
+
+fn finish_registered_item_fire_query(
+    inherent: bool,
+    snapshot: &ItemStack,
+    current: &ItemStack,
+    granted: bool,
+    same_live_world: bool,
+) -> bool {
+    registered_item_raw_fire_immunity(inherent, current)
+        || (granted && same_live_world && fire_immunity_snapshot_matches(snapshot, current))
+}
+
+#[test]
+fn registered_fire_immunity_rejects_replaced_or_changed_stack() {
+    use pumpkin_data::item::Item;
+
+    let original = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+    assert!(fire_immunity_snapshot_matches(&original, &original.clone()));
+
+    let replacement = original.copy_with_count(1);
+    assert!(original.are_equal(&replacement));
+    assert!(!fire_immunity_snapshot_matches(&original, &replacement));
+
+    let mut changed_count = original.clone();
+    changed_count.set_count(2);
+    assert!(!fire_immunity_snapshot_matches(&original, &changed_count));
+
+    let mut changed_component = original.clone();
+    changed_component.set_damage(1);
+    assert!(!fire_immunity_snapshot_matches(&original, &changed_component));
+
+    let mut changed_item = original.clone();
+    changed_item.item = &Item::IRON_PICKAXE;
+    assert!(!fire_immunity_snapshot_matches(&original, &changed_item));
+
+    let mut emptied = original.clone();
+    emptied.set_count(0);
+    assert!(!fire_immunity_snapshot_matches(&original, &emptied));
+}
+
+#[test]
+fn registered_fire_immunity_uses_current_native_resistance_on_false_or_stale_query() {
+    use pumpkin_data::{
+        data_component_impl::{DamageResistantImpl, IDSet},
+        item::Item,
+    };
+    use std::borrow::Cow;
+
+    let ordinary = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+    let mut resistant = ordinary.clone();
+    resistant.set_data_component(DamageResistantImpl {
+        types: IDSet::IDs(Cow::Owned(vec![&DamageType::IN_FIRE])),
+    });
+    assert!(!registered_item_raw_fire_immunity(false, &ordinary));
+    assert!(registered_item_raw_fire_immunity(false, &resistant));
+    assert!(registered_item_raw_fire_immunity(true, &ordinary));
+
+    assert!(!finish_registered_item_fire_query(false, &ordinary, &ordinary, false, true));
+    assert!(finish_registered_item_fire_query(false, &ordinary, &ordinary, true, true));
+    assert!(!finish_registered_item_fire_query(false, &ordinary, &ordinary, true, false));
+    assert!(!finish_registered_item_fire_query(false, &resistant, &ordinary, true, true));
+    assert!(finish_registered_item_fire_query(false, &ordinary, &resistant, false, false));
+
+    let replacement = ordinary.copy_with_count(1);
+    assert!(!finish_registered_item_fire_query(false, &ordinary, &replacement, true, true));
+}
+
 impl EntityBase for ItemEntity {
+    fn fire_immune(&self) -> bool {
+        let Some(resolve) = ITEM_FIRE_IMMUNITY_RESOLVER.get() else {
+            return self.entity.is_fire_immune();
+        };
+        let world = self.entity.world.load_full();
+        let inherent = self.entity.entity_type.fire_immune;
+        let (snapshot, query) = {
+            let stack = self
+                .item_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(query) = resolve(stack.item.id) else {
+                return self.entity.is_fire_immune();
+            };
+            let raw_immune = registered_item_raw_fire_immunity(inherent, &stack);
+            if raw_immune || stack.is_empty() || self.entity.is_removed() {
+                return raw_immune;
+            }
+            (stack.clone(), query)
+        };
+        // A pure package query may need world/archive locks. Never retain
+        // the item's mutex across it, and never persist its answer.
+        let granted = query(&world, &snapshot);
+        let current = self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if resolve(current.item.id).is_none() {
+            return self.entity.is_fire_immune();
+        }
+        finish_registered_item_fire_query(
+            inherent,
+            &snapshot,
+            &current,
+            granted,
+            !self.entity.is_removed() && Arc::ptr_eq(&world, &self.entity.world.load_full()),
+        )
+    }
+
     fn ignore_explosion(
         &self,
         explosion: &crate::world::Explosion<'_>,
