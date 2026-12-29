@@ -4269,6 +4269,8 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) -> Vec<(BlockPos, BlockStateId)> {
+        const ENCODED_CHUNK_CACHE_MAX_ENTRIES: usize = 512;
+        const ENCODED_CHUNK_CACHE_PRUNE_INTERVAL: u64 = 40;
         let start = std::time::Instant::now();
 
         self.flush_block_updates();
@@ -4349,12 +4351,39 @@ impl World {
                 },
             );
         }
-        if self.encoded_chunk_cache_dirty.load(Ordering::Acquire)
-            && self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel)
-        {
-            self.encoded_chunk_cache.clear();
-            if self.encoded_chunk_cache.capacity() > 64 {
-                self.encoded_chunk_cache.shrink_to_fit();
+        if self.encoded_chunk_cache_dirty.load(Ordering::Acquire) {
+            if player_count <= 1 {
+                if self.encoded_chunk_cache_dirty.swap(false, Ordering::AcqRel) {
+                    self.encoded_chunk_cache.clear();
+                    if self.encoded_chunk_cache.capacity() > 64 {
+                        self.encoded_chunk_cache.shrink_to_fit();
+                    }
+                }
+            } else if self.encoded_chunk_cache.len() > ENCODED_CHUNK_CACHE_MAX_ENTRIES
+                || self
+                    .sleep_tick
+                    .load(Ordering::Relaxed)
+                    .is_multiple_of(ENCODED_CHUNK_CACHE_PRUNE_INTERVAL)
+            {
+                self.encoded_chunk_cache.retain(|_, cached| {
+                    cached
+                        .chunk_ref
+                        .upgrade()
+                        .is_some_and(|c| c.revision.load(Ordering::Acquire) == cached.revision)
+                });
+                if self.encoded_chunk_cache.len() > ENCODED_CHUNK_CACHE_MAX_ENTRIES {
+                    self.encoded_chunk_cache.clear();
+                }
+                if self.encoded_chunk_cache.is_empty() {
+                    self.encoded_chunk_cache_dirty
+                        .store(false, Ordering::Release);
+                    if !self.encoded_chunk_cache.is_empty() {
+                        self.encoded_chunk_cache_dirty
+                            .store(true, Ordering::Release);
+                    } else if self.encoded_chunk_cache.capacity() > 64 {
+                        self.encoded_chunk_cache.shrink_to_fit();
+                    }
+                }
             }
         }
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen

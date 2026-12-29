@@ -463,7 +463,7 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     mut writer: TCPNetworkEncoder<W>,
     batch: &[FramePacket],
 ) -> (TCPNetworkEncoder<W>, Vec<u8>, Option<PacketEncodeError>) {
-    let mut frame = Vec::new();
+    let mut frame = writer.take_frame_scratch();
     let frame_err = writer
         .frame_packet_slice(batch.iter().map(|packet| &packet.data), &mut frame)
         .err();
@@ -729,6 +729,7 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
             }
             return None;
         }
+        writer.return_frame_scratch(frame);
 
         let written_bytes: usize = returned_batch.iter().map(|packet| packet.reserved).sum();
         decrement_pending_bytes(&ctx.pending_bytes, written_bytes);

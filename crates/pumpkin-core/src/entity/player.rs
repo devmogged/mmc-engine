@@ -930,6 +930,13 @@ fn spawn_chunk_batch_encode(
             ReadyEncodedBatch::Compact(crate::net::ChunkSender::encode_batch_compact(
                 &batch, compact_v5,
             ))
+        } else if world.players.load().len() > 1 {
+            let encoded =
+                crate::net::ChunkSender::encode_batch_shared(&batch, &world.encoded_chunk_cache);
+            world
+                .encoded_chunk_cache_dirty
+                .store(true, Ordering::Release);
+            ReadyEncodedBatch::Standard(encoded)
         } else {
             let mut local_cache = rustc_hash::FxHashMap::default();
             ReadyEncodedBatch::Standard(crate::net::ChunkSender::encode_batch(
