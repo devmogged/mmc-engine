@@ -266,6 +266,22 @@ impl Mob for SlimeEntity {
             cube_mob::tick_cube_mob(self);
         }
     }
+
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        if self.can_deal_damage() {
+            Some(crate::entity::ai::goal::GoalReach {
+                entities: 1.0,
+                players: 1.0,
+                ..Default::default()
+            })
+        } else {
+            Some(crate::entity::ai::goal::GoalReach::default())
+        }
+    }
 }
 
 #[cfg(test)]

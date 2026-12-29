@@ -533,18 +533,26 @@ impl HopperBlockEntity {
         if !world.has_entities_in_box(&search_box) {
             return None;
         }
-        let mut candidates = world.get_entities_of_type_at_box(&search_box, |ty| {
-            ty.id == EntityType::CHEST_MINECART.id
-                || ty.id == EntityType::HOPPER_MINECART.id
-                || crate::entity::vehicle::boat::is_chest_boat(ty)
-        });
-        candidates
-            .retain(|entity| entity.get_entity().is_alive() && entity.has_container_inventory());
-        if candidates.is_empty() {
-            return None;
-        }
-        let index = rand::rng().random_range(0..candidates.len());
-        candidates[index].get_container_inventory()
+        let mut chosen: Option<Arc<dyn EntityBase>> = None;
+        let mut count = 0usize;
+        world.visit_entities_of_type_at_box(
+            &search_box,
+            |ty| {
+                ty.id == EntityType::CHEST_MINECART.id
+                    || ty.id == EntityType::HOPPER_MINECART.id
+                    || crate::entity::vehicle::boat::is_chest_boat(ty)
+            },
+            |entity| {
+                if entity.get_entity().is_alive() && entity.has_container_inventory() {
+                    count += 1;
+                    if count == 1 || rand::rng().random_range(0..count) == 0 {
+                        chosen = Some(entity);
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        chosen?.get_container_inventory()
     }
 
     /// Vanilla `getSlots`: a `WorldlyContainer` names the slots of a face, any other container

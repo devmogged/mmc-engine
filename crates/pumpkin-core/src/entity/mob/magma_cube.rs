@@ -182,6 +182,22 @@ impl Mob for MagmaCubeEntity {
     fn mob_push(&self, entity: &dyn EntityBase) {
         cube_mob::push(self, entity);
     }
+
+    fn has_audited_tick(&self) -> bool {
+        self.get_size() <= 4
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        if self.can_deal_damage() {
+            Some(crate::entity::ai::goal::GoalReach {
+                entities: 1.0,
+                players: 1.0,
+                ..Default::default()
+            })
+        } else {
+            Some(crate::entity::ai::goal::GoalReach::default())
+        }
+    }
 }
 
 #[cfg(test)]
