@@ -363,6 +363,17 @@ impl Animal for RabbitEntity {
 }
 
 impl Mob for RabbitEntity {
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: 1.5,
+            ..Default::default()
+        })
+    }
+
     fn mob_sound_source(&self) -> SoundCategory {
         if self.get_variant() == RabbitVariant::Evil {
             SoundCategory::Hostile
@@ -868,5 +879,24 @@ impl Goal for RaidGardenGoal {
 
     fn controls(&self) -> Controls {
         self.inner.controls()
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        if !running
+            && (self.inner.cooldown > 0
+                || !mob
+                    .get_entity()
+                    .world
+                    .load()
+                    .level_info
+                    .load()
+                    .game_rules
+                    .mob_griefing
+                || as_rabbit(mob)
+                    .is_some_and(|rabbit| rabbit.more_carrot_ticks.load(Ordering::Relaxed) > 2))
+        {
+            return Some(GoalReach::default());
+        }
+        None
     }
 }
