@@ -19,7 +19,7 @@ use crate::entity::{
     ageable::DEFAULT_BABY_SPAWN_CHANCE,
     ai::behavior::hunting::{self, Hunt},
     ai::control::{Control, MoveControlTrait, move_control::MoveControl},
-    ai::goal::{Goal, to_goal_ticks},
+    ai::goal::{Goal, GoalReach, to_goal_ticks},
     ai::target_match::TargetMatch,
     mob::{Mob, MobEntity, conversion, equipment::RegionalDifficulty, spawn::SpawnGroupData},
     push_entity,
@@ -526,6 +526,13 @@ impl Goal for CubeMobFloatGoal {
     fn controls(&self) -> crate::entity::ai::goal::Controls {
         crate::entity::ai::goal::Controls::JUMP | crate::entity::ai::goal::Controls::MOVE
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: 1.2,
+            ..Default::default()
+        })
+    }
 }
 
 pub struct CubeMobAttackGoal {
@@ -584,6 +591,10 @@ impl Goal for CubeMobAttackGoal {
     fn controls(&self) -> crate::entity::ai::goal::Controls {
         crate::entity::ai::goal::Controls::LOOK
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
+    }
 }
 
 pub struct CubeMobRandomDirectionGoal {
@@ -636,6 +647,10 @@ impl Goal for CubeMobRandomDirectionGoal {
     fn controls(&self) -> crate::entity::ai::goal::Controls {
         crate::entity::ai::goal::Controls::LOOK
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
+    }
 }
 
 pub struct CubeMobKeepOnJumpingGoal {
@@ -666,5 +681,12 @@ impl Goal for CubeMobKeepOnJumpingGoal {
 
     fn controls(&self) -> crate::entity::ai::goal::Controls {
         crate::entity::ai::goal::Controls::JUMP | crate::entity::ai::goal::Controls::MOVE
+    }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: 1.0,
+            ..Default::default()
+        })
     }
 }

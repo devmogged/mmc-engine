@@ -158,6 +158,15 @@ impl NeutralMob for ZombifiedPiglinEntity {
 impl Mob for ZombifiedPiglinEntity {
     crate::zombie_mob_hooks!(entity);
 
+    fn has_audited_tick(&self) -> bool {
+        !self.entity.can_break_doors()
+            && !self.entity.is_converting()
+            && !self.neutral_data.restore_target.load(Ordering::Relaxed)
+            && self.get_persistent_anger_target().is_none()
+            && self.get_mob_entity().stored_target().is_none()
+            && !self.is_angry()
+    }
+
     fn wants_to_pick_up(
         &self,
         stack: &ItemStack,

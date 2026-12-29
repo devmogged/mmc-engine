@@ -18,7 +18,7 @@ use super::abstract_fish::{AbstractFish, FishData};
 use crate::entity::bucketable::Bucketable;
 use crate::entity::{
     Entity, EntityBase,
-    ai::goal::Goal,
+    ai::goal::{Goal, GoalReach},
     ai::target_predicate::TargetPredicate,
     mob::{Mob, MobEntity},
     player::Player,
@@ -241,6 +241,22 @@ impl Mob for PufferfishEntity {
         self.set_from_bucket(self.is_from_bucket());
         self.set_puff_state(self.get_puff_state());
     }
+
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<GoalReach> {
+        if self.get_puff_state() > STATE_SMALL {
+            Some(GoalReach {
+                entities: STING_RANGE,
+                players: STING_RANGE,
+                ..Default::default()
+            })
+        } else {
+            Some(GoalReach::default())
+        }
+    }
 }
 
 crate::impl_abstract_fish!(
@@ -307,5 +323,13 @@ impl Goal for PufferfishPuffGoal {
         if let Some(fish) = Self::fish(mob) {
             fish.inflate_counter.store(0, Relaxed);
         }
+    }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            entities: PUFF_RANGE,
+            players: PUFF_RANGE,
+            ..Default::default()
+        })
     }
 }

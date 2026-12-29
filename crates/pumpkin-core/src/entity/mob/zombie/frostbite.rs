@@ -20,7 +20,7 @@ use crate::entity::ai::behavior::hunting;
 use crate::entity::ai::goal::ranged_attack::{AttackInterval, RangedAttackGoal};
 use crate::entity::ai::goal::wander_around::WanderAroundGoal;
 use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
-use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::goal::{Controls, Goal, GoalReach};
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::mob::equipment::RegionalDifficulty;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
@@ -219,6 +219,12 @@ impl RangedAttackMob for FrostbiteEntity {
 impl Mob for FrostbiteEntity {
     crate::zombie_mob_hooks!(entity);
 
+    fn has_audited_tick(&self) -> bool {
+        !self.entity.can_break_doors()
+            && !self.entity.is_converting()
+            && !self.get_entity().is_submerged_in_water()
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityFrostbiteStep, 0.15, 1.0);
     }
@@ -345,5 +351,9 @@ impl Goal for RangedZombieRangedAttackGoal {
 
     fn controls(&self) -> Controls {
         self.goal.controls()
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.goal.tick_reach(mob, running)
     }
 }

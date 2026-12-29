@@ -1,4 +1,4 @@
-use super::Goal;
+use super::{Goal, GoalReach};
 use crate::entity::ai::util::goal_utils;
 use crate::entity::mob::Mob;
 use pumpkin_data::entity::EntityType;
@@ -61,5 +61,22 @@ impl Goal for ResetUniversalAngerGoal {
                 other_neutral.forget_current_target_and_refresh_universal_anger();
             }
         }
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        if !running
+            && (!mob
+                .get_entity()
+                .world
+                .load()
+                .level_info
+                .load()
+                .game_rules
+                .universal_anger
+                || !self.was_hurt_by_player(mob))
+        {
+            return Some(GoalReach::default());
+        }
+        None
     }
 }
