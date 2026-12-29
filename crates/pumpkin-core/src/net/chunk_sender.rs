@@ -637,7 +637,9 @@ impl ChunkSender {
                 return None;
             }
 
-            chunk_buf.shrink_to_fit();
+            if chunk_buf.capacity().saturating_sub(chunk_buf.len()) > 4096 {
+                chunk_buf.shrink_to_fit();
+            }
             let encoded = EncodedChunk {
                 position: pos,
                 payload: Bytes::from(chunk_buf),
@@ -645,7 +647,10 @@ impl ChunkSender {
                 chunk_ref: Arc::downgrade(chunk),
                 revision,
             };
-            cache.insert(pos, encoded.clone());
+            // Only publish into the shared cache when the chunk did not mutate mid-encode.
+            if chunk.revision.load(std::sync::atomic::Ordering::Acquire) == revision {
+                cache.insert(pos, encoded.clone());
+            }
             Some(encoded)
         };
         if batch.chunks.len() <= 4 {
