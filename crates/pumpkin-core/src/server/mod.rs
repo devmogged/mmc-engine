@@ -95,6 +95,44 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CompletedActiveItemUse {
+    Inactive,
+    Active {
+        hand: pumpkin_util::Hand,
+        item: String,
+        duration: i32,
+        remaining: i32,
+        elapsed: i32,
+    },
+}
+
+impl CompletedActiveItemUse {
+    fn from_fields(
+        duration: i32,
+        remaining: i32,
+        hand: Option<pumpkin_util::Hand>,
+        item: Option<&str>,
+    ) -> Option<Self> {
+        match (hand, item) {
+            (None, None) if duration == 0 && remaining == 0 => Some(Self::Inactive),
+            (Some(hand), Some(item))
+                if remaining > 0 && duration >= remaining && !item.is_empty() =>
+            {
+                Some(Self::Active {
+                    hand,
+                    item: item.to_owned(),
+                    duration,
+                    remaining,
+                    // At this state, Release uses duration - remaining; Tick adds one.
+                    elapsed: duration - remaining,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A bounded request for a guarded cross-world player movement.
 pub struct GuardedDimensionTeleport {
     pub source: Arc<World>,
@@ -2647,6 +2685,57 @@ impl Server {
         })
     }
 
+    /// Observe an active use after a complete frozen ticker iteration.
+    ///
+    /// Player/network ticking continues when the world is frozen. This samples
+    /// the living entity's actual ordinary use counters; it does not stop that
+    /// ticker, advance use, or predict the elapsed value of a later release.
+    pub(crate) fn completed_frozen_active_item_use(
+        &self,
+        player: &Player,
+    ) -> Option<CompletedActiveItemUse> {
+        self.tick_boundary.snapshot(|| {
+            let manager = &self.tick_rate_manager;
+            let frozen_idle =
+                || manager.is_frozen() && !manager.is_stepping_forward() && !manager.is_sprinting();
+            let same_player = || {
+                !player.get_entity().is_removed()
+                    && player.living_entity.is_alive()
+                    && self.worlds.load().iter().any(|world| {
+                        world
+                            .players
+                            .load()
+                            .iter()
+                            .any(|current| std::ptr::eq(current.as_ref(), player))
+                    })
+            };
+            if !frozen_idle() || !same_player() {
+                return None;
+            }
+            let living = &player.living_entity;
+            let sample = || {
+                let duration = living.item_use_duration.load(Ordering::Relaxed);
+                let remaining = living.item_use_time.load(Ordering::Relaxed);
+                let stack = living.item_in_use.try_lock().ok()?;
+                let hand = living.active_hand.try_lock().ok()?;
+                let item: Option<&str> = match stack.as_ref() {
+                    None => None,
+                    Some(stack) if !stack.is_empty() => Some(&stack.item.registry_key),
+                    Some(_) => return None,
+                };
+                if duration != living.item_use_duration.load(Ordering::Relaxed)
+                    || remaining != living.item_use_time.load(Ordering::Relaxed)
+                {
+                    return None;
+                }
+                CompletedActiveItemUse::from_fields(duration, remaining, *hand, item)
+            };
+            let first = sample()?;
+            let second = sample()?;
+            (first == second && frozen_idle() && same_player()).then_some(first)
+        })
+    }
+
     /// Updates the tick time statistics with the duration of the last tick.
     pub fn update_tick_times(&self, tick_duration_nanos: i64) {
         let tick_count = self.tick_count.fetch_add(1, Ordering::Relaxed);
@@ -3242,5 +3331,58 @@ mod tests {
             fs::remove_dir_all(&root).unwrap();
         }
         server.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod completed_active_item_use_tests {
+    use super::CompletedActiveItemUse;
+    use pumpkin_util::Hand;
+
+    #[test]
+    fn exact_active_counters_are_not_world_age_or_tick_phase_values() {
+        assert_eq!(
+            CompletedActiveItemUse::from_fields(60, 55, Some(Hand::Right), Some("example:item")),
+            Some(CompletedActiveItemUse::Active {
+                hand: Hand::Right,
+                item: "example:item".to_owned(),
+                duration: 60,
+                remaining: 55,
+                elapsed: 5,
+            })
+        );
+        assert_eq!(
+            CompletedActiveItemUse::from_fields(60, 60, Some(Hand::Left), Some("example:item")),
+            Some(CompletedActiveItemUse::Active {
+                hand: Hand::Left,
+                item: "example:item".to_owned(),
+                duration: 60,
+                remaining: 60,
+                elapsed: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn inactive_is_distinct_from_inconsistent_or_finished_use() {
+        assert_eq!(
+            CompletedActiveItemUse::from_fields(0, 0, None, None),
+            Some(CompletedActiveItemUse::Inactive)
+        );
+        for (duration, remaining, hand, item) in [
+            (60, 61, Some(Hand::Right), Some("example:item")),
+            (60, 0, Some(Hand::Right), Some("example:item")),
+            (-1, 1, Some(Hand::Right), Some("example:item")),
+            (60, -1, Some(Hand::Right), Some("example:item")),
+            (60, 55, None, Some("example:item")),
+            (60, 55, Some(Hand::Right), None),
+            (60, 55, Some(Hand::Right), Some("")),
+            (60, 55, None, None),
+        ] {
+            assert_eq!(
+                CompletedActiveItemUse::from_fields(duration, remaining, hand, item),
+                None
+            );
+        }
     }
 }
