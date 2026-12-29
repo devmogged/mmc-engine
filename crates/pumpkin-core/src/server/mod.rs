@@ -2720,7 +2720,7 @@ impl Server {
                 let hand = living.active_hand.try_lock().ok()?;
                 let item: Option<&str> = match stack.as_ref() {
                     None => None,
-                    Some(stack) if !stack.is_empty() => Some(&stack.item.registry_key),
+                    Some(stack) if !stack.is_empty() => Some(stack.item.registry_key),
                     Some(_) => return None,
                 };
                 if duration != living.item_use_duration.load(Ordering::Relaxed)
