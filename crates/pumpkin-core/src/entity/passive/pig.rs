@@ -298,7 +298,7 @@ impl Mob for PigEntity {
                 .set_rotation(yaw, entity.pitch.load() * 0.5);
             self.get_entity().body_yaw.store(yaw);
             self.get_entity().head_yaw.store(yaw);
-            self.steering.tick_boost();
+            self.steering.tick_boost(self.get_entity());
         }
     }
 
@@ -361,6 +361,7 @@ impl Mob for PigEntity {
             "sound_variant",
             format!("minecraft:{}", self.sound_variant().to_name()),
         );
+        self.steering.save(nbt);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
@@ -370,6 +371,7 @@ impl Mob for PigEntity {
         );
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
+        self.steering.load(self.get_entity(), nbt);
         if let Some(variant_str) = nbt.get_string("variant") {
             self.mob_set_variant_name(variant_str);
         }

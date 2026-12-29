@@ -71,24 +71,17 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let Some(feature) = self.configured() else {
-            return false;
-        };
-        if let ConfiguredFeature::SculkPatch(feature) = feature {
-            feature.generate_in_proto_chunk(chunk, random, pos)
-        } else {
-            let min_y = chunk.generation_bottom_y();
-            let height = chunk.generation_height();
-            self.generate(
-                chunk,
-                block_registry,
-                min_y,
-                height,
-                feature_name,
-                random,
-                pos,
-            )
-        }
+        let min_y = chunk.generation_bottom_y();
+        let height = chunk.generation_height();
+        self.generate(
+            chunk,
+            block_registry,
+            min_y,
+            height,
+            feature_name,
+            random,
+            pos,
+        )
     }
 
     #[expect(clippy::too_many_arguments)]

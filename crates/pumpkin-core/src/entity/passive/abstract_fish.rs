@@ -18,6 +18,9 @@ use super::water_animal::WaterAnimal;
 
 pub struct FishData {
     pub from_bucket: AtomicBool,
+    // Per entity: modded species can walk on dry land without inheriting the
+    // fish carrier's involuntary impulse and sound. Ordinary fish default on.
+    dry_flop_enabled: AtomicBool,
     /// Air restored on immersion. The host reapplies species overrides on load.
     pub wet_air_supply: AtomicI32,
 }
@@ -26,14 +29,23 @@ impl Default for FishData {
     fn default() -> Self {
         Self {
             from_bucket: AtomicBool::new(false),
+            dry_flop_enabled: AtomicBool::new(true),
             wet_air_supply: AtomicI32::new(crate::entity::breath::MAX_AIR),
         }
     }
 }
 
+impl FishData {
+    /// Change only the dry, grounded `AbstractFish` impulse and its matching sound.
+    /// A host should restore its species policy on creation and load.
+    pub fn set_dry_flop_enabled(&self, enabled: bool) {
+        self.dry_flop_enabled.store(enabled, Relaxed);
+    }
+}
+
 const WATER_ACCELERATION: f32 = 0.01;
-const WATER_FRICTION: f64 = 0.9;
-const SINK_SPEED: f64 = 0.005;
+pub(crate) const WATER_FRICTION: f64 = 0.9;
+pub(crate) const SINK_SPEED: f64 = 0.005;
 const FLOP_HORIZONTAL: f32 = 0.05;
 const FLOP_VERTICAL: f32 = 0.4;
 
@@ -131,6 +143,7 @@ pub trait AbstractFish: WaterAnimal + crate::entity::bucketable::Bucketable {
         if !entity.is_in_water()
             && entity.on_ground.load(Relaxed)
             && entity.vertical_collision.load(Relaxed)
+            && self.fish_data().dry_flop_enabled.load(Relaxed)
         {
             let mut rng = self.get_random();
             entity.velocity.store(
@@ -330,9 +343,12 @@ macro_rules! fish_mob_hooks {
             )
         }
 
-        fn check_spawn_obstruction(&self, world: &$crate::world::World) -> bool {
+        fn check_spawn_obstruction(
+            &self,
+            level: &dyn $crate::entity::mob::spawn::SpawnRuleLevel,
+        ) -> bool {
             $crate::entity::passive::water_animal::WaterAnimal::water_animal_spawn_obstruction(
-                self, world,
+                self, level,
             )
         }
 
@@ -384,4 +400,23 @@ macro_rules! schooling_fish_mob_hooks {
             Some(reach)
         }
     };
+}
+
+#[cfg(test)]
+mod dry_flop_policy_tests {
+    use super::*;
+
+    #[test]
+    fn disabling_one_fish_keeps_other_carriers_and_air_untouched() {
+        let selected = FishData::default();
+        let other = FishData::default();
+        assert!(selected.dry_flop_enabled.load(Relaxed));
+        selected.wet_air_supply.store(400, Relaxed);
+        selected.set_dry_flop_enabled(false);
+        assert!(!selected.dry_flop_enabled.load(Relaxed));
+        assert!(other.dry_flop_enabled.load(Relaxed));
+        assert_eq!(selected.wet_air_supply.load(Relaxed), 400);
+        selected.set_dry_flop_enabled(true);
+        assert!(selected.dry_flop_enabled.load(Relaxed));
+    }
 }

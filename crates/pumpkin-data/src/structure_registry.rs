@@ -152,7 +152,7 @@ impl StructureRegistry {
             .collect()
     }
 
-    /// Checks that recursive placement checks cannot revisit a set.
+    /// Checks that exclusion selectors resolve and placement cannot revisit a set.
     pub fn validate_exclusions(&self) -> Result<(), String> {
         let by_name: HashMap<_, _> = self
             .set_names
@@ -168,11 +168,21 @@ impl StructureRegistry {
                 continue;
             };
             for name in zone.other_sets {
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                if let Some(&other) = by_name.get(name) {
-                    dependencies[index].push(other);
-                    indegree[other] += 1;
+                if name.starts_with('#') {
+                    return Err(format!(
+                        "structure set {} uses unsupported exclusion tag {name}",
+                        self.set_names[index]
+                    ));
                 }
+                let normalized = name.strip_prefix("minecraft:").unwrap_or(name);
+                let Some(&other) = by_name.get(normalized) else {
+                    return Err(format!(
+                        "structure set {} names unknown exclusion set {name}",
+                        self.set_names[index]
+                    ));
+                };
+                dependencies[index].push(other);
+                indegree[other] += 1;
             }
         }
         let mut ready: Vec<_> = indegree

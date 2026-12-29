@@ -18,11 +18,11 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
         name: "CUSTOM",
         volume: 1.0,
         pitch: 1.0,
-        break_sound: Sound::BlockMetalBreak,
-        step_sound: Sound::BlockLadderStep,
-        place_sound: Sound::BlockMetalPlace,
-        hit_sound: Sound::BlockMetalHit,
-        fall_sound: Sound::BlockLadderFall,
+        break_sound: Some(Sound::BlockMetalBreak),
+        step_sound: Some(Sound::BlockLadderStep),
+        place_sound: Some(Sound::BlockMetalPlace),
+        hit_sound: Some(Sound::BlockMetalHit),
+        fall_sound: Some(Sound::BlockLadderFall),
     };
     assert!(
         registry
@@ -63,7 +63,7 @@ fn mixed_sound_profile_is_scoped_to_the_registered_block() -> Result<(), Box<dyn
     );
     assert_eq!(
         Block::LADDER.default_state.get_sound_type().break_sound,
-        Sound::BlockLadderBreak
+        Some(Sound::BlockLadderBreak)
     );
     assert!(
         registry
@@ -94,7 +94,7 @@ fn custom_physics_overrides_template_without_mutating_vanilla()
     let block = registry.block("test:alloy").ok_or("missing alloy")?;
     assert_eq!(block.hardness, 50.0);
     assert_eq!(block.blast_resistance, 50.0);
-    assert_eq!(block.default_state.hardness, 50.0);
+    assert_eq!(block.hardness, 50.0);
     assert!(block.default_state.tool_required());
     assert_eq!(block.default_state.sound_type, properties.sound_type);
     assert_eq!(Block::NETHERITE_BLOCK.blast_resistance, 1200.0);
@@ -199,8 +199,9 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert!(opaque.is_solid_render());
     assert!(opaque.can_occlude());
     assert_eq!(opaque.opacity, 15);
+    // 26.4 keeps the push reaction per block, as vanilla does; the first state sets it.
     assert_eq!(
-        opaque.piston_behavior,
+        block.piston_behavior,
         crate::block_state::PistonBehavior::Destroy
     );
     let transparent = &block.states[1];
@@ -208,10 +209,6 @@ fn native_face_support_and_water_fill_are_exact_per_state() -> Result<(), Box<dy
     assert!(!transparent.can_occlude());
     assert_eq!(transparent.opacity, 0);
     assert!(transparent.is_solid_block());
-    assert_eq!(
-        transparent.piston_behavior,
-        crate::block_state::PistonBehavior::Normal
-    );
     for (index, solid_face, allowed) in [
         (0, BlockDirection::South, false),
         (1, BlockDirection::West, true),
@@ -397,10 +394,7 @@ fn registered_sign_keeps_its_vanilla_block_entity_type() -> Result<(), Box<dyn s
     ] {
         let block = registry.block(name).ok_or("missing sign")?;
         let state = block.default_state;
-        assert_eq!(
-            state.block_entity_type,
-            template.default_state.block_entity_type
-        );
+        assert_eq!(block.block_entity_type, template.block_entity_type);
         assert_eq!(
             registry
                 .state(state.id.as_u32())
@@ -625,10 +619,7 @@ fn registered_properties_handle_noncontiguous_state_ids() -> Result<(), Box<dyn 
     registry.install()?;
     #[cfg(feature = "fluid")]
     assert_eq!(
-        crate::fluid::FlowingFluidProperties::from_state_id(
-            first_id,
-            &crate::fluid::Fluid::FLOWING_WATER
-        ),
+        crate::fluid::FlowingFluidProperties::from_state_id(first_id, &crate::fluid::Fluid::WATER),
         None
     );
     assert_eq!(
@@ -785,8 +776,8 @@ fn a_slab_can_copy_a_different_blocks_material() -> Result<(), Box<dyn std::erro
         state.collision_shapes,
         Block::STONE_SLAB.default_state.collision_shapes
     );
-    assert_eq!(state.get_sound_type().name, "CALCITE");
-    assert_eq!(state.hardness, 1.25);
+    assert_eq!(state.get_sound_type().name, "minecraft:calcite");
+    assert_eq!(block.hardness, 1.25);
     assert_eq!(block.blast_resistance, 0.75);
     assert_eq!(block.map_color, MapColor::TERRACOTTA_YELLOW.id);
     Ok(())
@@ -823,7 +814,7 @@ fn explicit_physics_preserve_material_and_collision() -> Result<(), Box<dyn std:
         Block::STONE_SLAB.default_state.collision_shapes
     );
     assert_eq!(block.default_state.sound_type, properties.sound_type);
-    assert_eq!(block.default_state.hardness, 50.0);
+    assert_eq!(block.hardness, 50.0);
     assert!(block.default_state.tool_required());
     assert_eq!(block.hardness, 50.0);
     assert_eq!(block.blast_resistance, 50.0);
@@ -971,6 +962,23 @@ fn block_item_defaults_preserve_carrier_and_registry_identity()
 }
 
 #[test]
+fn inline_fuel_preserves_the_complete_signed_int_range() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{data_component_impl::CookingFuelImpl, item_stack::ItemStack};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let mut stack = ItemStack::new(1, &Item::PAPER);
+    for duration in [0, 32_767, 57_600, 65_535, 65_536, i32::MAX] {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("burn_time", duration);
+        let component = CookingFuelImpl::read_data(&NbtTag::Compound(nbt)).ok_or("invalid fuel")?;
+        stack.set_data_component(component);
+        assert_eq!(stack.cooking_fuel_ticks(false), Some(duration as u32));
+        assert_eq!(stack.cooking_fuel_ticks(true), Some((duration / 2) as u32));
+    }
+    Ok(())
+}
+
+#[test]
 fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
     use crate::item_stack::{ItemStack, VanillaItemOverride, register_vanilla_item_override};
 
@@ -990,6 +998,72 @@ fn vanilla_fuel_overrides_are_independent_and_preserve_defaults() {
     register_vanilla_item_override(&Item::SOUL_TORCH, VanillaItemOverride::Fuel(0));
     assert!(!soul_torch.is_cooking_fuel());
     assert_eq!(torch.cooking_fuel_ticks(false), Some(400));
+}
+
+#[cfg(feature = "flower_pot")]
+#[test]
+fn multi_state_pots_keep_one_plant_binding_and_the_first_default_state() -> std::io::Result<()> {
+    use crate::block_state::BlockState;
+
+    let pot_definition = |name: &str, second: &'static BlockState| {
+        let mut pot = definition(name);
+        Arc::make_mut(&mut pot.states[0].properties).insert("open".into(), "true".into());
+        pot.states[0].physical = Block::POTTED_POPPY.default_state;
+        pot.states.push(StateDefinition {
+            random_ticks: true,
+            properties: Arc::new([("open".into(), "false".into())].into()),
+            physical: second,
+            luminance: None,
+            face_support: None,
+            connections: None,
+            predicates: super::StatePredicates::default(),
+            water_fill: None,
+            carrier: Block::NOTE_BLOCK.default_state.id,
+            carrier_replacement: None,
+            shape: Vec::new(),
+        });
+        pot
+    };
+    let mut entity_pot = pot_definition("test:entity_pot", Block::POTTED_POPPY.default_state);
+    entity_pot.entity = Some("test:pot_entity".into());
+    let dir = tempfile::tempdir()?;
+    let mut registry = Registry::open(
+        &dir.path().join("registry.dat"),
+        &[
+            pot_definition("test:pot", Block::POTTED_POPPY.default_state),
+            pot_definition("test:mixed_pot", Block::STONE.default_state),
+            entity_pot,
+        ],
+        &[],
+    )?;
+    assert!(
+        registry
+            .add_flower_pot("test:mixed_pot", "minecraft:potato")
+            .is_err()
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:entity_pot", "minecraft:potato")
+            .is_err()
+    );
+    registry.add_flower_pot("test:pot", "minecraft:carrot")?;
+    let pot = registry
+        .block("test:pot")
+        .ok_or_else(|| super::invalid("missing pot"))?;
+    assert_eq!(pot.states.len(), 2);
+    assert_eq!(pot.default_state.id, pot.states[0].id);
+    assert_ne!(pot.states[0].id, pot.states[1].id);
+    assert_eq!(registry.pots_by_item.get(&Item::CARROT.id), Some(&pot.id));
+    assert_eq!(
+        registry.plants_by_pot.get(&pot.id).map(|item| item.id),
+        Some(Item::CARROT.id)
+    );
+    assert!(
+        registry
+            .add_flower_pot("test:pot", "minecraft:potato")
+            .is_err()
+    );
+    Ok(())
 }
 
 #[cfg(feature = "flower_pot")]
@@ -1019,6 +1093,35 @@ fn flower_pot_bindings_reject_ambiguous_plants_and_pots() -> std::io::Result<()>
             .is_err()
     );
     registry.add_flower_pot("test:other_pot", "minecraft:potato")?;
+    Ok(())
+}
+
+#[test]
+fn offline_conversion_reuses_saved_ids_without_writing_or_allocating()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("registry.dat");
+    let initial = Registry::open(&path, &[definition("test:ore")], &[])?;
+    let saved = std::fs::read(&path)?;
+    let reopen = |blocks: &[BlockDefinition]| {
+        Registry::from_saved_ids(
+            None,
+            super::SavedIds::read(&path)?,
+            blocks,
+            &[],
+            &[],
+            |_, _| None,
+            |_| None,
+        )
+    };
+    let reopened = reopen(&[definition("test:ore")])?;
+    let old = initial.block("test:ore").ok_or("missing initial ore")?;
+    let new = reopened.block("test:ore").ok_or("missing reopened ore")?;
+    assert_eq!(old.id, new.id);
+    assert_eq!(old.default_state.id, new.default_state.id);
+    assert!(reopen(&[definition("test:ore"), definition("test:new")]).is_err());
+    assert_eq!(std::fs::read(&path)?, saved);
+    assert!(!path.with_extension("tmp").exists());
     Ok(())
 }
 

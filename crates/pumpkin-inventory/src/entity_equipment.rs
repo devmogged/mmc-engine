@@ -69,6 +69,12 @@ impl EntityEquipment {
             .unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 
+    /// Borrows the item in a slot without cloning.
+    #[must_use]
+    pub fn get_ref(&self, slot: &EquipmentSlot) -> Option<&ItemStack> {
+        self.equipment.get(slot)
+    }
+
     /// Checks if all equipment slots are empty.
     pub fn is_empty(&self) -> bool {
         self.equipment.values().all(ItemStack::is_empty)

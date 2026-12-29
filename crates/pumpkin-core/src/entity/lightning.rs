@@ -27,6 +27,18 @@ pub fn install_first_strike_hook(hook: FirstStrikeHook) -> bool {
     FIRST_STRIKE.set(hook).is_ok()
 }
 
+/// Called for an actual, newly reached nonvisual bolt victim, including later flashes.
+///
+/// Return true only after handling the victim's ordinary lightning response.
+/// A declining callback must leave the victim present for its native response.
+/// The engine still records and counts the actual strike for the original victim.
+pub type VictimStrikeHook = fn(&World, &dyn EntityBase, &LightningBoltEntity) -> bool;
+static VICTIM_STRIKE: OnceLock<VictimStrikeHook> = OnceLock::new();
+
+pub fn install_victim_strike_hook(hook: VictimStrikeHook) -> bool {
+    VICTIM_STRIKE.set(hook).is_ok()
+}
+
 pub struct LightningBoltEntity {
     entity: Entity,
     life: AtomicI32,
@@ -93,6 +105,76 @@ impl LightningBoltEntity {
 
     pub fn set_seed(&self, seed: i64) {
         self.seed.store(seed, Ordering::Relaxed);
+    }
+
+    fn strike_nearby_entities(&self) {
+        let entity = &self.entity;
+        let world = entity.world.load();
+        let pos = entity.pos.load();
+
+        let damage_box = BoundingBox::new(
+            Vector3::new(pos.x - 3.0, pos.y - 3.0, pos.z - 3.0),
+            Vector3::new(pos.x + 3.0, pos.y + 9.0, pos.z + 3.0),
+        );
+
+        let entities = world.get_all_at_box(&damage_box);
+        for hit_entity in entities {
+            let hit_id = hit_entity.get_entity().entity_id;
+            if hit_id == entity.entity_id {
+                continue;
+            }
+            let callback = VICTIM_STRIKE.get();
+            let still_here = || {
+                !hit_entity.get_entity().is_removed()
+                    && world
+                        .get_entity_by_id(hit_id)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &hit_entity))
+            };
+            // A previous callback in this same bolt may have removed a later
+            // candidate from the original box snapshot. Never call into a stale victim.
+            if callback.is_some() && !still_here() {
+                continue;
+            }
+            // Finish the per-bolt insert before invoking either user or native code.
+            let is_new_victim = self
+                .hit_entities
+                .lock()
+                .is_ok_and(|mut hits| hits.insert(hit_id));
+            if !is_new_victim {
+                continue;
+            }
+            let handled = callback.is_some_and(|hook| hook(&world, hit_entity.as_ref(), self));
+            if !handled {
+                // A declining hook must not cause native damage or award an
+                // advancement for an actor it removed or replaced during the call.
+                if callback.is_some() && !still_here() {
+                    continue;
+                }
+                hit_entity.on_lightning_strike(hit_entity.as_ref(), self);
+            }
+            if let Some(player) = self.get_cause() {
+                let type_name = format!(
+                    "minecraft:{}",
+                    hit_entity.get_entity().entity_type.resource_name
+                );
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::ChanneledLightning {
+                        victim_type: type_name.clone(),
+                    },
+                );
+                let distance = (player
+                    .position()
+                    .squared_distance_to_vec(&self.entity.pos.load()))
+                .sqrt();
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::LightningStrike {
+                        bystander_type: Some(type_name),
+                        blocks_set_on_fire: self.blocks_set_on_fire.load(Ordering::Relaxed),
+                        distance,
+                    },
+                );
+            }
+        }
     }
 
     fn get_strike_position(&self) -> BlockPos {
@@ -259,48 +341,7 @@ impl EntityBase for LightningBoltEntity {
 
         let current_life = self.life.load(Ordering::Relaxed);
         if current_life >= 0 && !self.visual_only.load(Ordering::Relaxed) {
-            let world = entity.world.load();
-            let pos = entity.pos.load();
-
-            let damage_box = BoundingBox::new(
-                Vector3::new(pos.x - 3.0, pos.y - 3.0, pos.z - 3.0),
-                Vector3::new(pos.x + 3.0, pos.y + 9.0, pos.z + 3.0),
-            );
-
-            let entities = world.get_all_at_box(&damage_box);
-            if let Ok(mut hit_guard) = self.hit_entities.lock() {
-                for hit_entity in entities {
-                    if hit_entity.get_entity().entity_id == entity.entity_id {
-                        continue;
-                    }
-                    let hit_id = hit_entity.get_entity().entity_id;
-                    if hit_guard.insert(hit_id) {
-                        hit_entity.on_lightning_strike(hit_entity.as_ref(), self);
-                        if let Some(player) = self.get_cause() {
-                            let type_name = format!(
-                                "minecraft:{}",
-                                hit_entity.get_entity().entity_type.resource_name
-                            );
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::ChanneledLightning {
-                                    victim_type: type_name.clone(),
-                                },
-                            );
-                            let distance = (player
-                                .position()
-                                .squared_distance_to_vec(&self.entity.pos.load()))
-                            .sqrt();
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::LightningStrike {
-                                    bystander_type: Some(type_name),
-                                    blocks_set_on_fire: self.blocks_set_on_fire.load(Ordering::Relaxed),
-                                    distance,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
+            self.strike_nearby_entities();
         }
     }
 

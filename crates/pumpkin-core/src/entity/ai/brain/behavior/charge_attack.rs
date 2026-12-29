@@ -180,22 +180,34 @@ impl Behavior for ChargeAttack {
             .set_velocity(self.charge_velocity_vector);
 
         let aabb = tick.mob.get_entity().bounding_box.load();
-        let hit = tick
-            .world
-            .get_entities_at_box(&aabb)
-            .into_iter()
-            .chain(
-                tick.world
-                    .get_players_at_box(&aabb)
-                    .into_iter()
-                    .map(|player| player as Arc<dyn EntityBase>),
-            )
-            .find(|candidate| {
-                candidate.get_living_entity().is_some()
+        let mut hit = None;
+        tick.world.visit_entities_of_type_at_box(
+            &aabb,
+            |ty| ty.mob || ty == &pumpkin_data::entity::EntityType::ARMOR_STAND,
+            |candidate| {
+                if candidate.get_living_entity().is_some()
                     && self
                         .charge_targeting
                         .test(tick.world, Some(tick.mob), candidate.as_ref())
+                {
+                    hit = Some(candidate);
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        if hit.is_none() {
+            tick.world.visit_players_at_box(&aabb, |player| {
+                if self
+                    .charge_targeting
+                    .test(tick.world, Some(tick.mob), player.as_ref())
+                {
+                    hit = Some(Arc::clone(player) as Arc<dyn EntityBase>);
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
             });
+        }
 
         if let Some(hit) = hit {
             if tick

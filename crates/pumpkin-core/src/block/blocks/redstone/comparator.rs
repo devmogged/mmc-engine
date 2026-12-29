@@ -4,6 +4,7 @@ use crate::block::entities::comparator::ComparatorBlockEntity;
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId, HorizontalFacingExt,
     block_properties::{ComparatorLikeProperties, HorizontalFacing, ModeComparator},
+    entity::EntityType,
     sound::{Sound, SoundCategory},
 };
 use pumpkin_macros::pumpkin_block;
@@ -167,7 +168,7 @@ impl RedstoneGateBlock<ComparatorLikeProperties> for ComparatorBlock {
     }
 
     fn update_powered(&self, world: &World, pos: BlockPos, state: &BlockState, block: &Block) {
-        if world.is_block_tick_scheduled(&pos, block) {
+        if world.will_block_tick_this_tick(&pos, block) {
             return;
         }
         let (output_signal, has_power) = self.evaluate_signal(world, pos, state, block);
@@ -318,7 +319,9 @@ impl ComparatorBlock {
     ) -> Option<u8> {
         let direction = facing.to_block_direction();
         let mut level = None;
-        for entity in world.get_entities_at_box(&BoundingBox::from_block(&pos)) {
+        for entity in world.get_entities_of_type_at_box(&BoundingBox::from_block(&pos), |ty| {
+            ty.id == EntityType::ITEM_FRAME.id || ty.id == EntityType::GLOW_ITEM_FRAME.id
+        }) {
             let Some(itemframe) = entity.cast_any().downcast_ref::<ItemFrameEntity>() else {
                 continue;
             };

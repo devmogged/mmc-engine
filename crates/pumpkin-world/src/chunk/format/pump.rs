@@ -7,6 +7,7 @@ use std::{
 
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
+use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use tempfile::NamedTempFile;
 use tracing::warn;
@@ -81,6 +82,73 @@ struct V3CachedGroup {
     last_used: u64,
     bytes: usize,
     chunks: FxHashMap<usize, (u64, Bytes)>,
+}
+
+// The current encoding worker count is separate from the amount of decoded data
+// waiting for those workers. One large group is still valid, just as in serial flush.
+const V3_ENCODE_BATCH_GROUPS: usize = 2;
+const V3_ENCODE_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct V3EncodeBatch {
+    groups: Vec<(usize, Vec<V2Chunk>)>,
+    raw_bytes: usize,
+}
+
+impl V3EncodeBatch {
+    fn push(
+        &mut self,
+        gid: usize,
+        chunks: Vec<V2Chunk>,
+        entries: &mut [V3GroupEntry],
+        bodies: &mut [Vec<u8>],
+    ) -> std::io::Result<()> {
+        for chunk in &chunks {
+            self.raw_bytes = self.raw_bytes.saturating_add(chunk.payload.len());
+        }
+        self.groups.push((gid, chunks));
+        if self.groups.len() >= V3_ENCODE_BATCH_GROUPS || self.raw_bytes >= V3_ENCODE_BATCH_BYTES {
+            self.finish(entries, bodies)?;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        entries: &mut [V3GroupEntry],
+        bodies: &mut [Vec<u8>],
+    ) -> std::io::Result<()> {
+        self.raw_bytes = 0;
+        for (gid, entry, body) in encode_v3_groups(std::mem::take(&mut self.groups))? {
+            entries[gid] = entry;
+            bodies[gid] = body;
+        }
+        Ok(())
+    }
+}
+
+fn encode_v3_groups(
+    groups: Vec<(usize, Vec<V2Chunk>)>,
+) -> std::io::Result<Vec<(usize, V3GroupEntry, Vec<u8>)>> {
+    let encode_one = |(gid, mut ch): (usize, Vec<V2Chunk>)| {
+        ch.sort_unstable_by_key(|c| c.index);
+        let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
+        let entry = V3GroupEntry {
+            offset: 0,
+            compressed_len: body.len() as u32,
+            chunk_count: ch.len() as u16,
+            codec,
+            checksum: csum,
+        };
+        Ok((gid, entry, body))
+    };
+    if groups.len() > 1 {
+        // Preserve the first error in group order instead of racing an error reduction.
+        let encoded: Vec<_> = groups.into_par_iter().map(encode_one).collect();
+        encoded.into_iter().collect()
+    } else {
+        groups.into_iter().map(encode_one).collect()
+    }
 }
 
 impl V3GroupCache {
@@ -306,6 +374,7 @@ impl PumpFile {
                     dirty[v3_group_id(s, gshift)] = true;
                 }
             }
+            let mut to_encode = V3EncodeBatch::default();
             for gid in 0..gcount {
                 if !dirty[gid] {
                     let e = old.groups[gid];
@@ -347,7 +416,7 @@ impl PumpFile {
                     }
                 }
                 if !m.is_empty() {
-                    let mut ch: Vec<V2Chunk> = m
+                    let ch: Vec<V2Chunk> = m
                         .into_iter()
                         .map(|(s, (t, p))| V2Chunk {
                             index: s as u16,
@@ -355,18 +424,10 @@ impl PumpFile {
                             payload: p,
                         })
                         .collect();
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
+                    to_encode.push(gid, ch, &mut entries, &mut bodies)?;
                 }
             }
+            to_encode.finish(&mut entries, &mut bodies)?;
         } else if self.v3_index.is_none() && self.file.is_none() && self.v2_chunks.get().is_none() {
             let mut group_slots: Vec<Vec<usize>> = vec![Vec::new(); gcount];
             for &s in self.staged.keys() {
@@ -374,6 +435,7 @@ impl PumpFile {
                     group_slots[v3_group_id(s, gshift)].push(s);
                 }
             }
+            let mut to_encode = V3EncodeBatch::default();
             for (gid, slots) in group_slots.into_iter().enumerate() {
                 if slots.is_empty() {
                     continue;
@@ -392,18 +454,10 @@ impl PumpFile {
                     }
                 }
                 if !ch.is_empty() {
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
+                    to_encode.push(gid, ch, &mut entries, &mut bodies)?;
                 }
             }
+            to_encode.finish(&mut entries, &mut bodies)?;
         } else {
             let mut m: FxHashMap<usize, (u64, Bytes)> = if let Some(old) = self.v3_index.clone() {
                 let mut all = FxHashMap::default();
@@ -459,21 +513,13 @@ impl PumpFile {
                     });
                 }
             }
-            for gid in 0..gcount {
-                let mut ch = std::mem::take(&mut buckets[gid]);
+            let mut to_encode = V3EncodeBatch::default();
+            for (gid, ch) in buckets.into_iter().enumerate() {
                 if !ch.is_empty() {
-                    ch.sort_unstable_by_key(|c| c.index);
-                    let (codec, csum, body) = pump_v2::encode_v3_group(&ch)?;
-                    entries[gid] = V3GroupEntry {
-                        offset: 0,
-                        compressed_len: body.len() as u32,
-                        chunk_count: ch.len() as u16,
-                        codec,
-                        checksum: csum,
-                    };
-                    bodies[gid] = body;
+                    to_encode.push(gid, ch, &mut entries, &mut bodies)?;
                 }
             }
+            to_encode.finish(&mut entries, &mut bodies)?;
         }
 
         let mut cursor =
@@ -727,8 +773,9 @@ impl RegionFile for PumpFile {
     type Encoded = Bytes;
     type Raw = Bytes;
 
-    // Batch solid v2 region rewrites so adjacent chunk saves share one columnar encode.
-    const FLUSH_DELAY: Duration = Duration::from_secs(30);
+    // Batch adjacent chunk unloads into one Pump v3 group rewrite without holding
+    // hundreds of unloaded chunks in staged memory for half a minute.
+    const FLUSH_DELAY: Duration = Duration::from_secs(12);
     const CACHE_CAPACITY: usize = 16;
 
     fn file_name(region: Vector2<i32>) -> String {
@@ -1041,6 +1088,10 @@ impl RegionFile for PumpFile {
         !self.staged.is_empty() || !self.v2_deleted.is_empty()
     }
 
+    fn has_pending_sync(&self) -> bool {
+        self.unsynced
+    }
+
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
         self.flush_with_sync(sync, File::sync_data)
     }
@@ -1051,6 +1102,131 @@ mod v3_tests {
     use super::*;
 
     #[test]
+    fn bounded_group_batches_match_serial_encoding_with_fixed_timestamps() {
+        let mut batch = V3EncodeBatch::default();
+        let mut entries = vec![V3GroupEntry::default(); 5];
+        let mut bodies = vec![Vec::new(); 5];
+        let payload = |index: usize| {
+            let x = i32::try_from(index % 32).unwrap();
+            let z = i32::try_from(index / 32).unwrap();
+            let chunk = crate::chunk::ChunkData::empty_sync(x, z);
+            PumpFile::serialize_chunk(&*chunk).unwrap()
+        };
+        for gid in 0..5 {
+            let index = (gid % 4) * 8 + (gid / 4) * 8 * 32;
+            let chunks = vec![
+                V2Chunk {
+                    index: u16::try_from(index + 1).unwrap(),
+                    timestamp: 23,
+                    payload: payload(index + 1),
+                },
+                V2Chunk {
+                    index: u16::try_from(index).unwrap(),
+                    timestamp: 17,
+                    payload: payload(index),
+                },
+            ];
+            batch.push(gid, chunks, &mut entries, &mut bodies).unwrap();
+            assert!(batch.groups.len() < V3_ENCODE_BATCH_GROUPS);
+            assert!(batch.raw_bytes < V3_ENCODE_BATCH_BYTES);
+            if gid % V3_ENCODE_BATCH_GROUPS == 1 {
+                assert!(batch.groups.is_empty());
+            }
+        }
+        batch.finish(&mut entries, &mut bodies).unwrap();
+        assert!(batch.groups.is_empty());
+        assert_eq!(batch.raw_bytes, 0);
+        for (gid, (entry, saved_body)) in entries.iter().zip(&bodies).enumerate() {
+            let index = (gid % 4) * 8 + (gid / 4) * 8 * 32;
+            let chunks = [
+                V2Chunk {
+                    index: u16::try_from(index).unwrap(),
+                    timestamp: 17,
+                    payload: payload(index),
+                },
+                V2Chunk {
+                    index: u16::try_from(index + 1).unwrap(),
+                    timestamp: 23,
+                    payload: payload(index + 1),
+                },
+            ];
+            let (codec, checksum, body) = pump_v2::encode_v3_group(&chunks).unwrap();
+            assert_eq!(saved_body, &body);
+            assert_eq!(
+                *entry,
+                V3GroupEntry {
+                    offset: 0,
+                    compressed_len: u32::try_from(body.len()).unwrap(),
+                    chunk_count: 2,
+                    codec,
+                    checksum,
+                }
+            );
+        }
+
+        // A single large raw group must drain immediately without waiting for a second group.
+        let large = Bytes::from(vec![0x5a; V3_ENCODE_BATCH_BYTES]);
+        batch
+            .push(
+                0,
+                vec![V2Chunk {
+                    index: 0,
+                    timestamp: 17,
+                    payload: large.clone(),
+                }],
+                &mut entries,
+                &mut bodies,
+            )
+            .unwrap();
+        assert!(batch.groups.is_empty());
+        assert_eq!(batch.raw_bytes, 0);
+        let decoded = pump_v2::decode_v3_group(&entries[0], &bodies[0]).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].payload, large);
+    }
+
+    #[test]
+    fn failed_dirty_group_keeps_previous_file_and_allows_retry_before_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.pump");
+        let region = Vector2::new(0, 0);
+        let mut file = PumpFile::open_v2(&path, region).unwrap();
+        let slots = [0, 8, 16, 24, 256];
+        let original = Bytes::from_static(b"original");
+        let updated = Bytes::from_static(b"replacement");
+        for slot in slots {
+            file.stage_chunk(slot, PumpFile::encode_chunk(original.clone(), &()).unwrap());
+        }
+        file.flush(true).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        for slot in slots {
+            file.stage_chunk(slot, PumpFile::encode_chunk(updated.clone(), &()).unwrap());
+        }
+        // Fail decoding the last group after earlier batches have encoded, before any write.
+        file.stage_chunk(256, Bytes::from_static(b"invalid"));
+        assert!(file.flush(true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let old = PumpFile::open(&path, region).unwrap();
+        for slot in slots {
+            assert_eq!(
+                PumpFile::decode_chunk(old.read_chunk(slot).unwrap().unwrap()).unwrap(),
+                original
+            );
+        }
+        drop(old);
+        file.stage_chunk(256, PumpFile::encode_chunk(updated.clone(), &()).unwrap());
+        file.flush(true).unwrap();
+        drop(file);
+        let reopened = PumpFile::open(&path, region).unwrap();
+        for slot in slots {
+            assert_eq!(
+                PumpFile::decode_chunk(reopened.read_chunk(slot).unwrap().unwrap()).unwrap(),
+                updated
+            );
+        }
+    }
+
+    #[test]
     fn exact_batch_reads_each_requested_v3_group_once_and_keeps_other_slots_independent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.0.0.pump");
@@ -1058,13 +1234,19 @@ mod v3_tests {
         let payload = Bytes::from_static(b"saved");
         let staged = Bytes::from_static(b"staged");
         let mut file = PumpFile::open_v2(&path, region).unwrap();
-        for slot in [0, 1, 2, 8, 9, 16] {
+        let step = 1usize << V3_GROUP_SHIFT;
+        let g1_a = step;
+        let g1_b = step + 1;
+        let advertised = step + 2;
+        let absent = step + 3;
+        let deleted = step * 32;
+        for slot in [0, 1, 2, g1_a, g1_b, deleted] {
             file.stage_chunk(slot, PumpFile::encode_chunk(payload.clone(), &()).unwrap());
         }
         file.flush(true).unwrap();
         let idx = file.v3_index.as_ref().unwrap();
         let group0 = v3_group_id(0, idx.group_shift);
-        let group1 = v3_group_id(8, idx.group_shift);
+        let group1 = v3_group_id(g1_a, idx.group_shift);
         assert_ne!(group0, group1);
         let group0_offset = idx.groups[group0].offset as usize;
         drop(file);
@@ -1074,13 +1256,12 @@ mod v3_tests {
         std::fs::write(&path, raw).unwrap();
         let mut file = PumpFile::open(&path, region).unwrap();
         file.stage_chunk(2, PumpFile::encode_chunk(staged.clone(), &()).unwrap());
-        assert!(file.v2_deleted.insert(16));
+        assert!(file.v2_deleted.insert(deleted));
         // Simulate an index advertising one extra slot in an otherwise valid group.
         // The old exact reader reports this as empty after successful decode.
-        let advertised = 10;
         file.v3_index.as_mut().unwrap().presence[advertised / 8] |= 1 << (advertised % 8);
-        assert!(matches!(file.read_chunk_exact(10), Ok(None)));
-        let requested = [9, 0, 16, 10, 8, 2, 1, 11];
+        assert!(matches!(file.read_chunk_exact(advertised), Ok(None)));
+        let requested = [g1_b, 0, deleted, advertised, g1_a, 2, 1, absent];
         let idx = file.v3_index.as_ref().unwrap();
         let mut groups = Vec::new();
         let mut results = FxHashMap::default();
@@ -1099,11 +1280,11 @@ mod v3_tests {
         assert_eq!(results.get(&0), None); // Group checksum failed.
         assert_eq!(results.get(&1), None);
         assert_eq!(results.get(&2), Some(&Some(staged)));
-        assert_eq!(results.get(&8), Some(&Some(payload.clone())));
-        assert_eq!(results.get(&9), Some(&Some(payload)));
-        assert_eq!(results.get(&10), Some(&None)); // Advertised but absent from a good group.
-        assert_eq!(results.get(&11), Some(&None)); // Not advertised.
-        assert_eq!(results.get(&16), Some(&None)); // Staged deletion.
+        assert_eq!(results.get(&g1_a), Some(&Some(payload.clone())));
+        assert_eq!(results.get(&g1_b), Some(&Some(payload)));
+        assert_eq!(results.get(&advertised), Some(&None)); // Advertised but absent from a good group.
+        assert_eq!(results.get(&absent), Some(&None)); // Not advertised.
+        assert_eq!(results.get(&deleted), Some(&None)); // Staged deletion.
 
         let mut dispatched = FxHashMap::default();
         file.visit_decoded_chunks_exact(&requested, |slot, bytes| {
@@ -1171,7 +1352,10 @@ mod v3_tests {
                 });
             },
         );
-        assert_eq!(groups, (0..16).collect::<Vec<_>>());
+        assert_eq!(
+            groups,
+            (0..v3_group_count(idx.group_shift)).collect::<Vec<_>>()
+        );
         for (slot, got) in snapshot.into_iter().enumerate() {
             let exact = match file.read_chunk_exact(slot) {
                 Ok(None) => Some(None),
@@ -1224,7 +1408,8 @@ mod v3_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("r.0.0.pump");
         let slot_a = 0usize;
-        let slot_b = 8 + 8 * 32;
+        let step = 1usize << V3_GROUP_SHIFT;
+        let slot_b = step + step * 32;
         let pa = Bytes::from_static(b"chunk-payload-group-0-initial");
         let pb = Bytes::from_static(b"chunk-payload-group-5-untouched");
         let mut r = PumpFile::open_v2(&path, Vector2::new(0, 0)).unwrap();

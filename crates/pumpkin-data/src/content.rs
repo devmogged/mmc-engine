@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, hash_map::Entry},
     fs,
     hash::Hasher,
-    io::{self, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     marker::PhantomData,
     path::Path,
     sync::{Arc, OnceLock},
@@ -170,9 +170,6 @@ impl StatePredicates {
             }
             state.opacity = opacity;
         }
-        if let Some(piston) = &self.piston {
-            state.piston_behavior = piston.clone();
-        }
         if self.retained_fluid {
             state.mark_retained_fluid();
         }
@@ -225,7 +222,9 @@ impl BlockPhysics {
             && (self.hardness == -1.0 || self.hardness >= 0.0)
             && self.blast_resistance.is_finite()
             && self.blast_resistance >= 0.0
-            && usize::from(self.sound_type) < crate::block_properties::SOUND_TYPES.len()
+            // `u8::MAX` is a silent state, such as water.
+            && (self.sound_type == u8::MAX
+                || usize::from(self.sound_type) < crate::block_properties::SOUND_TYPES.len())
     }
 }
 
@@ -721,11 +720,9 @@ impl SavedIds {
         match fs::read(path) {
             Ok(bytes) => {
                 if let Some(payload) = bytes.strip_prefix(&REGISTRY_COMPACT_MAGIC) {
-                    use std::io::Read;
-                    let mut dec = flate2::read::ZlibDecoder::new(payload);
-                    let mut raw = Vec::with_capacity(payload.len().saturating_mul(4));
-                    dec.read_to_end(&mut raw)?;
-                    let loaded = decode_id_map_binary(&raw)
+                    let dec = flate2::read::ZlibDecoder::new(payload);
+                    let mut reader = BufReader::with_capacity(64 * 1024, dec);
+                    let loaded = decode_id_map_reader(&mut reader)
                         .ok_or_else(|| invalid("corrupt compact registry id map"))?;
                     return Ok(Self(loaded));
                 }
@@ -755,39 +752,48 @@ impl IdMap {
     }
 }
 
-fn decode_compact_map<T: Copy>(
-    raw: &[u8],
-    pos: &mut usize,
-    min_entry_bytes: usize,
+const MAX_COMPACT_MAP_ENTRIES: usize = 4_000_000;
+const MAX_COMPACT_MAP_INITIAL_CAP: usize = 512_000;
+
+fn read_u16_le(reader: &mut impl Read) -> Option<u16> {
+    let mut buf = [0u8; 2];
+    reader.read_exact(&mut buf).ok()?;
+    Some(u16::from_le_bytes(buf))
+}
+
+fn read_u32_le(reader: &mut impl Read) -> Option<u32> {
+    let mut buf = [0u8; 4];
+    reader.read_exact(&mut buf).ok()?;
+    Some(u32::from_le_bytes(buf))
+}
+
+fn decode_compact_map_reader<T: Copy, R: Read>(
+    reader: &mut R,
     avg_key_len: usize,
-    read_val: impl Fn(&[u8], &mut usize) -> Option<T>,
+    tail_buf: &mut Vec<u8>,
+    read_val: impl Fn(&mut R) -> Option<T>,
 ) -> Option<CompactIdMap<T>> {
-    let count = u32::from_le_bytes(raw.get(*pos..*pos + 4)?.try_into().ok()?) as usize;
-    *pos += 4;
-    if count > raw.len().saturating_sub(*pos) / min_entry_bytes {
+    let count = read_u32_le(reader)? as usize;
+    if count > MAX_COMPACT_MAP_ENTRIES {
         return None;
     }
-    let mut map = CompactIdMap::with_capacity(count, avg_key_len);
-    let mask = map.slots.len().saturating_sub(1);
+    // Cap initial preallocation so a corrupt count header cannot OOM before EOF fails `read_exact`.
+    let initial_cap = count.min(MAX_COMPACT_MAP_INITIAL_CAP);
+    let mut map = CompactIdMap::with_capacity(initial_cap, avg_key_len);
     let mut prev_start = 0usize;
     let mut prev_len = 0usize;
     for _ in 0..count {
-        let prefix = usize::from(u16::from_le_bytes(
-            raw.get(*pos..*pos + 2)?.try_into().ok()?,
-        ));
-        *pos += 2;
-        let suffix = usize::from(u16::from_le_bytes(
-            raw.get(*pos..*pos + 2)?.try_into().ok()?,
-        ));
-        *pos += 2;
+        let prefix = usize::from(read_u16_le(reader)?);
+        let suffix = usize::from(read_u16_le(reader)?);
         if prefix > prev_len
             || (prefix < prev_len && (map.arena[prev_start + prefix] & 0xC0) == 0x80)
         {
             return None;
         }
-        let tail = std::str::from_utf8(raw.get(*pos..*pos + suffix)?).ok()?;
-        *pos += suffix;
-        let val = read_val(raw, pos)?;
+        tail_buf.resize(suffix, 0);
+        reader.read_exact(tail_buf).ok()?;
+        let tail = std::str::from_utf8(tail_buf).ok()?;
+        let val = read_val(reader)?;
         let start = map.arena.len();
         let total_len = prefix + suffix;
         if start
@@ -796,9 +802,11 @@ fn decode_compact_map<T: Copy>(
         {
             return None;
         }
+        map.grow_if_needed();
         map.arena
             .extend_from_within(prev_start..prev_start + prefix);
         map.arena.extend_from_slice(tail.as_bytes());
+        let mask = map.slots.len() - 1;
         let key_bytes = &map.arena[start..start + total_len];
         let mut idx = (fx_hash_bytes(key_bytes) as usize) & mask;
         loop {
@@ -826,28 +834,25 @@ fn decode_compact_map<T: Copy>(
     Some(map)
 }
 
-fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
-    let mut pos = 0usize;
-    let read_u16 = |buf: &[u8], p: &mut usize| -> Option<u16> {
-        let v = u16::from_le_bytes(buf.get(*p..*p + 2)?.try_into().ok()?);
-        *p += 2;
-        Some(v)
-    };
-    let read_u32 = |buf: &[u8], p: &mut usize| -> Option<u32> {
-        let v = u32::from_le_bytes(buf.get(*p..*p + 4)?.try_into().ok()?);
-        *p += 4;
-        Some(v)
-    };
-    let blocks = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    let states = decode_compact_map(raw, &mut pos, 8, 56, read_u32)?;
-    let items = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    let fluids = decode_compact_map(raw, &mut pos, 6, 32, read_u16)?;
-    (pos == raw.len()).then_some(IdMap {
+fn decode_id_map_reader<R: Read>(reader: &mut R) -> Option<IdMap> {
+    let mut tail_buf = Vec::with_capacity(256);
+    let blocks = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let states = decode_compact_map_reader(reader, 56, &mut tail_buf, read_u32_le)?;
+    let items = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let fluids = decode_compact_map_reader(reader, 32, &mut tail_buf, read_u16_le)?;
+    let mut trailing = [0u8; 1];
+    (reader.read(&mut trailing).ok()? == 0).then_some(IdMap {
         blocks,
         states,
         items,
         fluids,
     })
+}
+
+#[cfg(test)]
+fn decode_id_map_binary(raw: &[u8]) -> Option<IdMap> {
+    let mut cursor = io::Cursor::new(raw);
+    decode_id_map_reader(&mut cursor)
 }
 
 #[inline]
@@ -865,41 +870,48 @@ fn shared_prefix_len(a: &[u8], b: &[u8]) -> usize {
 }
 
 fn write_compact_map<T: Copy>(
-    out: &mut Vec<u8>,
+    out: &mut impl Write,
     map: &CompactIdMap<T>,
     write_val: impl Fn(&mut Vec<u8>, T),
-) {
+) -> io::Result<()> {
     let entries = map.sorted_entries();
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    let mut chunk = Vec::with_capacity(64 * 1024);
+    chunk.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     let mut prev: &[u8] = &[];
     for (k, v) in entries {
         let prefix = shared_prefix_len(prev, k);
         let tail = &k[prefix..];
-        out.extend_from_slice(&(prefix as u16).to_le_bytes());
-        out.extend_from_slice(&(tail.len() as u16).to_le_bytes());
-        out.extend_from_slice(tail);
-        write_val(out, v);
+        chunk.extend_from_slice(&(prefix as u16).to_le_bytes());
+        chunk.extend_from_slice(&(tail.len() as u16).to_le_bytes());
+        chunk.extend_from_slice(tail);
+        write_val(&mut chunk, v);
         prev = k;
+        if chunk.len() >= 60 * 1024 {
+            out.write_all(&chunk)?;
+            chunk.clear();
+        }
     }
+    if !chunk.is_empty() {
+        out.write_all(&chunk)?;
+    }
+    Ok(())
 }
 
 fn write_id_map_compact(w: &mut impl Write, ids: &IdMap) -> io::Result<()> {
-    let mut raw = Vec::with_capacity(ids.len().saturating_mul(24).saturating_add(64));
-    write_compact_map(&mut raw, &ids.blocks, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.states, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.items, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
-    write_compact_map(&mut raw, &ids.fluids, |out, v| {
-        out.extend_from_slice(&v.to_le_bytes())
-    });
     w.write_all(&REGISTRY_COMPACT_MAGIC)?;
-    let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::default());
-    enc.write_all(&raw)?;
+    let mut enc = flate2::write::ZlibEncoder::new(w, flate2::Compression::fast());
+    write_compact_map(&mut enc, &ids.blocks, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.states, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.items, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
+    write_compact_map(&mut enc, &ids.fluids, |out, v| {
+        out.extend_from_slice(&v.to_le_bytes());
+    })?;
     enc.finish()?;
     Ok(())
 }
@@ -1139,6 +1151,28 @@ impl Registry {
     /// Like [`Registry::open_with_fluids`], with the ids at `path` already read.
     pub fn open_with_saved_ids(
         path: &Path,
+        saved_ids: SavedIds,
+        definitions: &[BlockDefinition],
+        item_definitions: &[ItemDefinition],
+        fluid_definitions: &[FluidDefinition],
+        comparator_output: impl Fn(&str, usize) -> Option<u8>,
+        physics: impl Fn(&str) -> Option<BlockPhysics>,
+    ) -> io::Result<Self> {
+        Self::from_saved_ids(
+            Some(path),
+            saved_ids,
+            definitions,
+            item_definitions,
+            fluid_definitions,
+            comparator_output,
+            physics,
+        )
+    }
+
+    /// Build a registry from saved ids. With no output path, reject new ids so an
+    /// offline converter cannot write chunks that depend on unpersisted assignments.
+    pub fn from_saved_ids(
+        path: Option<&Path>,
         SavedIds(mut ids): SavedIds,
         definitions: &[BlockDefinition],
         item_definitions: &[ItemDefinition],
@@ -1220,6 +1254,7 @@ impl Registry {
             loot_span: Option<(usize, usize)>,
             state_range: (usize, usize),
             override_physics: Option<BlockPhysics>,
+            block_entity_type: u16,
             entity: PendingEntity,
             lazy_entity: bool,
             pane: bool,
@@ -1279,6 +1314,19 @@ impl Registry {
                 PendingEntity::None
             };
             let has_entity = !matches!(entity, PendingEntity::None);
+            // 26.4 keeps the block entity type on the block, not on each state.
+            let block_entity_type = if let Some((_, template)) = native {
+                if def.states.iter().any(|state| {
+                    state.physical.id.to_block().block_entity_type != template.block_entity_type
+                }) {
+                    return Err(invalid("native entity does not match the physical state"));
+                }
+                template.block_entity_type
+            } else if has_entity {
+                CUSTOM_ENTITY_TYPE
+            } else {
+                u16::MAX
+            };
             let block_id = block_ids.reserve(&def.name)?;
             let item_id = match def.item_alias.as_deref() {
                 None => live_items[def.name.as_str()],
@@ -1347,12 +1395,8 @@ impl Registry {
                 let mut physical = state.physical.clone();
                 if let Some(material) = &def.material {
                     physical.copy_material(material.template.default_state);
-                    if let Some(hardness) = material.hardness {
-                        physical.hardness = hardness;
-                    }
                 }
                 if let Some(p) = override_physics {
-                    physical.hardness = p.hardness;
                     physical.sound_type = p.sound_type;
                     physical.set_tool_required(p.tool_required);
                 }
@@ -1374,16 +1418,6 @@ impl Registry {
                 if output.is_some() {
                     physical.state_flags |= HAS_ANALOG_OUTPUT_SIGNAL;
                 }
-                physical.block_entity_type = if let Some((_, template)) = native {
-                    if physical.block_entity_type != template.default_state.block_entity_type {
-                        return Err(invalid("native entity does not match the physical state"));
-                    }
-                    template.default_state.block_entity_type
-                } else if has_entity {
-                    CUSTOM_ENTITY_TYPE
-                } else {
-                    u16::MAX
-                };
                 all_states.push(physical);
             }
             let state_end = all_states.len();
@@ -1472,6 +1506,7 @@ impl Registry {
             }
             pending_blocks.push(PendingBlock {
                 def,
+                block_entity_type,
                 block_id,
                 item_id,
                 name_span,
@@ -1530,6 +1565,16 @@ impl Registry {
         drop(seen_blocks);
         drop(seen_items);
         drop(live_items);
+        let fluids_known = fluid_definitions.iter().all(|def| {
+            ids.fluids.get(&def.source).is_some() && ids.fluids.get(&def.flowing).is_some()
+        });
+        let dropped_states = if ids.len() == saved_ids && fluids_known {
+            let count = ids.states.len();
+            ids.states = CompactIdMap::default();
+            count
+        } else {
+            0
+        };
 
         let leaked_text: &'static str = Box::leak(text_arena.into_boxed_str());
         let leaked_states: &'static [BlockState] = Box::leak(all_states.into_boxed_slice());
@@ -1560,10 +1605,18 @@ impl Registry {
                         pb.def
                             .material
                             .as_ref()
-                            .map_or(block_template.hardness, |_| default_state.hardness)
+                            .and_then(|material| material.hardness)
+                            .unwrap_or(block_template.hardness)
                     },
                     |p| p.hardness,
                 ),
+                block_entity_type: pb.block_entity_type,
+                piston_behavior: pb
+                    .def
+                    .states
+                    .first()
+                    .and_then(|state| state.predicates.piston.clone())
+                    .unwrap_or_else(|| block_template.piston_behavior.clone()),
                 blast_resistance: pb
                     .override_physics
                     .map_or(block_template.blast_resistance, |p| p.blast_resistance),
@@ -1750,7 +1803,10 @@ impl Registry {
             registry.add_fluid(definition, &mut fluid_ids)?;
         }
 
-        if ids.len() != saved_ids {
+        if ids.len() + dropped_states != saved_ids {
+            let path = path.ok_or_else(|| {
+                invalid("open the world with its pack before converting new registry ids")
+            })?;
             let parent = path
                 .parent()
                 .ok_or_else(|| invalid("registry path has no parent"))?;
@@ -2008,8 +2064,20 @@ impl Registry {
     pub fn add_flower_pot(&mut self, name: &str, plant: &str) -> io::Result<()> {
         let pot = self
             .block(name)
-            .filter(|block| block.states.len() == 1)
-            .ok_or_else(|| invalid("flower pot must be a registered single-state block"))?;
+            .filter(|block| !block.states.is_empty())
+            .ok_or_else(|| invalid("flower pot must be a registered block with states"))?;
+        if pot.states.len() > 1
+            && !pot.states.iter().all(|state| {
+                self.state(state.id.as_u32()).is_some_and(|entry| {
+                    entry.physical_state.to_block() == &Block::POTTED_POPPY
+                        && entry.entity.is_none()
+                })
+            })
+        {
+            return Err(invalid(
+                "multi-state flower pot must share the native pot template",
+            ));
+        }
         let item = Item::from_registry_key(plant)
             .or_else(|| self.item_names.get(plant).copied())
             .filter(|item| item.id != Item::AIR.id)
@@ -2401,6 +2469,30 @@ impl BlockProperties for ContentProperties {
 }
 
 #[cfg(test)]
+mod physics_tests {
+    use super::BlockPhysics;
+    use crate::Block;
+
+    #[test]
+    fn a_fluid_can_use_the_silent_physics_of_water() {
+        let water = BlockPhysics {
+            hardness: Block::WATER.hardness,
+            blast_resistance: Block::WATER.blast_resistance,
+            tool_required: false,
+            sound_type: Block::WATER.default_state.sound_type,
+        };
+        assert!(water.valid());
+        assert!(
+            !BlockPhysics {
+                sound_type: u8::MAX - 1,
+                ..water
+            }
+            .valid()
+        );
+    }
+}
+
+#[cfg(test)]
 mod compact_registry_tests {
     use super::*;
     use pumpkin_util::math::vector3::Vector3;
@@ -2441,6 +2533,12 @@ mod compact_registry_tests {
         assert_eq!(decoded.items.get("mod:item"), Some(4000));
         assert_eq!(decoded.fluids.get("mod:oil"), Some(50));
         assert_eq!(decoded.len(), map.len());
+
+        // Reject trailing bytes and truncated streams.
+        let mut with_trailing = raw.clone();
+        with_trailing.push(0);
+        assert!(decode_id_map_binary(&with_trailing).is_none());
+        assert!(decode_id_map_binary(&raw[..raw.len() - 1]).is_none());
     }
 
     #[test]

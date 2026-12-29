@@ -438,6 +438,10 @@ fn parse_stonecutting(recipe_id: Arc<str>, value: &Value) -> Option<OwnedStonecu
     let result = parse_result(value.get("result")?)?;
     Some(OwnedStonecutterRecipe {
         recipe_id,
+        show_notification: match value.get("show_notification") {
+            Some(flag) => flag.as_bool()?,
+            None => true,
+        },
         group,
         ingredient,
         result,
@@ -473,4 +477,27 @@ fn parse_smithing_trim(recipe_id: Arc<str>, value: &Value) -> Option<OwnedSmithi
         addition,
         pattern: normalize_id(pattern),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_stonecutting_preserves_notification_flag() {
+        let mut data = serde_json::json!({
+            "type": "minecraft:stonecutting",
+            "ingredient": "minecraft:stone",
+            "result": {"id": "minecraft:diorite", "count": 2}
+        });
+        let parse = |value: &Value| match parse_recipe("test", "cut", &value.to_string())? {
+            DynamicRecipe::Stonecutting(cut) => Some((cut.show_notification, cut.result.count)),
+            _ => None,
+        };
+        assert_eq!(parse(&data), Some((true, 2)));
+        data["show_notification"] = Value::Bool(false);
+        assert_eq!(parse(&data), Some((false, 2)));
+        data["show_notification"] = Value::from("false");
+        assert_eq!(parse(&data), None);
+    }
 }

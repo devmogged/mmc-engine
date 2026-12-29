@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-const MC_VERSION: &str = "26.3";
+const MC_VERSION: &str = "26.4.1";
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,20 +18,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datapack_dir = assets_dir.join("datapack");
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    // Creating the datapack must not invalidate the build that generated it.
-    println!(
-        "cargo:rerun-if-changed={}",
-        assets_dir.join("conventional_tags").display()
-    );
-
-    if mc_data_dir.is_dir() {
-        copy_conventional_tags(&assets_dir, &datapack_dir);
-        return Ok(());
+    // Cargo reuses build-script output across checkouts sharing a target. Relative
+    // inputs catch partial restores without watching thousands of unrelated files.
+    println!("cargo:rerun-if-changed=../../assets/conventional_tags");
+    let required = datapack_includes(&manifest_dir)?;
+    for path in &required {
+        println!("cargo:rerun-if-changed=../../assets/datapack/data/minecraft/{path}");
     }
 
+    let missing_input = || {
+        required
+            .iter()
+            .find(|path| !mc_data_dir.join(path).is_file())
+    };
+    let Some(missing) = missing_input() else {
+        copy_conventional_tags(&assets_dir, &datapack_dir);
+        return Ok(());
+    };
+
     println!(
-        "cargo:warning=Vanilla datapack missing at {}. Downloading Minecraft {MC_VERSION} server jar...",
-        mc_data_dir.display()
+        "cargo:warning=Missing vanilla datapack input {}. Restoring Minecraft {MC_VERSION} data...",
+        mc_data_dir.join(missing).display()
     );
 
     if let Err(e) = ensure_datapack(&assets_dir, MC_VERSION) {
@@ -43,7 +51,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
+    if let Some(path) = missing_input() {
+        return Err(format!("Minecraft {MC_VERSION} server jar did not supply {path}").into());
+    }
     Ok(())
+}
+
+fn datapack_includes(manifest: &Path) -> io::Result<BTreeSet<String>> {
+    const GENERATED: &str = "src/generated";
+    const WORLD: &str = "../pumpkin-world/src/world_info/mod.rs";
+    const PREFIX: &str = "\"../../../../assets/datapack/data/minecraft/";
+    println!("cargo:rerun-if-changed={GENERATED}");
+    println!("cargo:rerun-if-changed={WORLD}");
+    let mut paths = BTreeSet::new();
+    let mut scan = |source: &Path| -> io::Result<()> {
+        let text = fs::read_to_string(source)?;
+        for literal in text.split(PREFIX).skip(1) {
+            if let Some((path, _)) = literal.split_once('"')
+                && Path::new(path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                paths.insert(path.to_owned());
+            }
+        }
+        Ok(())
+    };
+    for entry in fs::read_dir(manifest.join(GENERATED))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            scan(&path)?;
+        }
+    }
+    scan(&manifest.join(WORLD))?;
+    if paths.is_empty() {
+        return Err(io::Error::other("No vanilla datapack includes found"));
+    }
+    Ok(paths)
 }
 
 fn copy_conventional_tags(assets_dir: &Path, datapack_dir: &Path) {
@@ -96,7 +140,7 @@ fn ensure_datapack(assets_dir: &Path, version: &str) -> Result<(), Box<dyn std::
 }
 
 fn download_server_jar(version: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = reqwest::blocking::Client::builder()
         .user_agent("Pumpkin-Build/0.1.0")
         .build()?;

@@ -4,7 +4,8 @@ use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
-use crate::chunk::io::{FileIO, LoadedData, run_blocking};
+use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -17,10 +18,19 @@ use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
     IO(Chunk),
+    MissingCustomBiome(Box<str>),
     Generation(Cache),
+    NoiseFailed(
+        Cache,
+        std::sync::Weak<crate::generation::generator::WorldGenerator>,
+    ),
     GenerationFailure {
         pos: ChunkPos,
         stage: StagedChunkEnum,
+        error: String,
+    },
+    UnsupportedVersion {
+        pos: ChunkPos,
         error: String,
     },
 }
@@ -61,6 +71,23 @@ fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChun
     ProtoChunk::from_chunk_data(chunk, &level.world_gen())
 }
 
+/// Rebuilds the stored heightmaps from the blocks. Older builds saved them transposed,
+/// and sky light takes `WorldSurface` as the top of each column, so a stale one lets
+/// open sky in under roofs.
+fn refresh_heightmaps(chunk: &crate::chunk::ChunkData) {
+    let rebuilt = chunk.calculate_heightmap();
+    let mut stored = chunk
+        .heightmap
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if stored.same_columns(&rebuilt, chunk.section.min_y) {
+        return;
+    }
+    *stored = rebuilt;
+    drop(stored);
+    chunk.mark_dirty(true);
+}
+
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
@@ -70,12 +97,15 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
                 "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
             );
 
+            // Heightmaps come back rebuilt from the blocks, so the relight starts from the
+            // real column tops.
             let mut proto = load_proto_chunk(&chunk, level);
 
-            // Clear all lighting data
+            // Dark, like a freshly generated chunk: the light pass fills the sky above each
+            // column top, and anything it does not reach must stay unlit.
             let section_count = (proto.height() as usize) / 16;
             proto.light.sky_light = (0..section_count)
-                .map(|_| LightContainer::new_empty(15))
+                .map(|_| LightContainer::new_empty(0))
                 .collect();
             proto.light.block_light = (0..section_count)
                 .map(|_| LightContainer::new_empty(0))
@@ -83,6 +113,7 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
             proto.stage = StagedChunkEnum::Features;
             Chunk::Proto(Box::new(proto))
         } else {
+            refresh_heightmaps(&chunk);
             Chunk::Level(chunk)
         }
     } else {
@@ -91,6 +122,10 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stage; splitting it would scatter shared state"
+)]
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -146,7 +181,7 @@ pub async fn io_read_work(
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
-                    let result = run_blocking(move || process_loaded_chunk(chunk, &level)).await;
+                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
                     let received = match result {
                         Ok(processed) => RecvChunk::IO(processed),
                         Err(err) => RecvChunk::GenerationFailure {
@@ -156,6 +191,31 @@ pub async fn io_read_work(
                         },
                     };
                     if send.send((pos, received)).is_err() {
+                        break;
+                    }
+                }
+                LoadedData::Error((
+                    pos,
+                    ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
+                )) => {
+                    if send
+                        .send((pos, RecvChunk::MissingCustomBiome(name)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                LoadedData::Error((pos, err)) if err.is_unsupported_data_version() => {
+                    if send
+                        .send((
+                            pos,
+                            RecvChunk::UnsupportedVersion {
+                                pos,
+                                error: err.to_string(),
+                            },
+                        ))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -197,6 +257,34 @@ pub async fn io_read_work(
     debug!("io read thread stop");
 }
 
+pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<Item = ChunkPos>) {
+    {
+        let mut data = lock
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for i in positions {
+            match data.entry(i) {
+                Entry::Occupied(mut entry) => {
+                    let rc = entry.get_mut();
+                    if *rc <= 1 {
+                        entry.remove();
+                    } else {
+                        *rc -= 1;
+                    }
+                }
+                Entry::Vacant(_) => {
+                    warn!(
+                        "io_write: attempted to release missing lock entry for {:?}",
+                        i
+                    );
+                }
+            }
+        }
+    }
+    lock.1.notify_waiters();
+}
+
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -230,7 +318,7 @@ pub(crate) async fn io_write_work(
         // debug!("io write thread receive chunks size {}", data.len());
         let positions = data.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
         let level_for_upgrade = level.clone();
-        let upgrade_result = run_blocking(move || {
+        let upgrade_result = run_cpu(move || {
             let mut vec = Vec::with_capacity(data.len());
             for (pos, chunk) in data {
                 match chunk {
@@ -261,31 +349,7 @@ pub(crate) async fn io_write_work(
             Err(_) => true,
         };
 
-        {
-            let mut data = lock
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for i in positions {
-                match data.entry(i) {
-                    Entry::Occupied(mut entry) => {
-                        let rc = entry.get_mut();
-                        if *rc <= 1 {
-                            entry.remove();
-                        } else {
-                            *rc -= 1;
-                        }
-                    }
-                    Entry::Vacant(_) => {
-                        warn!(
-                            "io_write: attempted to release missing lock entry for {:?}",
-                            i
-                        );
-                    }
-                }
-            }
-        }
-        lock.1.notify_waiters();
+        release_chunk_writes(&lock, positions);
 
         if upgrade_failed {
             error!("Failed to upgrade chunks for saving");
@@ -320,17 +384,16 @@ pub fn run_generation(
                 .iter()
                 .any(|chunk| matches!(chunk, Chunk::Level(_))))
         .then(|| level.light_engine.lock_generation());
-        cache.advance(
-            stage,
-            &level.world_gen(),
-            portal_ref,
-            &level.lighting_config,
-        );
-        cache // Return cache on success
+        let generator = level.world_gen();
+        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
+            RecvChunk::Generation(cache)
+        } else {
+            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
+        }
     }));
 
     match result {
-        Ok(cache) => RecvChunk::Generation(cache),
+        Ok(result) => result,
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<&str>()
@@ -362,10 +425,11 @@ async fn handle_chunk_read_error(
     let region = (pos.x >> 5, pos.y >> 5);
     if quarantined_regions.insert(region) {
         let region_folder = level.level_folder.region_folder.clone();
-        let copied =
-            run_blocking(move || quarantine_corrupt_region(&region_folder, region.0, region.1))
-                .await
-                .unwrap_or_default();
+        let copied = crate::chunk::io::run_blocking(move || {
+            quarantine_corrupt_region(&region_folder, region.0, region.1)
+        })
+        .await
+        .unwrap_or_default();
         if copied.is_empty() {
             error!(
                 "Failed to load chunk ({}, {}) from disk ({err}); regenerating chunk",
@@ -439,5 +503,158 @@ mod corrupt_quarantine_tests {
         assert_eq!(copied2.len(), 1);
         assert_ne!(copied1[0], copied2[0]);
         assert_eq!(std::fs::read(&copied2[0]).unwrap(), payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::ChunkData;
+
+    /// The shape the light pass leaves : open sky as one value per section,
+    /// a real array only where the surface crosses.
+    fn lit_chunk(light_populated: bool) -> ChunkData {
+        let chunk = ChunkData::empty(0, 0);
+        let count = chunk.section.count;
+        chunk.light_populated.store(light_populated, Relaxed);
+        let mut light = chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        light.sky_light = (0..count)
+            .map(|i| match i {
+                5 => LightContainer::new_filled(7),
+                i if i < 5 => LightContainer::Empty(0),
+                _ => LightContainer::Empty(15),
+            })
+            .collect();
+        light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        drop(light);
+        chunk
+    }
+
+    #[test]
+    fn a_chunk_that_reports_lit_is_never_relit() {
+        assert!(!needs_relighting(
+            &lit_chunk(true),
+            LightingEngineConfig::Default
+        ));
+    }
+
+    const ROOF_Y: i32 = 100;
+
+    fn overworld_level() -> (Arc<Level>, tempfile::TempDir) {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let level = Level::from_root_folder(
+            &pumpkin_config::world::LevelConfig::default(),
+            dir.path().to_path_buf(),
+            42,
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        )
+        .expect("open test level");
+        (level, dir)
+    }
+
+    /// A stone roof over empty air, saved with heightmaps that put every column top below
+    /// the world, as an older build could leave them.
+    fn roofed_chunk_with_stale_heightmaps() -> ChunkData {
+        let chunk = ChunkData::empty(0, 0);
+        let mut roof = Vec::new();
+        for x in 0..16usize {
+            for z in 0..16usize {
+                roof.push((x, ROOF_Y, z, pumpkin_data::Block::STONE.default_state.id));
+            }
+        }
+        chunk.set_blocks_batch(roof);
+        *chunk
+            .heightmap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            crate::chunk::ChunkHeightmaps::default();
+        chunk
+    }
+
+    /// Both have to hold for the sky under a roof to stay dark: the relight starts unlit,
+    /// and it reads the column tops from the blocks, not from the stale heightmaps.
+    #[tokio::test]
+    async fn a_relit_chunk_stays_dark_under_its_roof() {
+        use crate::chunk_system::generation_cache::Cache;
+        use crate::lighting::LightEngine;
+
+        let (level, _dir) = overworld_level();
+        let chunk = roofed_chunk_with_stale_heightmaps();
+        let count = chunk.section.count;
+        // Saved fullbright, so the load path decides to relight it.
+        let mut light = chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
+        light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        drop(light);
+        let center = process_loaded_chunk(Arc::new(chunk), &level);
+        assert!(matches!(center, Chunk::Proto(_)), "the chunk was not relit");
+
+        let world_gen = level.world_gen();
+        let mut cache = Cache::new(-1, -1, 3);
+        let mut center = Some(center);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) == (0, 0) {
+                    cache.chunks.push(center.take().expect("one centre"));
+                    continue;
+                }
+                // Roofed too, so no light reaches the centre from the side.
+                let mut proto = ProtoChunk::new(x, z, &world_gen);
+                for local_x in 0..16 {
+                    for local_z in 0..16 {
+                        proto.set_block_state(
+                            local_x,
+                            ROOF_Y,
+                            local_z,
+                            pumpkin_data::Block::STONE.default_state,
+                        );
+                    }
+                }
+                cache.chunks.push(Chunk::Proto(Box::new(proto)));
+            }
+        }
+        LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
+
+        let Chunk::Proto(lit) = &cache.chunks[4] else {
+            panic!("the centre is not a proto chunk");
+        };
+        let sky = |y: i32| {
+            let relative = (y - lit.bottom_y() as i32) as usize;
+            lit.light.sky_light[relative / 16].get(8, relative % 16, 8)
+        };
+        assert_eq!(
+            sky(ROOF_Y + 1),
+            15,
+            "the open sky above the roof stayed dark"
+        );
+        assert_eq!(sky(ROOF_Y - 1), 0, "sky light got in under the roof");
+        assert_eq!(sky(0), 0, "sky light got in under the roof");
+    }
+
+    #[test]
+    fn uniform_sections_alone_do_not_decide_relighting() {
+        // Without the flag the scan takes over, and the varied section is what saves the chunk.
+        assert!(!needs_relighting(
+            &lit_chunk(false),
+            LightingEngineConfig::Default
+        ));
+
+        let chunk = ChunkData::empty(0, 0);
+        let count = chunk.section.count;
+        {
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
+            light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        };
+        assert!(needs_relighting(&chunk, LightingEngineConfig::Default));
     }
 }

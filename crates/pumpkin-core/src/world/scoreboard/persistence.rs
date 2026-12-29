@@ -4,7 +4,6 @@ use super::{
     ScoreboardDisplaySlot, ScoreboardObjective, ScoreboardScore, Team, TextComponent, VarInt,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::world_info::{WorldInfoError, data_files};
 use std::path::Path;
 
@@ -78,7 +77,7 @@ fn required<'a>(row: &'a NbtCompound, name: &str) -> Result<&'a str, WorldInfoEr
 }
 
 fn text_tag(text: &TextComponent) -> NbtTag {
-    text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3)
+    text.to_nbt_tag_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION)
 }
 
 fn read_format(row: &NbtCompound) -> Result<Option<NumberFormat>, WorldInfoError> {
@@ -121,7 +120,7 @@ fn write_format(format: &NumberFormat) -> NbtTag {
         NumberFormat::Styled(style) => {
             let mut text = TextComponent::empty();
             text.0.style.as_mut().clone_from(style);
-            data = text.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+            data = text.to_nbt_compound_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION);
             data.child_tags.remove("text");
             data.put_string("type", "minecraft:styled".to_string());
         }

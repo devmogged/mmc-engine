@@ -43,11 +43,8 @@ impl VillagerEntity {
             VILLAGER_SEARCH_INFLATE,
             VILLAGER_SEARCH_INFLATE,
         );
-        let nearby_villagers: Vec<_> = world
-            .get_entities_at_box(&search_box)
-            .into_iter()
-            .filter(|entity| entity.get_entity().entity_type == &EntityType::VILLAGER)
-            .collect();
+        let nearby_villagers =
+            world.get_entities_of_type_at_box(&search_box, |ty| ty.id == EntityType::VILLAGER.id);
         let self_id = self.get_entity().entity_id;
         let mut agreeing = 0;
         for entity in &nearby_villagers {

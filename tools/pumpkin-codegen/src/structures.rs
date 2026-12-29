@@ -7,7 +7,7 @@ use pumpkin_worldgen_model::structure::{
     StructureSetStruct, StructureStruct, structure_key_to_token,
 };
 
-/// Reads structure and structure_set files from 26.3 datapack and emits the complete structures `TokenStream`.
+/// Reads structure and structure_set files from 26.4 datapack and emits the complete structures `TokenStream`.
 pub fn build() -> TokenStream {
     let structures_dir =
         std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/structure");

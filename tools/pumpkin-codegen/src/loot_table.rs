@@ -144,6 +144,9 @@ impl Generator {
                 let thundering = option(thundering);
                 quote! {LootCondition::WeatherCheck {raining: #raining, thundering: #thundering}}
             }
+            DynamicLootCondition::EnchantmentActiveCheck { active } => {
+                quote! { LootCondition::EnchantmentActiveCheck { active: #active } }
+            }
             DynamicLootCondition::DamageSourceTag { tag, expected } => {
                 quote! { LootCondition::DamageSourceTag(&LootDamageSourceTag { tag: #tag, expected: #expected }) }
             }

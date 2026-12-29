@@ -105,18 +105,25 @@ impl HopperMinecart {
         inventory: &Arc<MinecartInventory>,
         search_box: &BoundingBox,
     ) -> bool {
-        for entity in world.get_entities_at_box(search_box) {
-            if !entity.get_entity().is_alive() {
-                continue;
-            }
-            let Some(item) = entity.get_item_entity() else {
-                continue;
-            };
-            if HopperBlockEntity::pickup_item_entity(inventory.as_ref(), item) {
-                return true;
-            }
-        }
-        false
+        let mut picked_up = false;
+        world.visit_entities_of_type_at_box(
+            search_box,
+            |ty| ty == &pumpkin_data::entity::EntityType::ITEM,
+            |entity| {
+                if !entity.get_entity().is_alive() {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                let Some(item) = entity.get_item_entity() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                if HopperBlockEntity::pickup_item_entity(inventory.as_ref(), item) {
+                    picked_up = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        picked_up
     }
 
     pub(super) fn interact(&self, entity: &crate::entity::Entity, player: &Arc<Player>) -> bool {

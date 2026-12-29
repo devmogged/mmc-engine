@@ -250,7 +250,15 @@ pub fn deal_firework_damage(
 
     let rocket_pos = entity.pos.load();
     let search_box = entity.bounding_box.load().expand(5.0, 5.0, 5.0);
-    let mut targets = world.get_entities_at_box(&search_box);
+    let mut targets = Vec::new();
+    world.visit_entities_of_type_at_box(
+        &search_box,
+        |ty| ty.mob || ty == &pumpkin_data::entity::EntityType::ARMOR_STAND,
+        |entity| {
+            targets.push(entity);
+            std::ops::ControlFlow::Continue(())
+        },
+    );
     for player in world.get_players_at_box(&search_box) {
         targets.push(player as std::sync::Arc<dyn EntityBase>);
     }

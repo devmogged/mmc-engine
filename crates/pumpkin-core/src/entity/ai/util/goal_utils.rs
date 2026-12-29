@@ -2,6 +2,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::pathfinder::pathfinding_context::PathfindingContext;
 use crate::entity::mob::Mob;
 use crate::world::World;
@@ -73,13 +74,20 @@ const ALERT_RANGE_Y: f64 = 10.0;
 /// Nearby mobs of the same type that are free to take over `mob`'s grievance.
 /// Anchored on a unit cube at the mob's feet, so a wide hitbox does not widen the call.
 pub fn nearby_same_type(mob: &dyn Mob) -> Vec<std::sync::Arc<dyn crate::entity::EntityBase>> {
-    nearby_retaliation_mobs(mob, |candidate| {
-        candidate.get_entity().entity_type == mob.get_entity().entity_type
-    })
+    let target_type = mob.get_entity().entity_type;
+    nearby_retaliation_mobs_matching(mob, |ty| ty == target_type, |_| true)
 }
 
 pub(crate) fn nearby_retaliation_mobs(
     mob: &dyn Mob,
+    accepts: impl Fn(&dyn crate::entity::EntityBase) -> bool,
+) -> Vec<std::sync::Arc<dyn crate::entity::EntityBase>> {
+    nearby_retaliation_mobs_matching(mob, |ty| ty.mob, accepts)
+}
+
+fn nearby_retaliation_mobs_matching(
+    mob: &dyn Mob,
+    matches_type: impl Fn(&'static pumpkin_data::entity::EntityType) -> bool,
     accepts: impl Fn(&dyn crate::entity::EntityBase) -> bool,
 ) -> Vec<std::sync::Arc<dyn crate::entity::EntityBase>> {
     use crate::entity::predicate::EntityPredicate;
@@ -97,14 +105,22 @@ pub(crate) fn nearby_retaliation_mobs(
     let search_box =
         BoundingBox::new(pos, pos.add_raw(1.0, 1.0, 1.0)).expand(within, ALERT_RANGE_Y, within);
 
-    world
-        .get_entities_at_box(&search_box)
-        .into_iter()
-        .filter(|other| {
-            let other_entity = other.get_entity();
-            other_entity.entity_id != entity.entity_id
-                && EntityPredicate::ExceptSpectator.test(other_entity)
-                && accepts(other.as_ref())
-        })
-        .collect()
+    let mut out = Vec::new();
+    world.visit_entities_of_type_at_box(&search_box, matches_type, |other| {
+        let other_entity = other.get_entity();
+        if other_entity.entity_id != entity.entity_id
+            && EntityPredicate::ExceptSpectator.test(other_entity)
+            && accepts(other.as_ref())
+        {
+            out.push(other);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    out
+}
+
+#[must_use]
+pub fn walk_target_value(mob: &dyn Mob, pos: &BlockPos, brain: Option<&BrainState>) -> f64 {
+    let world = mob.get_entity().world.load();
+    f64::from(mob.get_walk_target_value_with_brain(pos, world.as_ref(), brain))
 }

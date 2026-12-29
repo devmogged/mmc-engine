@@ -42,6 +42,18 @@ impl TickSchedule {
 pub struct Ticker;
 
 impl Ticker {
+    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
+        // Register before spawning so shutdown cannot miss the last tick.
+        let token = server.tasks.token();
+        std::thread::Builder::new()
+            .name("Server-Ticker".into())
+            .spawn(move || {
+                let _token = token;
+                Self::run(&server);
+            })?;
+        Ok(())
+    }
+
     /// Runs the main server tick loop on a dedicated thread.
     pub fn run(server: &Arc<Server>) {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
@@ -83,6 +95,7 @@ impl Ticker {
             // following iteration catch-up-runs with no park.
             schedule.next_tick_nanos += this_tick_nanos;
 
+            server.tick_boundary.begin();
             manager.tick();
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
@@ -124,6 +137,8 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            // Publish only after every blocking tick-end handler has returned.
+            server.tick_boundary.complete();
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;

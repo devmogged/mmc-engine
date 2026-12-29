@@ -37,33 +37,37 @@ impl Goal for DefendVillageTargetGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let entity = mob.get_entity();
         let world = entity.world.load_full();
-        let area = entity
-            .bounding_box
-            .load()
-            .expand(SCAN_RADIUS_XZ, SCAN_RADIUS_Y, SCAN_RADIUS_XZ);
-        let villagers = world.get_entities_at_box(&area);
-        let players = world.get_players_at_box(&area);
-
-        for villager in villagers
-            .iter()
-            .filter(|villager| villager.get_entity().entity_type == &EntityType::VILLAGER)
-            .filter(|villager| {
-                self.attack_targeting
-                    .test(&world, Some(mob), villager.as_ref())
-            })
-            .filter_map(|villager| {
-                villager
-                    .get_mob()
-                    .and_then(|villager| villager.cast_any().downcast_ref::<VillagerEntity>())
-            })
-        {
-            for player in players.iter().filter(|player| {
+        if !world.players.load().is_empty() {
+            let area =
+                entity
+                    .bounding_box
+                    .load()
+                    .expand(SCAN_RADIUS_XZ, SCAN_RADIUS_Y, SCAN_RADIUS_XZ);
+            let mut attackable_players = world.get_players_at_box(&area);
+            attackable_players.retain(|player| {
                 self.attack_targeting
                     .test(&world, Some(mob), player.as_ref())
-            }) {
-                if villager.get_player_reputation(player) <= REPUTATION_TO_DEFEND {
-                    let player_base: Arc<dyn EntityBase> = player.clone();
-                    self.potential_target = Some(Arc::downgrade(&player_base));
+            });
+
+            if !attackable_players.is_empty() {
+                let villagers =
+                    world.get_entities_of_type_at_box(&area, |ty| ty == &EntityType::VILLAGER);
+                for villager_entity in &villagers {
+                    let Some(villager) = villager_entity
+                        .get_mob()
+                        .and_then(|villager| villager.cast_any().downcast_ref::<VillagerEntity>())
+                    else {
+                        continue;
+                    };
+                    if let Some(player) = attackable_players.iter().rev().find(|player| {
+                        villager.get_player_reputation(player) <= REPUTATION_TO_DEFEND
+                    }) && self
+                        .attack_targeting
+                        .test(&world, Some(mob), villager_entity.as_ref())
+                    {
+                        let player_base: Arc<dyn EntityBase> = player.clone();
+                        self.potential_target = Some(Arc::downgrade(&player_base));
+                    }
                 }
             }
         }

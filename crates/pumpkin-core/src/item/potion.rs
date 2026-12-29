@@ -26,17 +26,18 @@ pub enum PotionApplicationSource {
 impl PotionApplicationSource {
     const fn instant_scale(self, scale: f32) -> Option<f32> {
         match self {
-            Self::AreaEffectCloud => Some(scale * 0.5),
+            Self::AreaEffectCloud => Some(0.5),
             Self::Arrow => None,
             Self::Normal => Some(scale),
         }
     }
+}
 
-    const fn duration_scale(self, scale: f32) -> f32 {
-        match self {
-            Self::AreaEffectCloud => scale * 0.25,
-            Self::Arrow | Self::Normal => scale,
-        }
+fn scaled_duration(duration: i32, scale: f32) -> i32 {
+    if duration == -1 {
+        -1
+    } else {
+        ((duration as f32) * scale).max(1.0) as i32
     }
 }
 
@@ -52,70 +53,21 @@ impl PotionContents {
         {
             // Custom effects present
             let mut out = Vec::new();
-            if let Some(potion_id) = pc.potion_id {
-                // Map potion id to generated Potion if possible
-                macro_rules! try_push_potion {
-                    ($p:expr) => {
-                        if $p.id as i32 == potion_id {
-                            for e in $p.effects {
-                                out.push((
-                                    e.effect_type,
-                                    e.duration,
-                                    e.amplifier,
-                                    e.ambient,
-                                    e.show_particles,
-                                    e.show_icon,
-                                ));
-                            }
-                        }
-                    };
+            if let Some(potion) = pc
+                .potion_id
+                .and_then(|id| u8::try_from(id).ok())
+                .and_then(pumpkin_data::potion::Potion::from_id)
+            {
+                for e in potion.effects {
+                    out.push((
+                        e.effect_type,
+                        e.duration,
+                        e.amplifier,
+                        e.ambient,
+                        e.show_particles,
+                        e.show_icon,
+                    ));
                 }
-                try_push_potion!(pumpkin_data::potion::Potion::AWKWARD);
-                try_push_potion!(pumpkin_data::potion::Potion::FIRE_RESISTANCE);
-                try_push_potion!(pumpkin_data::potion::Potion::HARMING);
-                try_push_potion!(pumpkin_data::potion::Potion::HEALING);
-                try_push_potion!(pumpkin_data::potion::Potion::INFESTED);
-                try_push_potion!(pumpkin_data::potion::Potion::INVISIBILITY);
-                try_push_potion!(pumpkin_data::potion::Potion::LEAPING);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_FIRE_RESISTANCE);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_INVISIBILITY);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_LEAPING);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_NIGHT_VISION);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_POISON);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_REGENERATION);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_SLOW_FALLING);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_SLOWNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_STRENGTH);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_SWIFTNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_TURTLE_MASTER);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_WATER_BREATHING);
-                try_push_potion!(pumpkin_data::potion::Potion::LONG_WEAKNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::LUCK);
-                try_push_potion!(pumpkin_data::potion::Potion::MUNDANE);
-                try_push_potion!(pumpkin_data::potion::Potion::NIGHT_VISION);
-                try_push_potion!(pumpkin_data::potion::Potion::OOZING);
-                try_push_potion!(pumpkin_data::potion::Potion::POISON);
-                try_push_potion!(pumpkin_data::potion::Potion::REGENERATION);
-                try_push_potion!(pumpkin_data::potion::Potion::SLOW_FALLING);
-                try_push_potion!(pumpkin_data::potion::Potion::SLOWNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::STRENGTH);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_HARMING);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_HEALING);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_LEAPING);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_POISON);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_REGENERATION);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_SLOWNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_STRENGTH);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_SWIFTNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::STRONG_TURTLE_MASTER);
-                try_push_potion!(pumpkin_data::potion::Potion::SWIFTNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::THICK);
-                try_push_potion!(pumpkin_data::potion::Potion::TURTLE_MASTER);
-                try_push_potion!(pumpkin_data::potion::Potion::WATER);
-                try_push_potion!(pumpkin_data::potion::Potion::WATER_BREATHING);
-                try_push_potion!(pumpkin_data::potion::Potion::WEAKNESS);
-                try_push_potion!(pumpkin_data::potion::Potion::WEAVING);
-                try_push_potion!(pumpkin_data::potion::Potion::WIND_CHARGED);
             }
 
             if let Some(effect) = pc
@@ -171,15 +123,7 @@ impl PotionContents {
                 source.instant_scale(scale).map(f64::from),
                 effect_source,
             ) {
-                // Duration scaling
-                let duration_scale = source.duration_scale(scale);
-
-                // TODO: compare against `living::INFINITE_DURATION` instead of -1.
-                let dur = if duration == -1 {
-                    -1
-                } else {
-                    ((duration as f32) * duration_scale).max(1.0) as i32
-                };
+                let dur = scaled_duration(duration, scale);
                 let eff = pumpkin_data::potion::Effect {
                     effect_type,
                     duration: dur,

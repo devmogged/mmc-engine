@@ -50,6 +50,12 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
         let target_format =
             pumpkin_world::chunk::io::converter::RegionFormat::from_config(&target_config);
         let world_dir = exec_dir.join(config.basic.get_world_path());
+        for hook in launch.before_world_conversion {
+            if let Err(err) = hook(&world_dir) {
+                tracing::error!("Could not open world content for conversion: {err}");
+                exit(1);
+            }
+        }
         info!(
             "Converting world at {} to {} format...",
             world_dir.display(),
@@ -131,6 +137,38 @@ pub async fn run(options: DedicatedServerOptions, launch: Launch) {
             exit(1);
         }
     }
+    if options.force_upgrade {
+        let anvil_cfg = match &advanced_config.world.chunk {
+            pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
+            _ => pumpkin_config::chunk::AnvilChunkConfig::default(),
+        };
+        let upgrade_dir = exec_dir.join(config.basic.get_world_path());
+        info!("Forcing world upgrade for {}...", upgrade_dir.display());
+        let upgrade_started = Instant::now();
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
+        })
+        .await
+        {
+            Ok(Ok(stats)) => {
+                info!(
+                    "Force-upgraded {} chunk(s) across {} region(s) in {}ms",
+                    stats.chunks_converted,
+                    stats.regions_converted,
+                    upgrade_started.elapsed().as_millis()
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::error!("World force-upgrade failed: {err}");
+                exit(1);
+            }
+            Err(err) => {
+                tracing::error!("World force-upgrade task panicked: {err}");
+                exit(1);
+            }
+        }
+    }
+
     let pumpkin_server = PumpkinServer::new(
         config.basic,
         advanced_config,

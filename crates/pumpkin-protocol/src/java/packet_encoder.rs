@@ -68,13 +68,17 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketEncodeError> {
+    pub fn set_encryption(
+        &mut self,
+        key: &[u8; 16],
+        iv: &[u8; 16],
+    ) -> Result<(), PacketEncodeError> {
         if self.cipher.is_some() {
             return Err(PacketEncodeError::Message(
                 "Encryption already enabled".into(),
             ));
         }
-        let cipher = Aes128Cfb8Enc::new_from_slices(key, key)
+        let cipher = Aes128Cfb8Enc::new_from_slices(key, iv)
             .map_err(|_| PacketEncodeError::Message("Invalid key".into()))?;
         self.cipher = Some(cipher);
         Ok(())
@@ -157,19 +161,29 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     /// -   `Data`: The packet's data.
     ///
     /// NOTE: This method does not flush. Call [`Self::flush`] to flush buffered data.
+    /// Takes the encoder's reusable framing scratch buffer, cleared for a new batch.
+    pub fn take_frame_scratch(&mut self) -> Vec<u8> {
+        let mut buf = std::mem::take(&mut self.frame_scratch);
+        buf.clear();
+        buf
+    }
+
+    /// Returns a framing scratch buffer for reuse while its capacity stays bounded.
+    pub fn return_frame_scratch(&mut self, mut buf: Vec<u8>) {
+        buf.clear();
+        if buf.capacity() <= MAX_RETAINED_SCRATCH {
+            self.frame_scratch = buf;
+        }
+    }
+
     pub async fn write_packet(&mut self, packet_data: Bytes) -> Result<(), PacketEncodeError> {
-        let mut frame = std::mem::take(&mut self.frame_scratch);
-        frame.clear();
+        let mut frame = self.take_frame_scratch();
         let framed = self.frame_packet(&packet_data, &mut frame);
         let result = match framed {
             Ok(()) => self.write_frame(&mut frame).await,
             Err(err) => Err(err),
         };
-        if frame.capacity() > MAX_RETAINED_SCRATCH {
-            self.frame_scratch = Vec::new();
-        } else {
-            self.frame_scratch = frame;
-        }
+        self.return_frame_scratch(frame);
         result
     }
 

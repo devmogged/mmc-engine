@@ -47,6 +47,14 @@ pub struct Placement {
 
 pub trait Handler: Send + Sync {
     fn sources(&self, source: Source) -> Vec<Vector3<i32>>;
+
+    /// Populates `out` with anchor positions for `source`, reusing `out`'s allocation across
+    /// neighboring source chunks.
+    fn sources_into(&self, source: Source, out: &mut Vec<Vector3<i32>>) {
+        out.clear();
+        out.extend(self.sources(source));
+    }
+
     fn generate(&self, region: &mut Region<'_>, placement: Placement);
 }
 
@@ -261,7 +269,7 @@ pub fn native_entity_payload(
     let id = pumpkin_data::content::state(new.as_u32()).map_or_else(
         || {
             BLOCK_ENTITY_TYPES
-                .get(new.to_state().block_entity_type as usize)
+                .get(new.to_block().block_entity_type as usize)
                 .map(|name| format!("minecraft:{name}"))
         },
         |entry| entry.entity.map(str::to_owned),
@@ -311,16 +319,25 @@ pub(crate) fn replace_native_state(
     true
 }
 
+fn feature_id_salt(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
 /// Stable independent random stream; adding or reordering features never shifts
 /// a previously registered feature's stream or any vanilla decoration seed.
-fn feature_seed(world_seed: u64, id: &str, x: i32, z: i32) -> u64 {
-    let salt = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    });
+#[inline]
+const fn feature_seed_with_salt(world_seed: u64, salt: u64, x: i32, z: i32) -> u64 {
     let mut seed = world_seed ^ salt ^ ((x as u32 as u64) << 32 | z as u32 as u64);
     seed = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     seed = (seed ^ (seed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     seed ^ (seed >> 31)
+}
+
+#[inline]
+const fn biome_mask_contains(mask: [u64; 4], biome_id: u8) -> bool {
+    (mask[(biome_id >> 6) as usize] & (1u64 << (biome_id & 63))) != 0
 }
 
 fn matches_id(ids: &[String], actual: &str) -> bool {
@@ -345,22 +362,108 @@ fn matches_biome(selectors: &[String], biome: &Biome) -> bool {
         })
 }
 
-pub(crate) fn run_step(
-    cache: &mut impl GenerationCache,
-    generator: &VanillaGenerator,
-    step: usize,
-) {
-    let Some(features) = FEATURES.get().map(|steps| steps[step].as_slice()) else {
-        return;
-    };
-    run_features(cache, generator, features);
+fn resolve_biome_mask(selectors: &[String]) -> Option<[u64; 4]> {
+    if selectors.is_empty() {
+        return None;
+    }
+    let mut mask = [0u64; 4];
+    for id in 0..=u8::MAX {
+        if let Some(biome) = Biome::from_id(id)
+            && matches_biome(selectors, biome)
+        {
+            mask[(id >> 6) as usize] |= 1u64 << (id & 63);
+        }
+    }
+    Some(mask)
 }
 
-#[expect(clippy::too_many_lines)]
-fn run_features(
+struct ResolvedFeature {
+    feature: &'static Feature,
+    id_salt: u64,
+    /// Pre-resolved allowed biomes (`None` means wildcard / all biomes).
+    biome_mask: Option<[u64; 4]>,
+}
+
+/// Dimension-filtered, biome-mask-resolved native decoration features built once per generator.
+pub(crate) struct DimensionFeatures {
+    steps: [Vec<ResolvedFeature>; STEPS],
+}
+
+impl DimensionFeatures {
+    pub(crate) fn for_dimension(
+        dimension_name: &str,
+        possible_biomes: &rustc_hash::FxHashSet<u16>,
+    ) -> Option<Self> {
+        let installed = FEATURES.get()?;
+        let mut steps: [Vec<ResolvedFeature>; STEPS] = Default::default();
+        let mut any = false;
+        for (step_idx, features) in installed.iter().enumerate() {
+            for feature in features {
+                if !matches_id(&feature.dimensions, dimension_name) {
+                    continue;
+                }
+                let biome_mask = resolve_biome_mask(&feature.biomes);
+                if let Some(mask) = biome_mask
+                    && !possible_biomes
+                        .iter()
+                        .any(|&id| u8::try_from(id).is_ok_and(|b| biome_mask_contains(mask, b)))
+                {
+                    continue;
+                }
+                steps[step_idx].push(ResolvedFeature {
+                    feature,
+                    id_salt: feature_id_salt(&feature.id),
+                    biome_mask,
+                });
+                any = true;
+            }
+        }
+        any.then_some(Self { steps })
+    }
+}
+
+/// Per-chunk scratch shared across all decoration steps so biome/height samplers and the anchor
+/// buffer are initialized at most once per chunk instead of up to 11 times.
+pub(crate) struct StepContext<'a> {
+    biome_sampler: Option<MultiNoiseSampler<'a>>,
+    last_quart: Option<([i32; 3], &'static Biome)>,
+    heights: Option<NoiseHeightSampler<'a>>,
+    anchors: Vec<Vector3<i32>>,
+}
+
+impl StepContext<'_> {
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            biome_sampler: None,
+            last_quart: None,
+            heights: None,
+            anchors: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn run_step<'a>(
+    cache: &mut impl GenerationCache,
+    generator: &'a VanillaGenerator,
+    step: usize,
+    ctx: &mut StepContext<'a>,
+) {
+    let Some(features) = generator
+        .native_features
+        .as_ref()
+        .map(|dim| dim.steps[step].as_slice())
+    else {
+        return;
+    };
+    run_features(cache, generator, features, ctx);
+}
+
+fn run_features<'a>(
     cache: &mut dyn GenerationCache,
-    generator: &VanillaGenerator,
-    features: &[Feature],
+    generator: &'a VanillaGenerator,
+    features: &[ResolvedFeature],
+    ctx: &mut StepContext<'a>,
 ) {
     if features.is_empty() || cache.get_center_chunk().stage != StagedChunkEnum::Carvers {
         return;
@@ -370,11 +473,15 @@ fn run_features(
     let bottom_y = i32::from(chunk.bottom_y());
     let top_y = bottom_y + i32::from(chunk.height());
     let world_seed = generator.random_config.seed;
-    let mut biome_sampler: Option<MultiNoiseSampler<'_>> = None;
-    let mut last_quart: Option<([i32; 3], &'static Biome)> = None;
+    let StepContext {
+        biome_sampler,
+        last_quart,
+        heights,
+        anchors,
+    } = ctx;
     let mut sample_biome = |pos: Vector3<i32>| {
         let quart = [pos.x >> 2, pos.y >> 2, pos.z >> 2];
-        if let Some((cached_quart, biome)) = last_quart
+        if let Some((cached_quart, biome)) = *last_quart
             && cached_quart == quart
         {
             return biome;
@@ -384,39 +491,29 @@ fn run_features(
         let biome = generator
             .biome_supplier
             .biome(quart[0], quart[1], quart[2], sampler);
-        last_quart = Some((quart, biome));
+        *last_quart = Some((quart, biome));
         biome
     };
-    let mut heights = None;
-    for feature in features {
-        if !matches_id(&feature.dimensions, generator.dimension.minecraft_name)
-            || (!feature.biomes.is_empty()
-                && !generator.possible_biomes.iter().any(|&id| {
-                    u8::try_from(id)
-                        .ok()
-                        .and_then(Biome::from_id)
-                        .is_some_and(|biome| matches_biome(&feature.biomes, biome))
-                }))
-        {
-            continue;
-        }
+    for resolved in features {
+        let feature = resolved.feature;
+        let id_salt = resolved.id_salt;
         let chunk_radius = i32::from(feature.radius.div_ceil(16));
-        let target_seed = feature_seed(world_seed, &feature.id, cx, cz);
+        let target_seed = feature_seed_with_salt(world_seed, id_salt, cx, cz);
         for sx in cx - chunk_radius..=cx + chunk_radius {
             for sz in cz - chunk_radius..=cz + chunk_radius {
                 let source = Source {
                     world_seed,
-                    seed: feature_seed(world_seed, &feature.id, sx, sz),
+                    seed: feature_seed_with_salt(world_seed, id_salt, sx, sz),
                     chunk_x: sx,
                     chunk_z: sz,
                     bottom_y,
                     top_y,
                 };
-                let anchors = feature.handler.sources(source);
+                feature.handler.sources_into(source, anchors);
                 if anchors.len() > MAX_SOURCES {
                     continue;
                 }
-                for anchor in anchors {
+                for &anchor in &*anchors {
                     if anchor.x >> 4 != sx
                         || anchor.z >> 4 != sz
                         || !(bottom_y..top_y).contains(&anchor.y)
@@ -425,14 +522,14 @@ fn run_features(
                     {
                         continue;
                     }
-                    if !feature.biomes.is_empty() {
+                    if let Some(mask) = resolved.biome_mask {
                         let y = if feature.column_biome {
                             top_y - 1
                         } else {
                             anchor.y
                         };
                         let biome = sample_biome(Vector3::new(anchor.x, y, anchor.z));
-                        if !matches_biome(&feature.biomes, biome) {
+                        if !biome_mask_contains(mask, biome.id) {
                             continue;
                         }
                     }
@@ -476,4 +573,42 @@ fn intersects_chunk(block: i32, chunk: i32, radius: u16) -> bool {
         block.saturating_sub(start + 15).max(0) as u32
     };
     distance <= u32::from(radius)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn biome_mask_matches_direct_and_tagged_selectors() {
+        let selectors = vec![
+            "minecraft:plains".to_owned(),
+            "#minecraft:is_ocean".to_owned(),
+        ];
+        let mask = resolve_biome_mask(&selectors);
+        assert!(mask.is_some());
+        if let Some(mask) = mask {
+            for id in 0..=u8::MAX {
+                if let Some(biome) = Biome::from_id(id) {
+                    assert_eq!(
+                        biome_mask_contains(mask, biome.id),
+                        matches_biome(&selectors, biome),
+                        "mismatch for biome {}",
+                        biome.registry_id
+                    );
+                }
+            }
+        }
+        assert!(resolve_biome_mask(&[]).is_none());
+    }
+
+    #[test]
+    fn feature_seed_salt_is_deterministic_and_sensitive_to_coords() {
+        let salt = feature_id_salt("mod:ore_vein");
+        let a = feature_seed_with_salt(42, salt, 3, -7);
+        let b = feature_seed_with_salt(42, salt, 3, -7);
+        let c = feature_seed_with_salt(42, salt, 4, -7);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
 }

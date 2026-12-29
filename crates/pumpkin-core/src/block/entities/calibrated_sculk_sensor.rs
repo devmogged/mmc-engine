@@ -1,1 +1,1 @@
-pub use super::sculk_sensor::CalibratedSculkSensorBlockEntity;
+pub type CalibratedSculkSensorBlockEntity = super::sculk_sensor::Sensor<true>;

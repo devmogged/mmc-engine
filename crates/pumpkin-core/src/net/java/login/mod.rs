@@ -5,9 +5,11 @@ use pumpkin_protocol::{
     java::client::{
         config::{
             CConfigAddResourcePack, CConfigServerLinks, CFeatureFlags, CFinishConfig, CKnownPacks,
-            CRegistryData, CUpdateTags,
         },
-        login::{CLoginSuccess, CSetCompression},
+        login::{
+            CApplyOptions, CEncryptionRequest, CLoginSuccess, CSetCompression, FLAG_COMPRESSION,
+            FLAG_ENCRYPTION,
+        },
     },
     java::server::login::{
         SEncryptionResponse, SLoginCookieResponse, SLoginPluginResponse, SLoginStart,
@@ -27,7 +29,10 @@ use crate::{
         offline_uuid,
         proxy::{bungeecord, velocity, vine},
     },
-    server::Server,
+    server::{
+        Server,
+        session_key_exchange::{SERVER_NAME, SessionKeyExchange, StreamKeys},
+    },
 };
 
 pub mod cookie_response;
@@ -36,3 +41,6 @@ pub mod known_packs;
 pub mod login_acknowledged;
 pub mod login_start;
 pub mod plugin_response;
+
+#[cfg(test)]
+mod tests;

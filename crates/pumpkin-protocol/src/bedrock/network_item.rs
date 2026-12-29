@@ -450,10 +450,11 @@ pub enum ContainerName {
     RecipeFood,
     RecipeBlocks,
     RecipeFurnaceItems,
-    ContainerReservedA,
-    ContainerReservedB,
-    ContainerReservedC,
-    ContainerReservedD,
+    DiscPressBlock,
+    DiscPressDye,
+    DiscPressDisc,
+    DiscPressResultPreview,
+    VirtualContainer,
 }
 
 impl TryFrom<u8> for ContainerName {
@@ -528,10 +529,11 @@ impl TryFrom<u8> for ContainerName {
             64 => Ok(Self::RecipeFood),
             65 => Ok(Self::RecipeBlocks),
             66 => Ok(Self::RecipeFurnaceItems),
-            67 => Ok(Self::ContainerReservedA),
-            68 => Ok(Self::ContainerReservedB),
-            69 => Ok(Self::ContainerReservedC),
-            70 => Ok(Self::ContainerReservedD),
+            67 => Ok(Self::DiscPressBlock),
+            68 => Ok(Self::DiscPressDye),
+            69 => Ok(Self::DiscPressDisc),
+            70 => Ok(Self::DiscPressResultPreview),
+            71 => Ok(Self::VirtualContainer),
             _ => Err(Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("Invalid ContainerName ID: {value}"),

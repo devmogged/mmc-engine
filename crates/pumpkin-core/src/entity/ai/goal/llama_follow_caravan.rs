@@ -74,18 +74,13 @@ impl Goal for LlamaFollowCaravanGoal {
 
         let pos = entity.pos.load();
         let area = entity.bounding_box.load().expand(9.0, 4.0, 9.0);
-        let llamas: Vec<_> = entity
+        let mut llamas = entity
             .world
             .load()
-            .get_entities_at_box(&area)
-            .into_iter()
-            .filter(|other| {
-                let other = other.get_entity();
-                other.entity_id != entity.entity_id
-                    && (other.entity_type == &EntityType::LLAMA
-                        || other.entity_type == &EntityType::TRADER_LLAMA)
-            })
-            .collect();
+            .get_entities_of_type_at_box(&area, |ty| {
+                ty.id == EntityType::LLAMA.id || ty.id == EntityType::TRADER_LLAMA.id
+            });
+        llamas.retain(|other| other.get_entity().entity_id != entity.entity_id);
 
         let (closest, closest_dist_sq) = Self::closest(&llamas, pos, |llama, _| llama.in_caravan())
             .or_else(|| {

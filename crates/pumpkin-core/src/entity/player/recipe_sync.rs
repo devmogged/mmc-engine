@@ -60,7 +60,7 @@ impl Player {
             return false;
         };
         if !server.advanced_config.recipe.send_recipes
-            || client.version.load() != JavaMinecraftVersion::V_26_3
+            || client.version.load() < JavaMinecraftVersion::V_26_3
         {
             return false;
         }

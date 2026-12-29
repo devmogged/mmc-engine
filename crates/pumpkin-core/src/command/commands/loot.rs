@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -273,6 +274,11 @@ fn replace_entity_slots(
 
             if let Some(eq) = mapped_eq {
                 replacements.push((eq, item_stack));
+            } else if entity
+                .get_mob()
+                .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+            {
+                used_items.push(item_stack);
             }
         }
         replace_living_equipment(living, &replacements);
@@ -432,13 +438,7 @@ impl CommandExecutor for LootExecutor {
                                 .as_ref()
                                 .map(|player| player.as_ref() as &dyn crate::entity::EntityBase),
                             position: Some(entity.get_entity().pos.load()),
-                            is_on_fire: Some(
-                                entity
-                                    .get_entity()
-                                    .fire_ticks
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                    > 0,
-                            ),
+                            is_on_fire: Some(entity.is_on_fire()),
                             ..params.clone()
                         };
                         let seed: i64 = rand::random();
@@ -638,7 +638,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("fish").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::FISHING,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .then(
@@ -674,7 +679,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("loot").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::CHEST,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .executes(LootExecutor {

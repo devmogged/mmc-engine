@@ -111,7 +111,7 @@ impl std::hash::Hash for CompostableImpl {
 
 impl CookingFuelImpl {
     #[must_use]
-    pub fn get_burn_ticks(&self, is_fast_cooking: bool) -> u16 {
+    pub fn get_burn_ticks(&self, is_fast_cooking: bool) -> u32 {
         let base_ticks: u32 = match &self.burn_time {
             IntProvider::Inline(v) => (*v).max(0) as u32,
             IntProvider::Id(id) => {
@@ -140,7 +140,7 @@ impl CookingFuelImpl {
         };
 
         let factor = if is_fast_cooking { 2 } else { 1 };
-        (base_ticks / factor) as u16
+        base_ticks / factor
     }
 
     #[must_use]
@@ -306,6 +306,27 @@ impl DataComponentImpl for BlockTransformerImpl {
         get_str_hash(&self.transformer) as i32
     }
     default_impl!(BlockTransformer);
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct DispenseBehaviorImpl {
+    pub behavior: Cow<'static, str>,
+}
+impl DispenseBehaviorImpl {
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        data.extract_string().map(|behavior| Self {
+            behavior: Cow::Owned(behavior.to_string()),
+        })
+    }
+}
+impl DataComponentImpl for DispenseBehaviorImpl {
+    fn write_data(&self) -> NbtTag {
+        NbtTag::String(self.behavior.to_string().into())
+    }
+    fn get_hash(&self) -> i32 {
+        get_str_hash(&self.behavior) as i32
+    }
+    default_impl!(DispenseBehavior);
 }
 
 /// 26.3 `minecraft:brewing_fuel` (`BrewingFuel(ResolvableInt uses, ResolvableFloat speedMultiplier)`).
@@ -1341,6 +1362,7 @@ impl JukeboxPlayableImpl {
             JukeboxSong::Creator => "minecraft:creator",
             JukeboxSong::CreatorMusicBox => "minecraft:creator_music_box",
             JukeboxSong::Far => "minecraft:far",
+            JukeboxSong::Flurry => "minecraft:flurry",
             JukeboxSong::LavaChicken => "minecraft:lava_chicken",
             JukeboxSong::Mall => "minecraft:mall",
             JukeboxSong::Mellohi => "minecraft:mellohi",

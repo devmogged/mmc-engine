@@ -1,6 +1,9 @@
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, block_properties::OakLeavesLikeProperties,
-    content::physical_state, tag, tag::Taggable,
+    Block, BlockDirection, BlockState, BlockStateId,
+    block_properties::{BlockProperties, OakLeavesLikeProperties},
+    content::physical_state,
+    tag,
+    tag::Taggable,
 };
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
@@ -12,7 +15,7 @@ use pumpkin_world::{
 use crate::block::blocks::plant::mangrove_propagule::MangrovePropaguleBlock;
 use crate::block::{
     BlockBehaviour, BonemealArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
-    RandomTickArgs, drop_loot,
+    RandomTickArgs, drop_rolled_loot, roll_loot,
 };
 use crate::world::loot::LootContextParameters;
 
@@ -94,7 +97,7 @@ impl BlockBehaviour for LeavesBlock {
         let distance_from_neighbor =
             get_distance_at(neighbor_block, args.neighbor_state_id).saturating_add(1);
 
-        if distance_from_neighbor != 1 || current_props.distance != distance_from_neighbor {
+        if current_props.distance != distance_from_neighbor {
             args.world
                 .schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
         }
@@ -103,14 +106,28 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let state_id = args.world.get_block_state_id(args.position);
+        // The scheduler's earlier block check is not a reservation of this cell.
+        // Do not decode properties from an unloaded or subsequently replaced state.
+        let Some(state_id) = args.world.get_block_state_id_if_loaded(args.position) else {
+            return;
+        };
+        if Block::from_state_id(state_id).id != args.block.id {
+            return;
+        }
         let physical = physical_state(state_id);
+        if !OakLeavesLikeProperties::handles_block_id(physical.to_block_id()) {
+            return;
+        }
         let props = OakLeavesLikeProperties::from_state_id(physical);
         let updated_props = update_distance(&**args.world, args.position, props);
         let new_state_id = leaf_state(args.block, physical, updated_props);
         if new_state_id != state_id {
-            args.world
-                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
+            let _ = args.world.set_block_state_if(
+                args.position,
+                new_state_id,
+                BlockFlags::NOTIFY_ALL,
+                |current| current == state_id,
+            );
         }
     }
 
@@ -118,32 +135,39 @@ impl BlockBehaviour for LeavesBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let props = OakLeavesLikeProperties::from_state_id(physical_state(state_id));
         if !props.persistent && props.distance == DECAY_DISTANCE {
-            if let Some(server) = args.world.server.upgrade() {
-                let mut event =
-                    crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(
-                        *args.position,
-                        args.world.clone(),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return;
-                }
+            let event = crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(
+                *args.position,
+                args.world.clone(),
+            );
+            if args
+                .world
+                .fire_block_event(args.position, args.block, event)
+                .is_none()
+            {
+                return;
             }
             let params = LootContextParameters {
                 block_state: Some(BlockState::from_id(state_id)),
                 position: Some(args.position.to_f64()),
                 ..Default::default()
             };
-            // loot is dropped
-            drop_loot(args.world, args.block, args.position, true, &params);
+            let items = roll_loot(args.world, args.block, args.position, &params);
             let new_state_id = if args.block.is_waterlogged(state_id) {
                 Block::WATER.default_state.id
             } else {
                 BlockStateId::AIR
             };
-            // and the block gets removed, not broken
-            args.world
-                .set_block_state(args.position, new_state_id, BlockFlags::NOTIFY_ALL);
+            // Removed, not broken. Vanilla drops first; removing first keeps a drop listener
+            // from replacing the leaf before it's gone.
+            if args
+                .world
+                .set_block_state_if(args.position, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                    id == state_id
+                })
+                .is_some()
+            {
+                drop_rolled_loot(args.world, args.block, args.position, true, &params, items);
+            }
         }
     }
 

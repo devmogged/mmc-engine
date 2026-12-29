@@ -10,6 +10,7 @@ use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::chunk::LightUpdateSections;
 use crate::chunk::io::Dirtiable;
 use crate::chunk::palette::BlockPalette;
 use crate::level::{Level, SyncChunk};
@@ -196,6 +197,12 @@ impl<'a> LightChunkCache<'a> {
             return true;
         }
         section.set(rel.x as usize, ly, rel.z as usize, value);
+        light
+            .pending_updates
+            .record_border_faces(LightUpdateSections::border_face_mask(
+                rel.x as usize,
+                rel.z as usize,
+            ));
         if light.pending_updates.record(section_idx, false) {
             changed_chunks.push(chunk_pos);
         }
@@ -256,6 +263,12 @@ impl<'a> LightChunkCache<'a> {
             return true;
         }
         section.set(rel.x as usize, ly, rel.z as usize, value);
+        light
+            .pending_updates
+            .record_border_faces(LightUpdateSections::border_face_mask(
+                rel.x as usize,
+                rel.z as usize,
+            ));
         if light.pending_updates.record(section_idx, true) {
             changed_chunks.push(chunk_pos);
         }
@@ -812,6 +825,9 @@ impl DynamicLightEngine {
                             {
                                 lsec.set(nx, neighbor_ly, nz, target);
                                 dirty = true;
+                                light.pending_updates.record_border_faces(
+                                    LightUpdateSections::border_face_mask(nx, nz),
+                                );
                                 if nsec != last_recorded_sec {
                                     last_recorded_sec = nsec;
                                     if light.pending_updates.record(nsec, false) {
@@ -932,11 +948,11 @@ impl DynamicLightEngine {
                         {
                             lsec.set(nx, neighbor_ly, nz, new_light);
                             dirty = true;
-                            if nsec != last_recorded_sec {
-                                last_recorded_sec = nsec;
-                                if light.pending_updates.record(nsec, false) {
-                                    self.changed_chunks.push(chunk_pos);
-                                }
+                            light.pending_updates.record_border_cell(nx, nz);
+                            if std::mem::replace(&mut last_recorded_sec, nsec) != nsec
+                                && light.pending_updates.record(nsec, false)
+                            {
+                                self.changed_chunks.push(chunk_pos);
                             }
                             if new_light > 1 {
                                 inc.push_back((cur_pos.offset(off), new_light));
@@ -1256,6 +1272,9 @@ impl DynamicLightEngine {
                     break;
                 }
                 sec.set(rx, ly, rz, 0);
+                light
+                    .pending_updates
+                    .record_border_faces(LightUpdateSections::border_face_mask(rx, rz));
                 if sec_idx != last_recorded_sec {
                     last_recorded_sec = sec_idx;
                     if light.pending_updates.record(sec_idx, true) {
@@ -1389,6 +1408,9 @@ impl DynamicLightEngine {
                     break;
                 }
                 sec.set(rx, ly, rz, 15);
+                light
+                    .pending_updates
+                    .record_border_faces(LightUpdateSections::border_face_mask(rx, rz));
                 if sec_idx != last_recorded_sec {
                     last_recorded_sec = sec_idx;
                     if light.pending_updates.record(sec_idx, true) {
@@ -1509,6 +1531,9 @@ impl DynamicLightEngine {
                             let ly = y_off % BlockPalette::SIZE;
                             if let Some(sec) = light.sky_light.get_mut(sec_idx) {
                                 sec.set(rx, ly, rz, new_light);
+                                light.pending_updates.record_border_faces(
+                                    LightUpdateSections::border_face_mask(rx, rz),
+                                );
                                 if sec_idx != last_recorded_sec {
                                     last_recorded_sec = sec_idx;
                                     if light.pending_updates.record(sec_idx, true) {
@@ -1640,6 +1665,9 @@ impl DynamicLightEngine {
                             let ly = y_off % BlockPalette::SIZE;
                             if let Some(sec) = light.sky_light.get_mut(sec_idx) {
                                 sec.set(rx, ly, rz, 0);
+                                light.pending_updates.record_border_faces(
+                                    LightUpdateSections::border_face_mask(rx, rz),
+                                );
                                 if sec_idx != last_recorded_sec {
                                     last_recorded_sec = sec_idx;
                                     if light.pending_updates.record(sec_idx, true) {
@@ -2089,10 +2117,69 @@ impl DynamicLightEngine {
             .unwrap_or(0)
     }
 
-    pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
+    pub fn get_sky_and_block_light_level_sync(
+        &self,
+        level: &Level,
+        position: &BlockPos,
+    ) -> (u8, Option<u8>) {
+        let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
+        level
+            .read_chunk_sync(&chunk_coordinate, |chunk| {
+                let section_index =
+                    (relative.y - chunk.section.min_y) as usize / BlockPalette::SIZE;
+                let rel_y = (relative.y - chunk.section.min_y) as usize % BlockPalette::SIZE;
+                let rx = relative.x as usize;
+                let rz = relative.z as usize;
+
+                let light_engine = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let sky = if section_index >= light_engine.sky_light.len() {
+                    15
+                } else {
+                    light_engine.sky_light[section_index].get(rx, rel_y, rz)
+                };
+                let block = light_engine
+                    .block_light
+                    .get(section_index)
+                    .map(|section| section.get(rx, rel_y, rz));
+                (sky, block)
+            })
+            .unwrap_or((0, None))
+    }
+
+    pub fn flush_block_if_pending(&self, level: &Arc<Level>) {
         if self.has_pending_block.load(Ordering::Acquire) {
             self.flush_updates_inner(level, false, true, false);
         }
+    }
+
+    pub fn flush_sky_if_pending(&self, level: &Arc<Level>) {
+        if self.has_pending_sky.load(Ordering::Acquire) {
+            self.flush_updates_inner(level, false, false, true);
+        }
+    }
+
+    pub fn flush_all_light_if_pending(&self, level: &Arc<Level>) {
+        let block = self.has_pending_block.load(Ordering::Acquire);
+        let sky = self.has_pending_sky.load(Ordering::Acquire);
+        if block || sky {
+            self.flush_updates_inner(level, false, block, sky);
+        }
+    }
+
+    pub fn get_sky_and_block_light_level(
+        &self,
+        level: &Arc<Level>,
+        position: &BlockPos,
+    ) -> (u8, Option<u8>) {
+        self.flush_all_light_if_pending(level);
+        self.get_sky_and_block_light_level_sync(level, position)
+    }
+
+    pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
+        self.flush_block_if_pending(level);
         self.get_block_light_level_sync(level, position)
     }
 
@@ -2128,6 +2215,9 @@ impl DynamicLightEngine {
                     relative.z as usize,
                     light_level,
                 );
+                light_engine
+                    .pending_updates
+                    .record_border_faces(LightUpdateSections::BORDER_ALL);
                 if light_engine.pending_updates.record(section_index, false) {
                     self.changed_chunks.push(chunk_coordinate);
                 }
@@ -2182,6 +2272,9 @@ impl DynamicLightEngine {
                     relative.z as usize,
                     light_level,
                 );
+                light_engine
+                    .pending_updates
+                    .record_border_faces(LightUpdateSections::BORDER_ALL);
                 if light_engine.pending_updates.record(section_index, true) {
                     self.changed_chunks.push(chunk_coordinate);
                 }

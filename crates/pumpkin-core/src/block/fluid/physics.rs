@@ -3,7 +3,7 @@ use pumpkin_data::BlockState;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockId, fluid::Fluid, tag};
 
-/// Check if a specific block can be replaced by fluid (based on block properties)
+/// Check if a specific block can be replaced by fluid spreading.
 #[must_use]
 pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static Fluid) -> bool {
     // A solid retaining a source is not an exposed liquid block.
@@ -66,11 +66,5 @@ pub fn can_be_replaced(block_state: &BlockState, block: &Block, fluid: &'static 
     {
         return false;
     }
-
-    // Only replace air, explicitly replaceable blocks, or carpets
-    block_state.replaceable()
-        || id == Block::AIR.id
-        || block.has_tag(&tag::Block::MINECRAFT_WOOL_CARPETS)
-        // Only use PistonBehavior::Destroy if it didn't pass the checks above
-        || block_state.piston_behavior == pumpkin_data::block_state::PistonBehavior::Destroy
+    block.has_tag(&tag::Block::MINECRAFT_WASHED_AWAY_BY_FLUIDS)
 }

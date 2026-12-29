@@ -29,7 +29,7 @@ impl World {
                         entity
                             .as_any()
                             .downcast_ref::<PistonBlockEntity>()
-                            .map(PistonBlockEntity::support_shape)
+                            .map(PistonBlockEntity::collision_shapes)
                     })
                     .unwrap_or_default(),
             );

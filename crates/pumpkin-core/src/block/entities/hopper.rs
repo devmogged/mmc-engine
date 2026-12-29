@@ -14,6 +14,7 @@ use crate::world::World;
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, FacingHopper, HopperLikeProperties,
 };
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
@@ -34,6 +35,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Vanilla `Hopper.SUCK_AABB`: from the hopper's bowl up to the top of the block above.
 const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
+const TRANSFER_COOLDOWN_TAG: &str = "TransferCooldown";
 
 /// A journaled entity inventory fallback for servers with additional container types.
 #[derive(Clone, Copy)]
@@ -203,7 +205,7 @@ fn hopper_properties(block: BlockId, state_id: BlockStateId) -> Option<HopperLik
 impl BlockEntity for HopperBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put(
-            "TransferCooldown",
+            TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
         self.write_inventory_nbt(nbt, true);
@@ -257,7 +259,7 @@ impl BlockEntity for HopperBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             cooldown_time: AtomicI32::from(
-                nbt.get_numeric_int("TransferCooldown")
+                nbt.get_numeric_int(TRANSFER_COOLDOWN_TAG)
                     .unwrap_or(Self::NO_COOLDOWN_TIME),
             ),
             ticked_game_time: AtomicI64::new(0),
@@ -296,12 +298,8 @@ impl BlockEntity for HopperBlockEntity {
                 Some(current.wrapping_sub(1).max(0))
             })
             .unwrap_or_else(|current| current);
-        if previous.wrapping_sub(1) <= 0
-            && properties.enabled
-            && let Some(entity) = world.get_block_entity(&self.position)
-            && let Some(hopper) = entity.as_any().downcast_ref::<Self>()
-        {
-            hopper.try_move_items(properties, world, |hopper| hopper.suck_in_items(world));
+        if previous.wrapping_sub(1) <= 0 && properties.enabled {
+            self.try_move_items(properties, world, |hopper| hopper.suck_in_items(world));
         }
     }
 
@@ -412,6 +410,13 @@ impl HopperBlockEntity {
     pub const MOVE_ITEM_SPEED: i32 = 8;
     /// Vanilla `HopperBlockEntity.NO_COOLDOWN_TIME`.
     const NO_COOLDOWN_TIME: i32 = -1;
+
+    pub(crate) fn cooldown_changed(&self, saved: &NbtCompound) -> bool {
+        self.cooldown_time.load(Ordering::Relaxed)
+            != saved
+                .get_numeric_int(TRANSFER_COOLDOWN_TAG)
+                .unwrap_or(Self::NO_COOLDOWN_TIME)
+    }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
@@ -528,16 +533,26 @@ impl HopperBlockEntity {
         if !world.has_entities_in_box(&search_box) {
             return None;
         }
-        let candidates: Vec<Arc<dyn EntityBase>> = world
-            .get_entities_at_box(&search_box)
-            .into_iter()
-            .filter(|entity| entity.get_entity().is_alive() && entity.has_container_inventory())
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-        let index = rand::rng().random_range(0..candidates.len());
-        candidates[index].get_container_inventory()
+        let mut chosen: Option<Arc<dyn EntityBase>> = None;
+        let mut count = 0usize;
+        world.visit_entities_of_type_at_box(
+            &search_box,
+            |ty| {
+                ty.id == EntityType::CHEST_MINECART.id
+                    || ty.id == EntityType::HOPPER_MINECART.id
+                    || crate::entity::vehicle::boat::is_chest_boat(ty)
+            },
+            |entity| {
+                if entity.get_entity().is_alive() && entity.has_container_inventory() {
+                    count += 1;
+                    if count == 1 || rand::rng().random_range(0..count) == 0 {
+                        chosen = Some(entity);
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        chosen?.get_container_inventory()
     }
 
     /// Vanilla `getSlots`: a `WorldlyContainer` names the slots of a face, any other container
@@ -712,7 +727,13 @@ impl HopperBlockEntity {
                 continue;
             }
             if world.cancelled_by_plugin(|| {
-                InventoryMoveItemEvent::new(pos, destination, item.item.registry_key.to_string(), 1)
+                InventoryMoveItemEvent::new(
+                    world.clone(),
+                    pos,
+                    destination,
+                    item.item.registry_key.to_string(),
+                    1,
+                )
             }) {
                 continue;
             }
@@ -806,6 +827,7 @@ impl HopperBlockEntity {
                 }
                 if world.cancelled_by_plugin(|| {
                     InventoryMoveItemEvent::new(
+                        world.clone(),
                         *pos_up,
                         self.position,
                         item.item.registry_key.to_string(),
@@ -849,7 +871,8 @@ impl HopperBlockEntity {
             return moved;
         }
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
-            let entities = world.get_entities_at_box(&suck_box);
+            let entities =
+                world.get_entities_of_type_at_box(&suck_box, |ty| ty.id == EntityType::ITEM.id);
             for entity_base in entities {
                 if let Some(item_entity) = entity_base.get_item_entity()
                     && self.pull_item_entity(world, item_entity)
@@ -993,6 +1016,7 @@ impl HopperBlockEntity {
             }
             if world.cancelled_by_plugin(|| {
                 InventoryMoveItemEvent::new(
+                    world.clone(),
                     self.position,
                     target_pos,
                     item.item.registry_key.to_string(),

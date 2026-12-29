@@ -29,6 +29,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::ageable::{AgeableData, AgeableMob};
 use crate::entity::ai::brain::Brain;
+use crate::entity::ai::brain::behavior::job_site::yield_job_site::UnreachableJobSiteCache;
 use crate::entity::ai::brain::memory::PackedMemories;
 use crate::entity::mob::conversion::{ConversionParams, convert_to};
 use crate::entity::mob::spawn::EntitySpawnReason;
@@ -446,6 +447,9 @@ pub struct VillagerEntity {
     pub ageable_data: AgeableData,
     villager_data_finalized: AtomicBool,
     pub villager_data: std::sync::Mutex<VillagerData>,
+    cached_profession: AtomicI32,
+    pub(crate) unreachable_job_sites:
+        std::sync::OnceLock<Box<std::sync::Mutex<UnreachableJobSiteCache>>>,
     pub food_level: AtomicI32,
     pub xp: AtomicI32,
     pub last_restock_time: AtomicI64,
@@ -519,7 +523,9 @@ impl VillagerEntity {
             mob_entity,
             ageable_data: AgeableData::default(),
             villager_data_finalized: AtomicBool::new(false),
+            cached_profession: AtomicI32::new(villager_data.profession.0),
             villager_data: std::sync::Mutex::new(villager_data),
+            unreachable_job_sites: std::sync::OnceLock::new(),
             food_level: AtomicI32::new(0),
             xp: AtomicI32::new(0),
             last_restock_time: AtomicI64::new(0),
@@ -648,6 +654,23 @@ impl VillagerEntity {
         self.set_villager_data_finalized(true);
     }
 
+    #[must_use]
+    pub fn profession(&self) -> VillagerProfession {
+        VillagerProfession::from_i32(self.cached_profession.load(Ordering::Acquire))
+            .unwrap_or(VillagerProfession::None)
+    }
+
+    pub fn set_profession_and_level(&self, profession: VillagerProfession, level: i32) {
+        let mut villager_data = self
+            .villager_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        villager_data.profession = VarInt(profession as i32);
+        villager_data.level = VarInt(level);
+        self.cached_profession
+            .store(villager_data.profession.0, Ordering::Release);
+    }
+
     pub fn set_villager_data(&self, data: VillagerData) {
         let old_profession = {
             let mut villager_data = self
@@ -656,6 +679,8 @@ impl VillagerEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let old_profession = villager_data.profession;
             *villager_data = data;
+            self.cached_profession
+                .store(data.profession.0, Ordering::Release);
             old_profession
         };
         let bedrock_metadata = Self::bedrock_metadata(data, self.xp.load(Ordering::Relaxed));
@@ -688,22 +713,7 @@ impl VillagerEntity {
             100,
             &generator,
         )?;
-        let server = world.server.upgrade()?;
-        let map_id = server.next_map_id()?;
-        let map =
-            server
-                .map_manager
-                .create_map(map_id, &world.dimension, target.0.x, target.0.z, 2);
-        map.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .decorations
-            .push(crate::world::map::MapDecoration {
-                icon_type,
-                x: 0,
-                z: 0,
-                direction: 8,
-                display_name: None,
-            });
+        let map_id = crate::world::map::create_exploration_map(&world, target, 2, icon_type)?;
 
         // 26.3 trades hand out a dedicated map item that already carries its own
         // name; older data trades a plain filled map that has to be named here.
@@ -1796,7 +1806,11 @@ impl Mob for VillagerEntity {
         Some(self)
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         let profession = self
             .villager_data
             .lock()
@@ -1821,7 +1835,7 @@ impl Mob for VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !self.wants_to_pick_up(&stack) {
+        if !self.wants_to_pick_up(&stack, None) {
             return;
         }
         let mut remainder = stack.clone();
@@ -1962,6 +1976,8 @@ impl Mob for VillagerEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *data = VillagerData::read_nbt(villager_data_nbt, *data);
+            self.cached_profession
+                .store(data.profession.0, Ordering::Release);
         }
 
         if let Some(food) = nbt.get_int("FoodLevel") {
@@ -2037,7 +2053,8 @@ impl Mob for VillagerEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                 GossipContainer::from_entries(entries);
         }
-        self.mob_entity.request_refresh_brain();
+        // The first tick must validate the saved job site against the restored profession.
+        self.mob_entity.refresh_brain(self);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

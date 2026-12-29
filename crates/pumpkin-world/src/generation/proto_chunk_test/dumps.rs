@@ -24,7 +24,7 @@ fn verify_chunk_noise(
     let settings = WorldgenOverrides::default()
         .build(default_settings_id(&dimension))
         .unwrap();
-    let world_gen = WorldGenerator::Noise(Box::new(
+    let world_gen = WorldGenerator::Noise(std::sync::Arc::new(
         crate::generation::generator::VanillaGenerator::new_with_runtime_settings(
             seed,
             dimension,

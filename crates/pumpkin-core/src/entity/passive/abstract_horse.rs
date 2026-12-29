@@ -8,7 +8,6 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_state::SoundType;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::data_component_impl::EquippableImpl;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -512,25 +511,6 @@ pub trait AbstractHorse: Animal + AgeableMob {
         self.create_inventory();
     }
 
-    fn equip_body_armor(&self, player: &Arc<Player>, stack: &mut ItemStack) {
-        let mut equipped = stack.clone();
-        equipped.item_count = 1;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        let equip_sound = equipped
-            .get_data_component::<EquippableImpl>()
-            .map(|equippable| equippable.equip_sound.clone());
-        self.get_mob_entity()
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, equipped);
-        let entity = self.get_entity();
-        let world = entity.world.load();
-        if let Some(sound) = equip_sound
-            && !entity.is_silent()
-        {
-            world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
-        }
-        world.emit_game_event(GameEvent::Equip.name(), entity.pos.load());
-    }
-
     fn do_player_ride(&self, player: &Arc<Player>) {
         start_riding(self, player);
     }
@@ -960,6 +940,7 @@ pub fn cause_fall_damage(
     caller: &dyn EntityBase,
     fall_distance: f64,
     damage_modifier: f32,
+    damage_type: DamageType,
 ) -> bool {
     if fall_distance > 1.0 {
         let sound = if mob.as_ageable().is_some_and(AgeableMob::is_baby) {
@@ -974,10 +955,10 @@ pub fn cause_fall_damage(
         return false;
     }
     let living = &mob.get_mob_entity().living_entity;
-    living.damage(caller, damage as f32, DamageType::FALL);
+    living.damage(caller, damage as f32, damage_type);
     living
         .entity
-        .propagate_fall_to_passengers(fall_distance, damage_modifier);
+        .propagate_fall_to_passengers(fall_distance, damage_modifier, damage_type);
     living.play_block_fall_sound(caller);
     true
 }
@@ -1131,10 +1112,8 @@ pub fn player_jump_pending_scale(jump_amount: i32) -> f32 {
 }
 
 fn is_wood_sound_type(sound_type: &SoundType) -> bool {
-    matches!(
-        sound_type.name,
-        "WOOD" | "NETHER_WOOD" | "STEM" | "CHERRY_WOOD" | "BAMBOO_WOOD"
-    )
+    tag::get_tag_values(tag::RegistryKey::BlockSoundSet, "minecraft:sounds_wooden")
+        .is_some_and(|sets| sets.contains(sound_type.name))
 }
 
 /// The path is dropped on purpose; only the navigator target is kept, so the foal heads for
@@ -1153,30 +1132,34 @@ pub fn follow_mommy<H: AbstractHorse>(horse: &H) {
         .bounding_box
         .load()
         .expand(MOMMY_RANGE, MOMMY_RANGE, MOMMY_RANGE);
-    let mommy = world
-        .get_entities_at_box(&area)
-        .into_iter()
-        .filter(|candidate| {
-            candidate
+    let mut mommy: Option<(f64, Vector3<f64>)> = None;
+    world.visit_entities_of_type_at_box(
+        &area,
+        |ty| ty.mob,
+        |candidate| {
+            if candidate
                 .get_mob()
                 .and_then(Mob::as_abstract_horse)
                 .is_some_and(AbstractHorse::is_bred)
                 && mommy_targeting.test(&world, Some(horse), candidate.as_ref())
-        })
-        .min_by(|a, b| {
-            let a = a.get_entity().pos.load().squared_distance_to_vec(&pos);
-            let b = b.get_entity().pos.load().squared_distance_to_vec(&pos);
-            a.total_cmp(&b)
-        });
-    if let Some(mommy) = mommy {
-        let mommy_pos = mommy.get_entity().pos.load();
-        if pos.squared_distance_to_vec(&mommy_pos) > MOMMY_MIN_DISTANCE_SQ {
-            let mob_entity = horse.get_mob_entity();
-            mob_entity
-                .steered()
-                .navigator()
-                .create_path(&mob_entity.living_entity, mommy_pos, 0);
-        }
+            {
+                let candidate_pos = candidate.get_entity().pos.load();
+                let dist_sq = candidate_pos.squared_distance_to_vec(&pos);
+                if mommy.is_none_or(|(best, _)| dist_sq < best) {
+                    mommy = Some((dist_sq, candidate_pos));
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    if let Some((dist_sq, mommy_pos)) = mommy
+        && dist_sq > MOMMY_MIN_DISTANCE_SQ
+    {
+        let mob_entity = horse.get_mob_entity();
+        mob_entity
+            .steered()
+            .navigator()
+            .create_path(&mob_entity.living_entity, mommy_pos, 0);
     }
 }
 
@@ -1375,12 +1358,14 @@ macro_rules! abstract_horse_mob_hooks {
             caller: &dyn $crate::entity::EntityBase,
             fall_distance: f64,
             damage_modifier: f32,
+            damage_type: pumpkin_data::damage::DamageType,
         ) -> bool {
             $crate::entity::passive::abstract_horse::cause_fall_damage(
                 self,
                 caller,
                 fall_distance,
                 damage_modifier,
+                damage_type,
             )
         }
 
@@ -1458,25 +1443,26 @@ macro_rules! abstract_horse_mob_hooks {
     };
 }
 
-pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> bool {
-    fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> bool {
+pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound> {
+    fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> Option<Sound> {
         if !horse.get_entity().is_alive()
             || !horse.is_tamed()
             || !horse.can_carry_chest()
             || horse.has_chest()
         {
-            return false;
+            return None;
         }
         horse.set_chest(true);
         horse.create_inventory();
-        true
+        Some(horse.get_chest_equip_sound())
     }
 
     let any = entity.cast_any();
     any.downcast_ref::<crate::entity::passive::donkey::DonkeyEntity>()
-        .is_some_and(equip_if_eligible)
-        || any
-            .downcast_ref::<crate::entity::passive::mule::MuleEntity>()
-            .is_some_and(equip_if_eligible)
-        || crate::entity::passive::llama::as_llama(entity).is_some_and(equip_if_eligible)
+        .and_then(equip_if_eligible)
+        .or_else(|| {
+            any.downcast_ref::<crate::entity::passive::mule::MuleEntity>()
+                .and_then(equip_if_eligible)
+        })
+        .or_else(|| crate::entity::passive::llama::as_llama(entity).and_then(equip_if_eligible))
 }

@@ -14,7 +14,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use super::{ContentItemUse, ItemBehaviour, ItemMetadata};
+use super::{ContentItemUse, ItemBehaviour, ItemMetadata, MeleeWearOutcome};
 
 pub(crate) const fn should_try_block_placement(result: &BlockActionResult) -> bool {
     matches!(result, BlockActionResult::Pass)
@@ -32,6 +32,33 @@ pub(crate) fn credit_ordinary_use(player: &Player, item: u16) {
 }
 
 static CONTENT_BEHAVIOUR: std::sync::OnceLock<Arc<dyn ItemBehaviour>> = std::sync::OnceLock::new();
+
+/// Optional host adjustment of a normal direct primary hit with a nonempty vanilla item.
+/// This is independent of custom-item and successful-hit callbacks.
+pub type VanillaPrimaryMeleeDamage = fn(&Item, &dyn EntityBase, f32) -> f32;
+static VANILLA_PRIMARY_MELEE_DAMAGE: std::sync::OnceLock<VanillaPrimaryMeleeDamage> =
+    std::sync::OnceLock::new();
+
+pub fn install_vanilla_primary_melee_damage(hook: VanillaPrimaryMeleeDamage) -> bool {
+    VANILLA_PRIMARY_MELEE_DAMAGE.set(hook).is_ok()
+}
+
+pub(crate) fn vanilla_primary_melee_damage(
+    item: &Item,
+    target: &dyn EntityBase,
+    damage: f32,
+) -> f32 {
+    let proposal = VANILLA_PRIMARY_MELEE_DAMAGE
+        .get()
+        .map(|hook| hook(item, target, damage));
+    checked_primary_hit_damage(damage, proposal)
+}
+
+fn checked_primary_hit_damage(original: f32, proposal: Option<f32>) -> f32 {
+    proposal
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .unwrap_or(original)
+}
 
 /// Native inventory observers receive the item ID, vanilla player inventory index and count.
 pub type InventoryTickHook = fn(&Player, u16, u8, u8);
@@ -73,8 +100,10 @@ pub(crate) fn tick_player_inventory(player: &Player) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for slot in PlayerInventory::MAIN_SIZE..=PlayerInventory::OFF_HAND_SLOT {
-            if let Some(kind) = inventory.equipment_slots.get(&slot) {
-                visit(slot, &equipment.get(kind));
+            if let Some(kind) = inventory.equipment_slots.get(&slot)
+                && let Some(stack) = equipment.get_ref(kind)
+            {
+                visit(slot, stack);
             }
         }
     }
@@ -373,6 +402,32 @@ impl ItemRegistry {
         }
     }
 
+    pub(crate) fn observes_successful_melee_wear(item: &Item) -> bool {
+        CONTENT_BEHAVIOUR
+            .get()
+            .is_some_and(|handler| handler.observes_successful_melee_wear(item))
+    }
+
+    pub(crate) fn successful_content_melee_wear(
+        item: &Item,
+        attacker: &Player,
+        target: &dyn EntityBase,
+        damage: f32,
+        outcome: &MeleeWearOutcome,
+        accepted_world: &Arc<crate::world::World>,
+    ) {
+        if let Some(handler) = CONTENT_BEHAVIOUR.get() {
+            handler.on_successful_melee_wear(
+                item,
+                attacker,
+                target,
+                damage,
+                outcome,
+                accepted_world,
+            );
+        }
+    }
+
     pub(crate) fn fixed_potion_at_hand_finish(item: u16) -> bool {
         item >= Item::VANILLA_COUNT
             && CONTENT_BEHAVIOUR
@@ -649,5 +704,29 @@ impl ItemRegistry {
     #[must_use]
     pub fn get_pumpkin_item(&self, item: u16) -> Option<&Arc<dyn ItemBehaviour>> {
         self.items.get(&item)
+    }
+}
+
+#[cfg(test)]
+mod vanilla_primary_melee_tests {
+    use super::checked_primary_hit_damage;
+
+    #[test]
+    fn no_subscriber_or_invalid_result_preserves_the_original_hit() {
+        for proposal in [
+            None,
+            Some(-1.0),
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(f32::NEG_INFINITY),
+        ] {
+            assert_eq!(checked_primary_hit_damage(6.0, proposal), 6.0);
+        }
+    }
+
+    #[test]
+    fn zero_and_finite_nonnegative_damage_are_intentional() {
+        assert_eq!(checked_primary_hit_damage(6.0, Some(0.0)), 0.0);
+        assert_eq!(checked_primary_hit_damage(6.0, Some(12.0)), 12.0);
     }
 }

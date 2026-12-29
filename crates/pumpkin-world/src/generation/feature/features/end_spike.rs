@@ -2,7 +2,7 @@ use pumpkin_data::{Block, BlockState, block_properties::OakFenceLikeProperties};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::position::BlockPos,
-    random::{RandomGenerator, RandomImpl},
+    random::{RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
 };
 
 use crate::generation::proto_chunk::GenerationCache;
@@ -75,63 +75,25 @@ impl Spike {
     pub const fn top_bounding_box(&self) -> (f64, f64, f64, f64, f64, f64) {
         (
             (self.center_x - self.radius) as f64,
-            0.0,
+            f64::NEG_INFINITY,
             (self.center_z - self.radius) as f64,
-            (self.center_x + self.radius) as f64 + 1.0,
-            256.0,
-            (self.center_z + self.radius) as f64 + 1.0,
+            (self.center_x + self.radius) as f64,
+            f64::INFINITY,
+            (self.center_z + self.radius) as f64,
         )
-    }
-}
-
-pub struct JavaRandom {
-    seed: u64,
-}
-
-impl JavaRandom {
-    #[must_use]
-    pub const fn new(seed: u64) -> Self {
-        Self {
-            seed: (seed ^ 0x5DEECE66D) & ((1u64 << 48) - 1),
-        }
-    }
-
-    pub const fn next(&mut self, bits: u32) -> i32 {
-        self.seed = (self.seed.wrapping_mul(0x5DEECE66D).wrapping_add(0xB)) & ((1u64 << 48) - 1);
-        (self.seed >> (48 - bits)) as i32
-    }
-
-    pub const fn next_i32(&mut self, bound: i32) -> i32 {
-        if bound <= 0 {
-            return 0;
-        }
-        if bound.isolate_lowest_one() == bound {
-            return ((bound as i64 * self.next(31) as i64) >> 31) as i32;
-        }
-        let mut bits = self.next(31);
-        let mut val = bits % bound;
-        while bits - val + (bound - 1) < 0 {
-            bits = self.next(31);
-            val = bits % bound;
-        }
-        val
-    }
-
-    pub const fn next_i64(&mut self) -> i64 {
-        ((self.next(32) as i64) << 32) + self.next(32) as i64
     }
 }
 
 impl EndSpikeFeature {
     #[must_use]
     pub fn get_spikes_for_seed(seed: u64) -> [Spike; 10] {
-        let mut random = JavaRandom::new(seed);
+        let mut random = LegacyRand::from_seed(seed);
         let key = (random.next_i64() & 65535) as u64;
-        let mut key_random = JavaRandom::new(key);
+        let mut key_random = LegacyRand::from_seed(key);
 
         let mut sizes: [i32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         for i in (1..10usize).rev() {
-            let j = key_random.next_i32(i as i32 + 1) as usize;
+            let j = key_random.next_bounded_i32(i as i32 + 1) as usize;
             sizes.swap(i, j);
         }
 
@@ -212,7 +174,7 @@ impl EndSpikeFeature {
         true
     }
 
-    fn gen_spike<T: GenerationCache>(spike: &Spike, chunk: &mut T) {
+    pub fn gen_spike<T: GenerationCache>(spike: &Spike, chunk: &mut T) {
         let radius = spike.radius;
         for pos in BlockPos::iterate(
             BlockPos::new(

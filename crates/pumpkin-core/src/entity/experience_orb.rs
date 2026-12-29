@@ -13,6 +13,7 @@ use pumpkin_util::math::{
 
 use crate::{
     block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION,
+    plugin::api::events::player::player_teleport::TeleportCause,
     server::Server,
     world::{
         World,
@@ -328,7 +329,8 @@ impl ExperienceOrbEntity {
         let had_target = current.is_some();
         let target_player = match current {
             Some(player)
-                if !player.is_spectator()
+                if !player.get_entity().is_removed()
+                    && !player.is_spectator()
                     && player.get_entity().pos.load().squared_distance_to_vec(&pos) <= 64.0 =>
             {
                 Some(player)
@@ -415,9 +417,9 @@ impl ExperienceOrbEntity {
 
     #[inline]
     fn resting_pos(&self, world: &World) -> Option<Vector3<f64>> {
-        let chunk_pos = self.entity.chunk_pos.load();
+        let packed_section = self.entity.packed_section_pos.load(Ordering::Relaxed);
         if self.resting_block_gen.load(Ordering::Relaxed)
-            == world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y)
+            == world.section_block_change_gen(packed_section)
         {
             self.can_rest_pos(world)
         } else {
@@ -616,16 +618,18 @@ impl EntityBase for ExperienceOrbEntity {
         nbt.put_int("Count", count as i32);
     }
 
-    fn teleport(
+    fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-    ) {
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
         self.catch_up_sleep(self.entity.world.load().current_sleep_tick());
         self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
-        self.entity.teleport(position, yaw, pitch, &world);
+        self.entity
+            .teleport_with_event(position, yaw, pitch, &world, cause)
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -652,8 +656,8 @@ impl EntityBase for ExperienceOrbEntity {
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
         let world = entity.world.load();
-        let chunk_pos = entity.chunk_pos.load();
-        let block_gen = world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y);
+        let packed_section = entity.packed_section_pos.load(Ordering::Relaxed);
+        let block_gen = world.section_block_change_gen(packed_section);
         let mut followed = false;
         if self.resting_block_gen.load(Ordering::Relaxed) == block_gen && self.can_rest(&world) {
             self.follow_nearby_player();
@@ -692,12 +696,12 @@ impl EntityBase for ExperienceOrbEntity {
 
         entity.move_entity(caller, velo);
 
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         let on_ground = entity.on_ground.load(Ordering::Relaxed);
         let mut friction = Self::AIR_DRAG;
         if on_ground {
-            let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
+            let pos = entity.get_on_pos_with_offset(0.999_999);
             let block = world.get_block(&pos);
             friction *= block.slipperiness;
         }
@@ -714,8 +718,8 @@ impl EntityBase for ExperienceOrbEntity {
         let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
         if age >= 6000 {
             entity.remove();
-        } else if entity.chunk_pos.load() == chunk_pos
-            && world.chunk_block_change_gen(chunk_pos.x, chunk_pos.y) == block_gen
+        } else if entity.packed_section_pos.load(Ordering::Relaxed) == packed_section
+            && world.section_block_change_gen(packed_section) == block_gen
             && self.can_rest(&world)
             && world.is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
         {
@@ -744,7 +748,9 @@ impl EntityBase for ExperienceOrbEntity {
             return false;
         }
 
+        let event_world = self.entity.world.load_full();
         let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+            event_world.clone(),
             self.entity.entity_id,
             damage_type,
             amount,
@@ -753,7 +759,7 @@ impl EntityBase for ExperienceOrbEntity {
             cause.map(|entity| entity.get_entity().entity_id),
             source.map(|entity| entity.get_entity().entity_id),
         );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
+        if let Some(server) = event_world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {

@@ -1,12 +1,87 @@
 use pumpkin_data::{
     Block,
     block_properties::{
-        HorizontalFacing, LanternLikeProperties, OakFenceGateLikeProperties,
-        WallTorchLikeProperties,
+        AttachFace, GlowLichenLikeProperties, HorizontalFacing, LadderLikeProperties,
+        LanternLikeProperties, LeverLikeProperties, OakFenceGateLikeProperties,
+        OakLeavesLikeProperties, WallTorchLikeProperties,
     },
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::math::position::BlockPos;
+
+use crate::{
+    block::{BlockBehaviour, OnScheduledTickArgs, blocks::leaves::LeavesBlock},
+    server::server_test_manager::server_world,
+};
+
+pub(super) async fn test_leaves_stale_scheduled_callback(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let pos = BlockPos::new(2, 2, 2);
+    for neighbor in [
+        pos.north(),
+        pos.south(),
+        pos.east(),
+        pos.west(),
+        pos.up(),
+        pos.down(),
+    ] {
+        test.set_block_default(&neighbor, &Block::AIR).await?;
+    }
+    let world = server_world(&test)?;
+    let absolute = test.absolute_pos(&pos);
+    // Force the stale callback boundary deterministically, without needing a
+    // concurrent scheduler/world mutation or a chunk-unload race.
+    for replacement in [&Block::AIR, &Block::STONE] {
+        test.set_block_default(&pos, replacement).await?;
+        let expected = replacement.default_state.id;
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Expected explicitly loaded replacement state",
+        )?;
+        LeavesBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::OAK_LEAVES,
+            position: &absolute,
+        });
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Stale scheduled leaf callback changed the replacement",
+        )?;
+    }
+
+    for (persistent, waterlogged) in [(true, true), (false, false)] {
+        let props = OakLeavesLikeProperties {
+            distance: 1,
+            persistent,
+            waterlogged,
+        };
+        let initial = props.to_state_id(&Block::OAK_LEAVES);
+        let expected = OakLeavesLikeProperties {
+            distance: 7,
+            ..props
+        }
+        .to_state_id(&Block::OAK_LEAVES);
+        test.set_block(&pos, initial).await?;
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(initial),
+            "Expected exact loaded leaf before its callback",
+        )?;
+        LeavesBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::OAK_LEAVES,
+            position: &absolute,
+        });
+        test.assert_true(
+            world.get_block_state_id_if_loaded(&absolute) == Some(expected),
+            "Valid isolated leaf did not update distance while preserving flags",
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
 
 pub(super) async fn test_cactus_breaks_when_solid_block_placed_adjacent(
     test: GameTestContext,
@@ -301,5 +376,100 @@ pub(super) async fn test_pressure_plate_breaks_when_floor_removed(
     test.assert_block_present(&p1, &Block::AIR).await?;
     test.assert_block_present(&p2, &Block::AIR).await?;
     test.succeed();
+    Ok(())
+}
+
+/// MC-163196, MC-251040, MC-251041: since 26.4 every face of a honey block is sturdy,
+/// like slime. Blocks attached to its sides, top and bottom survive the swap from stone.
+pub(super) async fn test_honey_block_supports_attached_blocks(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let side_honey = BlockPos::new(2, 2, 2);
+    let column_honey = BlockPos::new(0, 2, 4);
+    test.set_block_default(&side_honey, &Block::STONE).await?;
+    test.set_block_default(&column_honey, &Block::STONE).await?;
+
+    // `set_block` turns positions with the test, the facing has to turn too.
+    let rotation = test.placement().rotation();
+
+    let wall_torch = BlockPos::new(2, 2, 1);
+    let mut torch_props = WallTorchLikeProperties::default(&Block::WALL_TORCH);
+    torch_props.facing = HorizontalFacing::North;
+    let state = test
+        .world()
+        .rotate_block_state(torch_props.to_state_id(&Block::WALL_TORCH), rotation)
+        .await?;
+    test.set_block(&wall_torch, state).await?;
+
+    let ladder = BlockPos::new(2, 2, 3);
+    let mut ladder_props = LadderLikeProperties::default(&Block::LADDER);
+    ladder_props.facing = HorizontalFacing::South;
+    let state = test
+        .world()
+        .rotate_block_state(ladder_props.to_state_id(&Block::LADDER), rotation)
+        .await?;
+    test.set_block(&ladder, state).await?;
+
+    let button = BlockPos::new(3, 2, 2);
+    let mut button_props = LeverLikeProperties::default(&Block::STONE_BUTTON);
+    button_props.face = AttachFace::Wall;
+    button_props.facing = HorizontalFacing::East;
+    let state = test
+        .world()
+        .rotate_block_state(button_props.to_state_id(&Block::STONE_BUTTON), rotation)
+        .await?;
+    test.set_block(&button, state).await?;
+
+    let lichen = BlockPos::new(1, 2, 2);
+    let mut lichen_props = GlowLichenLikeProperties::default(&Block::GLOW_LICHEN);
+    lichen_props.east = true;
+    let state = test
+        .world()
+        .rotate_block_state(lichen_props.to_state_id(&Block::GLOW_LICHEN), rotation)
+        .await?;
+    test.set_block(&lichen, state).await?;
+
+    let wire = BlockPos::new(2, 3, 2);
+    test.set_block_default(&wire, &Block::REDSTONE_WIRE).await?;
+    let roots = BlockPos::new(2, 1, 2);
+    test.set_block_default(&roots, &Block::HANGING_ROOTS)
+        .await?;
+
+    let torch = BlockPos::new(0, 3, 4);
+    test.set_block_default(&torch, &Block::TORCH).await?;
+    let lever = BlockPos::new(0, 1, 4);
+    let mut lever_props = LeverLikeProperties::default(&Block::LEVER);
+    lever_props.face = AttachFace::Ceiling;
+    let state = test
+        .world()
+        .rotate_block_state(lever_props.to_state_id(&Block::LEVER), rotation)
+        .await?;
+    test.set_block(&lever, state).await?;
+
+    test.set_block_default(&side_honey, &Block::HONEY_BLOCK)
+        .await?;
+    test.set_block_default(&column_honey, &Block::HONEY_BLOCK)
+        .await?;
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            for (pos, block) in [
+                (wall_torch, &Block::WALL_TORCH),
+                (ladder, &Block::LADDER),
+                (button, &Block::STONE_BUTTON),
+                (lichen, &Block::GLOW_LICHEN),
+                (wire, &Block::REDSTONE_WIRE),
+                (roots, &Block::HANGING_ROOTS),
+                (torch, &Block::TORCH),
+                (lever, &Block::LEVER),
+            ] {
+                test.assert_block_present(&pos, block).await?;
+            }
+            Ok(())
+        })
+        .then_succeed();
     Ok(())
 }

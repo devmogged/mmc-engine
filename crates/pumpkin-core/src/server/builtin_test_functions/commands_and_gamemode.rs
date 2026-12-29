@@ -88,6 +88,98 @@ pub(super) async fn test_commands_gamemode_give_setblock(
     Ok(())
 }
 
+pub(super) async fn test_place_feature_rejects_invalid_position(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let marker = BlockPos::new(3, 2, 3);
+    test.set_block_default(&marker, &Block::EMERALD_BLOCK)
+        .await?;
+    let absolute = test.absolute_pos(&marker);
+    let player = test
+        .spawn_simulated_player(
+            "PlaceBoundTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Creative,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+
+    // Acacia is a registered placed feature with a configured feature.
+    // Reject before its synthetic chunk/generation path, including the
+    // extreme Y that could overflow ground_y's signed subtraction.
+    for [x, y, z] in [
+        [absolute.0.x, i32::MIN, absolute.0.z],
+        [absolute.0.x, i32::MAX, absolute.0.z],
+        [absolute.0.x, -20_000_001, absolute.0.z],
+        [absolute.0.x, 20_000_000, absolute.0.z],
+        [-30_000_001, absolute.0.y, absolute.0.z],
+        [30_000_000, absolute.0.y, absolute.0.z],
+        [absolute.0.x, absolute.0.y, -30_000_001],
+        [absolute.0.x, absolute.0.y, 30_000_000],
+    ] {
+        let result = player.run_command(&format!("place feature minecraft:acacia {x} {y} {z}"));
+        test.assert_true(
+            matches!(result, Err(GameTestError::World(message)) if message.contains("That position is outside the allowed boundaries")),
+            format!("/place feature did not reject coordinates {x} {y} {z}"),
+        )?;
+        test.assert_true(
+            test.block_state_id(&marker).await == Block::EMERALD_BLOCK.default_state.id,
+            "/place feature changed the owned marker after rejecting coordinates",
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_place_structure_rejects_invalid_position(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let marker = BlockPos::new(3, 2, 3);
+    test.set_block_default(&marker, &Block::EMERALD_BLOCK)
+        .await?;
+    let absolute = test.absolute_pos(&marker);
+    let player = test
+        .spawn_simulated_player(
+            "StructPosTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Creative,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+
+    // Buried treasure is a registered non-jigsaw structure. Its command
+    // path uses the synthetic ground_y subtraction after generating a piece.
+    // Invalid origins must be refused before any such generation.
+    for [x, y, z] in [
+        [absolute.0.x, i32::MIN, absolute.0.z],
+        [absolute.0.x, i32::MAX, absolute.0.z],
+        [absolute.0.x, -20_000_001, absolute.0.z],
+        [absolute.0.x, 20_000_000, absolute.0.z],
+        [-30_000_001, absolute.0.y, absolute.0.z],
+        [30_000_000, absolute.0.y, absolute.0.z],
+        [absolute.0.x, absolute.0.y, -30_000_001],
+        [absolute.0.x, absolute.0.y, 30_000_000],
+    ] {
+        let result = player.run_command(&format!(
+            "place structure minecraft:buried_treasure {x} {y} {z}"
+        ));
+        test.assert_true(
+            matches!(result, Err(GameTestError::World(message)) if message.contains("That position is outside the allowed boundaries")),
+            format!("/place structure did not reject coordinates {x} {y} {z}"),
+        )?;
+        test.assert_true(
+            test.block_state_id(&marker).await == Block::EMERALD_BLOCK.default_state.id,
+            "/place structure changed the owned marker after rejecting coordinates",
+        )?;
+    }
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(3, 3, 3).await?;
     test.build_floor(3, 3, &Block::STONE).await?;
@@ -203,6 +295,83 @@ pub(super) async fn test_spreadplayers_lands_under_height_limit(
         is_air(world.get_block_state_id_async(&feet).await)
             && is_air(world.get_block_state_id_async(&feet.up()).await),
         format!("The player landed without clearance at {feet:?}"),
+    )?;
+    test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_spreadplayers_respects_teams(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(9, 4, 9).await?;
+    test.build_floor(9, 9, &Block::STONE).await?;
+    // The corners are outside the spread area, so every target has to move.
+    let mut players = Vec::new();
+    for (name, x, z) in [
+        ("SpreadRedA", 0.5, 0.5),
+        ("SpreadRedB", 8.5, 0.5),
+        ("SpreadBlue", 0.5, 8.5),
+    ] {
+        players.push(
+            test.spawn_simulated_player(name, Vector3::new(x, 1.0, z), GameMode::Creative)
+                .await?,
+        );
+    }
+    let [red_a, red_b, blue] = players.as_slice() else {
+        return Err(GameTestError::World("Expected three players".into()));
+    };
+    red_a.set_permission_level(PermissionLvl::Four)?;
+
+    let tag = format!("spread_{}", red_a.name());
+    let red = format!("red_{}", red_a.name());
+    let blue_team = format!("blue_{}", red_a.name());
+    for command in [
+        format!("team add {red}"),
+        format!("team add {blue_team}"),
+        format!("team join {red} {}", red_a.name()),
+        format!("team join {red} {}", red_b.name()),
+        format!("team join {blue_team} {}", blue.name()),
+    ] {
+        red_a.run_command(&command)?;
+    }
+    for player in &players {
+        red_a.run_command(&format!("tag {} add {tag}", player.name()))?;
+    }
+    let starts: Vec<_> = players
+        .iter()
+        .map(|player| BlockPos::floored_v(player.position()))
+        .collect();
+
+    let center = test.absolute_pos(&BlockPos::new(4, 1, 4));
+    let spread = red_a.run_command(&format!(
+        "spreadplayers {} {} 2 3 under {} true @a[tag={tag}]",
+        center.0.x, center.0.z, center.0.y
+    ));
+    red_a.run_command(&format!("team remove {red}"))?;
+    red_a.run_command(&format!("team remove {blue_team}"))?;
+    spread?;
+
+    let feet = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let feet: Vec<_> = players
+                .iter()
+                .map(|player| BlockPos::floored_v(player.position()))
+                .collect();
+            if feet.iter().zip(&starts).all(|(feet, start)| feet != start) {
+                break feet;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| GameTestError::World("Spread did not teleport every player within 30s".into()))?;
+
+    test.assert_true(
+        feet[0] == feet[1],
+        format!("Teammates landed apart at {:?} and {:?}", feet[0], feet[1]),
+    )?;
+    // Piles at least 2 apart can't share a block.
+    test.assert_true(
+        feet[2] != feet[0],
+        format!("Both teams landed at {:?}", feet[0]),
     )?;
     test.succeed();
     Ok(())

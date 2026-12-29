@@ -181,6 +181,75 @@ fn ok() -> Hook {
     hook(|_| async { Ok(()) })
 }
 
+#[tokio::test]
+async fn permission_decisions_use_the_loaded_artifact() {
+    let plugins = tempfile::tempdir().unwrap();
+    let test_loader = TestLoader::default();
+    let path = test_loader.add("in-memory", ok(), ok());
+    let loader: Arc<dyn PluginLoader> = Arc::new(test_loader);
+    let (instance, mut metadata, data) = loader.load(&path).await.unwrap();
+    metadata
+        .permissions
+        .push(permissions::FS_READ_DATA.to_owned());
+    let manager = PluginManager::default();
+    let config = PluginsConfig {
+        ask_permission_confirmation: false,
+        ..Default::default()
+    };
+
+    // A loader without a snapshot can still load, but cannot create reusable approvals.
+    let library = PendingLibrary::new(&loader, data);
+    let (grants, _) = manager
+        .check_permissions_cached(&library, &metadata, plugins.path(), &config)
+        .await;
+    assert_eq!(grants.as_ref(), Some(&metadata.permissions));
+    let data = library.claim().unwrap();
+    assert_eq!(plugins.path().read_dir().unwrap().count(), 0);
+
+    // Neither old format establishes which binary the operator made a decision about.
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let refusal = cache::PermissionCacheEntry {
+        denied: metadata.permissions.clone(),
+        ..Default::default()
+    };
+    let legacy = serde_json::json!({"entries": {digest: &refusal}});
+    std::fs::write(
+        plugins.path().join("permission_cache.json"),
+        legacy.to_string(),
+    )
+    .unwrap();
+    refusal
+        .save(
+            &plugins
+                .path()
+                .join("permission_cache")
+                .join(format!("{digest}.json")),
+        )
+        .await
+        .unwrap();
+    let library = PendingLibrary::new(&loader, Box::new(HashedPluginData::new(b"abc", data)));
+    let (grants, _) = manager
+        .check_permissions_cached(&library, &metadata, plugins.path(), &config)
+        .await;
+    assert_eq!(grants.as_ref(), Some(&metadata.permissions));
+    let entry_path = plugins
+        .path()
+        .join(PERMISSION_CACHE_DIR)
+        .join(format!("{digest}.json"));
+    let mut cached = cache::PermissionCacheEntry::load(&entry_path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.granted, metadata.permissions);
+    cached.load = false;
+    cached.save(&entry_path).await.unwrap();
+    let (grants, _) = manager
+        .check_permissions_cached(&library, &metadata, plugins.path(), &config)
+        .await;
+    assert!(grants.is_none());
+    library.discard(instance).await;
+}
+
 /// A server with its world in `world`, loading plugins through `loader`.
 async fn test_server(world: &tempfile::TempDir, loader: Arc<TestLoader>) -> Arc<Server> {
     let basic = pumpkin_config::BasicConfiguration {
@@ -613,6 +682,34 @@ async fn hot_reloaded_owner_brings_back_a_child_depending_on_a_later_one() {
     for name in ["p", "q", "c", "d"] {
         assert!(manager.is_plugin_active(name), "{name} is not back");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_reload_waits_for_a_child_claimed_by_a_loader_retry() {
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let release = Arc::new(Notify::new());
+    let on_release = Arc::clone(&release);
+    let child = loader.add(
+        "c",
+        hook(move |_| {
+            let release = Arc::clone(&on_release);
+            async move {
+                release.notified().await;
+                Ok(())
+            }
+        }),
+        ok(),
+    );
+    let server = test_server(&world, loader).await;
+    let manager = &server.plugin_manager;
+    let (_, task) = manager.start_loading_plugin(&server, &child).await.unwrap();
+    let mut reload = std::pin::pin!(manager.reload_child(&server, "c", &child));
+    assert!(futures::poll!(&mut reload).is_pending());
+    release.notify_one();
+    reload.await.unwrap();
+    assert!(manager.is_plugin_active("c"));
+    assert!(matches!(task.await, Ok(Ok(()))));
 }
 
 #[tokio::test(flavor = "multi_thread")]

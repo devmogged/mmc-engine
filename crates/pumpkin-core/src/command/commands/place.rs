@@ -14,15 +14,19 @@ use pumpkin_world::world::{BlockAccessor, WorldPortalExt};
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::argument_type::JavaClientArgumentType;
-use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
+use crate::command::argument_types::coordinates::block_pos::{
+    BlockPosArgumentType, OUT_OF_BOUNDS_ERROR_TYPE,
+};
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::identifier::IdentifierArgumentType;
 use crate::command::argument_types::registry_id::RegistryIdArgumentType;
 use crate::command::argument_types::template::TemplateNameArgumentType;
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::world::World;
 use crate::world::block_placer::WorldBlockPlacer;
 use pumpkin_world::generation::feature::configured_features::CONFIGURED_FEATURES;
 use pumpkin_world::generation::feature::placed_features::{Feature, PLACED_FEATURES};
@@ -292,6 +296,7 @@ impl CommandExecutor for PlaceStructureExecutor {
             let p = context.source.position;
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
+        check_place_position(block_pos)?;
 
         let (_piece_count, placer) = {
             let world_gen = context.world().level.world_gen();
@@ -394,8 +399,21 @@ impl CommandExecutor for PlaceStructureExecutor {
                         ));
 
                         for piece in &mut collector.pieces {
+                            if piece
+                                .as_any()
+                                .downcast_ref::<PoolElementStructurePiece>()
+                                .is_some()
+                            {
+                                continue;
+                            }
                             if piece.bounding_box().intersects(&chunk_box) {
                                 piece.place(&mut chunk, &reg, &mut rng, seed as i64, &chunk_box);
+                            }
+                            for nbt in chunk.take_pending_structure_entities() {
+                                placer.structure_entity_nbts.push((nbt, true));
+                            }
+                            for (nbt, finalize) in chunk.take_pending_template_entities() {
+                                placer.structure_entity_nbts.push((nbt, finalize));
                             }
                         }
 
@@ -441,6 +459,16 @@ impl CommandExecutor for PlaceStructureExecutor {
     }
 }
 
+// Use the same broad world-coordinate policy as existing native commands,
+// before a structure or feature position reaches synthetic generation arithmetic.
+fn check_place_position(position: BlockPos) -> Result<(), CommandSyntaxError> {
+    if World::is_valid(position) {
+        Ok(())
+    } else {
+        Err(OUT_OF_BOUNDS_ERROR_TYPE.create_without_context())
+    }
+}
+
 struct PlaceFeatureExecutor;
 
 impl CommandExecutor for PlaceFeatureExecutor {
@@ -467,6 +495,8 @@ impl CommandExecutor for PlaceFeatureExecutor {
             let p = context.source.position;
             BlockPos::new(p.x as i32, p.y as i32, p.z as i32)
         });
+
+        check_place_position(block_pos)?;
 
         let world_gen = context.world().level.world_gen();
         let cx = block_pos.0.x >> 4;
@@ -657,4 +687,34 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 ),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_place_position;
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn place_feature_position_uses_existing_world_bounds() {
+        for pos in [
+            BlockPos::new(0, 0, 0),
+            BlockPos::new(-30_000_000, -20_000_000, -30_000_000),
+            BlockPos::new(29_999_999, 19_999_999, 29_999_999),
+        ] {
+            assert!(check_place_position(pos).is_ok());
+        }
+
+        for pos in [
+            BlockPos::new(-30_000_001, 0, 0),
+            BlockPos::new(30_000_000, 0, 0),
+            BlockPos::new(0, -20_000_001, 0),
+            BlockPos::new(0, 20_000_000, 0),
+            BlockPos::new(0, 0, -30_000_001),
+            BlockPos::new(0, 0, 30_000_000),
+            BlockPos::new(0, i32::MIN, 0),
+            BlockPos::new(0, i32::MAX, 0),
+        ] {
+            assert!(check_place_position(pos).is_err());
+        }
+    }
 }

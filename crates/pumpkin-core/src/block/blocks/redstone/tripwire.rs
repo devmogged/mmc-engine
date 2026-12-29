@@ -136,16 +136,25 @@ impl BlockBehaviour for TripwireBlock {
         }
 
         let aabb = BoundingBox::from_block(args.position);
-        let has_entity = args
-            .world
-            .get_entities_at_box(&aabb)
-            .iter()
-            .any(|e| !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers())
-            || args
-                .world
-                .get_players_at_box(&aabb)
-                .iter()
-                .any(|p| !p.get_entity().is_spectator());
+        let mut has_entity = false;
+        args.world.visit_players_at_box(&aabb, |p| {
+            if p.get_entity().is_spectator() {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                has_entity = true;
+                std::ops::ControlFlow::Break(())
+            }
+        });
+        if !has_entity && args.world.has_entities_in_box(&aabb) {
+            args.world.visit_entities_at_box(&aabb, |e| {
+                if !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers() {
+                    has_entity = true;
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+        }
         if has_entity {
             args.world
                 .schedule_block_tick(args.block, *args.position, 10, TickPriority::Normal);

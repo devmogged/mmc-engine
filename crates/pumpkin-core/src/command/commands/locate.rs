@@ -141,7 +141,7 @@ fn wanted_structures(searched: &ResourceOrTag) -> Option<Vec<StructureKeys>> {
 /// reverse map (`ChunkGeneratorStructureState.placementsForStructure`); there
 /// are ~21 sets, so a scan is cheap enough for a command. An index rather than
 /// a reference so callers can index the generator's enabled sets.
-fn structure_set_containing(key: StructureKeys) -> Option<usize> {
+pub fn structure_set_containing(key: StructureKeys) -> Option<usize> {
     StructureSet::all()
         .iter()
         .position(|set| set.structures.iter().any(|entry| entry.structure == key))
@@ -208,7 +208,6 @@ impl CommandExecutor for LocateStructureExecutor {
         // `minecraft:nether_complexes`. Mirrors the `placementScans` map in
         // vanilla's `ChunkGenerator.findNearestMapStructure`.
         let world = context.source.world();
-        let seed = world.level.seed.0;
         let world_gen = world.level.world_gen();
 
         let mut scans: Vec<(usize, Vec<StructureKeys>)> = Vec::new();
@@ -233,25 +232,19 @@ impl CommandExecutor for LocateStructureExecutor {
         for (set_index, keys) in &scans {
             let set = StructureSet::all()[*set_index];
             match &set.placement.placement_type {
-                // Strongholds come out of the pre-computed ring cache, which
-                // already holds positions they really occupy. A concentric-ring
-                // set holds exactly one structure, so the hit is unambiguous.
+                // A ring set has one structure, but custom biomes can reject its starts.
                 StructurePlacementType::ConcentricRings(_) => {
-                    let search = world_gen.global_structure_cache().map(|global_cache| {
-                        find_nearest_structure(
-                            origin,
-                            &[&set.placement],
-                            STRUCTURE_SEARCH_RADIUS,
-                            seed as i64,
-                            global_cache,
-                        )
-                    });
-                    match search {
-                        Some(StructureSearch::Found(pos)) => candidates.push((pos, keys[0])),
-                        Some(StructureSearch::Pending) => {
+                    match find_nearest_structure(
+                        origin,
+                        &[*set_index],
+                        STRUCTURE_SEARCH_RADIUS,
+                        &world_gen,
+                    ) {
+                        StructureSearch::Found(pos) => candidates.push((pos, keys[0])),
+                        StructureSearch::Pending => {
                             return Err(STRUCTURE_PENDING_ERROR_TYPE.create_without_context());
                         }
-                        Some(StructureSearch::NotFound) | None => {}
+                        StructureSearch::NotFound => {}
                     }
                 }
                 StructurePlacementType::RandomSpread(_) => {

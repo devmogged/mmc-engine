@@ -314,7 +314,11 @@ impl PaletteEntry {
             |bracket_pos| {
                 let name = s[..bracket_pos].to_string();
                 let end_bracket = s.rfind(']').unwrap_or(s.len());
-                let props_str = &s[bracket_pos + 1..end_bracket];
+                let Some(props_str) = s.get(bracket_pos + 1..end_bracket) else {
+                    // An authored closing bracket can precede the opening one.
+                    // Keep it unresolved rather than slicing an invalid range.
+                    return Self::new(s.to_owned());
+                };
                 let properties = props_str
                     .split(',')
                     .filter_map(|p| {
@@ -532,27 +536,42 @@ impl JigsawBlockInfo {
 /// Represents a palette of block placements within a template.
 #[derive(Debug, Clone)]
 pub struct Palette {
-    blocks: Vec<StructureBlockInfo>,
+    blocks: PaletteBlocks,
     cached_jigsaws: Option<Vec<JigsawBlockInfo>>,
+}
+
+// Worldgen uses the indexed block list. Only expand a static palette for callers
+// that need a full StructureBlockInfo per position (e.g. saving a template).
+#[derive(Debug, Clone)]
+enum PaletteBlocks {
+    Owned(Vec<StructureBlockInfo>),
+}
+
+impl PaletteBlocks {
+    fn blocks(&self) -> &[StructureBlockInfo] {
+        match self {
+            Self::Owned(blocks) => blocks,
+        }
+    }
 }
 
 impl Palette {
     #[must_use]
     pub const fn new(blocks: Vec<StructureBlockInfo>) -> Self {
         Self {
-            blocks,
+            blocks: PaletteBlocks::Owned(blocks),
             cached_jigsaws: None,
         }
     }
 
     #[must_use]
     pub fn blocks(&self) -> &[StructureBlockInfo] {
-        &self.blocks
+        self.blocks.blocks()
     }
 
     #[must_use]
     pub fn blocks_by_name(&self, filter: &str) -> Vec<StructureBlockInfo> {
-        self.blocks
+        self.blocks()
             .iter()
             .filter(|b| b.state.name == filter)
             .cloned()
@@ -562,6 +581,7 @@ impl Palette {
     pub fn jigsaws(&mut self) -> &[JigsawBlockInfo] {
         self.cached_jigsaws.get_or_insert_with(|| {
             self.blocks
+                .blocks()
                 .iter()
                 .filter(|b| b.state.name == "minecraft:jigsaw")
                 .map(|b| JigsawBlockInfo::of(b.clone()))
@@ -1351,15 +1371,14 @@ impl StructureTemplate {
     fn sync_legacy_fields(&mut self) {
         if let Some(main_palette) = self.palettes.first() {
             let mut simple_palette = SimplePalette::new();
-            let mut blocks = Vec::with_capacity(main_palette.blocks().len());
-            for b in main_palette.blocks() {
-                let state_id = simple_palette.id_for(b.state.clone());
-                blocks.push(TemplateBlock {
-                    pos: b.pos,
-                    state: state_id,
-                    nbt: b.nbt.clone(),
-                });
-            }
+            let indexed = |b: StructureBlockInfo| TemplateBlock {
+                pos: b.pos,
+                state: simple_palette.id_for(b.state),
+                nbt: b.nbt,
+            };
+            let blocks = match &main_palette.blocks {
+                PaletteBlocks::Owned(blocks) => blocks.iter().cloned().map(indexed).collect(),
+            };
             self.palette = simple_palette.entries;
             self.blocks = blocks;
         } else {
@@ -1532,5 +1551,115 @@ impl StructureTemplate {
     #[must_use]
     pub const fn has_entities(&self) -> bool {
         !self.entities.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod final_state_tests {
+    use super::{PaletteEntry, StructureTemplate, TemplateError};
+    use crate::generation::structure::template::{BlockPlacer, place_template};
+    use pumpkin_data::{Block, BlockState, BlockStateId, Rotation};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::{HeightMap, math::vector3::Vector3};
+
+    #[derive(Default)]
+    struct PlacementProbe {
+        writes: Vec<(Vector3<i32>, BlockStateId)>,
+        block_entities: Vec<NbtCompound>,
+    }
+
+    impl BlockPlacer for PlacementProbe {
+        fn get_block_state(&self, _pos: &Vector3<i32>) -> BlockStateId {
+            Block::BEDROCK.default_state.id
+        }
+
+        fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
+            self.writes.push((*pos, state.id));
+        }
+
+        fn add_block_entity(&mut self, nbt: NbtCompound) {
+            self.block_entities.push(nbt);
+        }
+
+        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
+    }
+
+    fn jigsaw(x: i32, final_state: &str) -> NbtTag {
+        let mut block = NbtCompound::new();
+        block.put_list("pos", vec![NbtTag::Int(x), NbtTag::Int(0), NbtTag::Int(0)]);
+        block.put_int("state", 0);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("final_state", final_state.to_owned());
+        block.put_compound("nbt", nbt);
+        NbtTag::Compound(block)
+    }
+
+    #[test]
+    fn malformed_jigsaw_does_not_abort_valid_neighbour() -> Result<(), TemplateError> {
+        let mut tag = NbtCompound::new();
+        tag.put_list("size", vec![NbtTag::Int(2), NbtTag::Int(1), NbtTag::Int(1)]);
+        let mut palette = NbtCompound::new();
+        palette.put_string("Name", "minecraft:jigsaw".to_owned());
+        tag.put_list("palette", vec![NbtTag::Compound(palette)]);
+        tag.put_list(
+            "blocks",
+            vec![
+                jigsaw(0, "minecraft:stone][axis=y"),
+                jigsaw(1, "minecraft:stone"),
+            ],
+        );
+        tag.put_list("entities", vec![]);
+        let template = StructureTemplate::from_nbt_compound(&tag)?;
+        let mut probe = PlacementProbe::default();
+
+        place_template(
+            &mut probe,
+            &template,
+            Vector3::new(0, 64, 0),
+            (0, 0),
+            Rotation::None,
+            false,
+            false,
+            &[],
+            None,
+        );
+
+        assert_eq!(
+            probe.writes,
+            vec![(Vector3::new(1, 64, 0), Block::STONE.default_state.id)]
+        );
+        assert!(probe.block_entities.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reversed_final_state_delimiters_remain_unresolved() {
+        for raw in [
+            "minecraft:stone][",
+            "minecraft:stone][axis=y",
+            "][",
+            "minecraft:stone]tail[",
+            "minecraft:stone][é",
+        ] {
+            let state = PaletteEntry::from_string(raw);
+            assert_eq!(state.name, raw);
+            assert!(state.properties.is_empty());
+            assert!(state.state_id.is_none());
+        }
+    }
+
+    #[test]
+    fn final_state_valid_and_preexisting_optional_close_keep_properties() {
+        let valid = PaletteEntry::from_string("minecraft:oak_stairs[facing=west,half=top]");
+        let no_close = PaletteEntry::from_string("minecraft:oak_stairs[facing=west,half=top");
+        let trailing = PaletteEntry::from_string("minecraft:oak_stairs[facing=west,half=top]☃");
+        assert_eq!(valid.name, "minecraft:oak_stairs");
+        assert_eq!(valid.properties.len(), 2);
+        assert_eq!(valid, no_close);
+        assert_eq!(valid, trailing);
+        let air = PaletteEntry::from_string("minecraft:air");
+        assert!(air.state_id.is_some());
     }
 }

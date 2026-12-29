@@ -95,7 +95,11 @@ impl Mob for HuskEntity {
         group_data
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         super::wants_to_pick_up(self, stack)
     }
 
@@ -142,6 +146,8 @@ impl Mob for HuskEntity {
     fn post_tick(&self) {
         self.entity
             .tick_drowning(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
     }
 
     fn populate_default_equipment_slots(

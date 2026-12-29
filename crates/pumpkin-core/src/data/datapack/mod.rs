@@ -27,13 +27,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use bytes::Bytes;
 use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
 use rayon::prelude::*;
 use std::sync::{
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
     atomic::{AtomicU64, Ordering},
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;
@@ -44,7 +45,7 @@ use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
 use crate::server::Server;
-use crate::server::recipe::RecipeManager;
+use crate::server::recipe::{RecipeManager, RecipeOwner};
 use crate::world::loot::LootTableHandle;
 
 use self::context_provider_loader::ContextProviderRegistry;
@@ -161,12 +162,16 @@ pub enum DatapackEnablePosition {
     After(String),
 }
 
+type KnownPacksPacketCache = ((u64, u64), Vec<((bool, bool), Arc<[Bytes]>)>);
+
 pub struct DatapackManager {
     loaded_packs: RwLock<Vec<LoadedDatapack>>,
     /// Bumped after every `load_all`, so content mods can tell their datapack view changed.
     generation: AtomicU64,
+    known_packs_packets: Mutex<Option<KnownPacksPacketCache>>,
     functions: RwLock<HashMap<String, Arc<[String]>>>,
     function_tags: RwLock<HashMap<String, Vec<String>>>,
+    has_tick_functions: std::sync::atomic::AtomicBool,
     #[cfg(feature = "gametest")]
     test_instances: RwLock<TestInstanceRegistry>,
     context_int_providers: RwLock<ContextProviderRegistry>,
@@ -324,8 +329,10 @@ impl DatapackManager {
         Self {
             loaded_packs: RwLock::new(Vec::new()),
             generation: AtomicU64::new(0),
+            known_packs_packets: Mutex::new(None),
             functions: RwLock::new(HashMap::new()),
             function_tags: RwLock::new(HashMap::new()),
+            has_tick_functions: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "gametest")]
             test_instances: RwLock::new(HashMap::new()),
             context_int_providers: RwLock::new(HashMap::new()),
@@ -367,7 +374,7 @@ impl DatapackManager {
         let datapacks_dir = world_path.join("datapacks");
         structure_loader::clear_dynamic_worldgen_data();
         let mut loaded_packs_vec = Vec::new();
-        let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
+        let mut all_recipes: Vec<TrackedRecipe> = Vec::new();
         let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
         let function_count = function_loader::load_test_functions(&mut all_functions);
         if function_count > 0 {
@@ -461,20 +468,23 @@ impl DatapackManager {
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
-        recipe_manager.set_datapack_recipes(
-            resolve_recipe_overrides(all_recipes),
-            blocked_vanilla_recipes,
-        );
+        let (recipes, owners) = resolve_recipe_overrides(all_recipes);
+        recipe_manager.set_datapack_recipes_with_owners(recipes, blocked_vanilla_recipes, owners);
         pumpkin_protocol::codec::recipe::clear_recipe_str_interner();
         let all_functions = share_function_bodies(all_functions);
         *self
             .functions
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_functions;
+        let has_tick = all_function_tags
+            .get("minecraft:tick")
+            .is_some_and(|entries| !entries.is_empty());
         *self
             .function_tags
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_function_tags;
+        self.has_tick_functions
+            .store(has_tick, std::sync::atomic::Ordering::Release);
         #[cfg(feature = "gametest")]
         let _ = std::mem::replace(
             &mut *self
@@ -491,30 +501,58 @@ impl DatapackManager {
             .context_float_providers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
+        // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
+        // damage types and the other synced registries keep their startup contents, so the raw
+        // IDs clients, chunks and plugins hold stay valid.
         for (id, entry) in &damage_type_registry {
             all_dynamic_registries
                 .entry("minecraft:damage_type".to_string())
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
-        if self.generation() == 0
-            && let Some(entries) = all_dynamic_registries.get("minecraft:enchantment")
-            && !entries.is_empty()
-        {
+        let mut install_enchantments = false;
+        if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
+            all_dynamic_registries,
+            |mut registries, preserved| {
+                register_command_damage_types(&damage_type_registry);
+                *self
+                    .damage_types
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                let mut current = self
+                    .dynamic_registries
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for &id in preserved {
+                    for key in [id, id.trim_start_matches("minecraft:")] {
+                        registries.remove(key);
+                        if let Some(entries) = current.remove(key) {
+                            registries.insert(key.to_owned(), entries);
+                        }
+                    }
+                }
+                install_enchantments = self.generation() == 0
+                    && registries
+                        .get("minecraft:enchantment")
+                        .is_some_and(|entries| !entries.is_empty());
+                *current = registries;
+            },
+        ) {
+            tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
+        }
+        if install_enchantments {
             pumpkin_data::enchantment_registry::install(
                 &self.get_dynamic_registry_entries("minecraft:enchantment"),
             );
         }
-
-        tag_loader::publish_overlay(&all_tags, |name| {
-            damage_type_loader::registry_id(&damage_type_registry, name)
-        });
-        *self
+        let damage_types = self
             .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tag_loader::publish_overlay(&all_tags, |name| {
+            damage_type_loader::registry_id(&damage_types, name)
+        });
+        drop(damage_types);
         *self
             .loot_tables
             .write()
@@ -523,10 +561,6 @@ impl DatapackManager {
                 tables: all_loot_tables,
                 additions,
             };
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
 
         *self
             .trade_registry
@@ -1223,6 +1257,17 @@ impl DatapackManager {
             .get_registry_entries(registry_id)
     }
 
+    pub fn register_dynamic_registry_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Result<u32, dynamic_registry_manager::RegisterEntryError> {
+        self.dynamic_registry_manager
+            .register_entry(registry_id, entry_id, data, max_raw_id)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager
@@ -1247,7 +1292,7 @@ impl DatapackManager {
         #[cfg_attr(not(feature = "gametest"), allow(unused_mut))]
         let mut registries = self
             .dynamic_registry_manager
-            .get_synced_registries_for_known_packs(client_knows_vanilla_core);
+            .get_synced_registries_for_client(client_knows_vanilla_core);
         #[cfg(feature = "gametest")]
         if let Some(test_instances) = registries
             .iter_mut()
@@ -1256,6 +1301,102 @@ impl DatapackManager {
             test_instances.registry_entries = self.get_test_instance_registry_entries();
         }
         registries
+    }
+
+    fn known_packs_stamp(&self) -> (u64, u64) {
+        (
+            self.generation.load(Ordering::Acquire),
+            self.dynamic_registry_manager.revision(),
+        )
+    }
+
+    /// Returns the pre-encoded `CRegistryData` and `CUpdateTags` packets for the Java
+    /// configuration known-packs exchange, cached until datapacks or dynamic registries change.
+    #[must_use]
+    pub fn encoded_known_packs_packets(
+        &self,
+        client_knows_vanilla_core: bool,
+        include_mob_effect_tags: bool,
+    ) -> Arc<[Bytes]> {
+        let key = (client_knows_vanilla_core, include_mob_effect_tags);
+        let stamp = self.known_packs_stamp();
+        {
+            let cache = self
+                .known_packs_packets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((cached_stamp, entries)) = cache.as_ref()
+                && *cached_stamp == stamp
+                && let Some((_, packets)) = entries.iter().find(|(k, _)| *k == key)
+            {
+                return Arc::clone(packets);
+            }
+        }
+
+        let version = pumpkin_data::packet::CURRENT_MC_VERSION;
+        let synced = self.get_all_synced_registries_for_known_packs(client_knows_vanilla_core);
+        let mut encoded = Vec::with_capacity(synced.len() + 1);
+        for reg in &synced {
+            let packet = pumpkin_protocol::java::client::config::CRegistryData::new(
+                &reg.registry_id,
+                &reg.registry_entries,
+            );
+            match crate::net::java::JavaClient::serialize_packet_for_version(&packet, version) {
+                Ok(bytes) => encoded.push(bytes),
+                Err(err) => error!("Failed to write CRegistryData packet: {err:?}"),
+            }
+        }
+
+        let mut tags = Vec::new();
+        for &tag_key in pumpkin_data::tag::RegistryKey::NETWORK_KEYS {
+            if pumpkin_data::tag::get_registry_key_tags(version, tag_key)
+                .is_some_and(|map| !map.is_empty())
+            {
+                tags.push(tag_key);
+            }
+        }
+        let block_tags = self.network_block_tags();
+        let item_tags = self.network_item_tags();
+        let enchantment_tags = self.network_enchantment_tags();
+        let banner_pattern_tags = self.network_banner_pattern_tags();
+        let mob_effect_tags = if include_mob_effect_tags {
+            self.network_mob_effect_tags()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let damage_type_tags = self.network_damage_type_tags();
+        let update_tags = pumpkin_protocol::java::client::config::CUpdateTags::new(&tags)
+            .with_block_tags(&block_tags)
+            .with_item_tags(&item_tags)
+            .with_enchantment_tags(&enchantment_tags)
+            .with_banner_pattern_tags(&banner_pattern_tags)
+            .with_mob_effect_tags(&mob_effect_tags)
+            .with_damage_type_tags(&damage_type_tags);
+        match crate::net::java::JavaClient::serialize_packet_for_version(&update_tags, version) {
+            Ok(bytes) => encoded.push(bytes),
+            Err(err) => error!("Failed to write CUpdateTags packet: {err:?}"),
+        }
+
+        let packets: Arc<[Bytes]> = Arc::from(encoded);
+        let mut cache = self
+            .known_packs_packets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.known_packs_stamp() == stamp {
+            if cache
+                .as_ref()
+                .is_some_and(|(cached_stamp, _)| *cached_stamp != stamp)
+            {
+                *cache = None;
+            }
+            let (_, entries) = cache.get_or_insert((stamp, Vec::new()));
+            if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                *existing = Arc::clone(&packets);
+            } else {
+                entries.push((key, Arc::clone(&packets)));
+            }
+        }
+        packets
     }
 
     #[must_use]
@@ -1699,6 +1840,14 @@ impl DatapackManager {
     }
 
     /// Runs every line of a function or function tag; also the single place chains are bounded.
+    /// Lock-free check for whether `#minecraft:tick` has any functions registered.
+    #[inline]
+    #[must_use]
+    pub fn has_tick_functions(&self) -> bool {
+        self.has_tick_functions
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn execute_function(
         &self,
         server: &Arc<Server>,
@@ -1914,14 +2063,14 @@ impl DatapackManager {
                 "vanilla".to_string(),
                 "vanilla".to_string(),
                 "The default data pack".to_string(),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if Self::is_embedded_pack(resolved_name) {
             (
                 resolved_name.to_owned(),
                 resolved_name.to_owned(),
                 format!("Embedded datapack: {resolved_name}"),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
             let pack_path = server
@@ -2178,8 +2327,6 @@ fn build_damage_type_registry(
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
@@ -2188,7 +2335,6 @@ fn build_damage_type_registry(
         let Some(def) = all_damage_type_defs.remove(&id) else {
             continue;
         };
-        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
         let numeric_id = id
             .strip_prefix("minecraft:")
             .and_then(DamageType::from_name)
@@ -2203,10 +2349,6 @@ fn build_damage_type_registry(
 
         let dt = damage_type_loader::to_damage_type(numeric_id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
-        names.push(id.clone());
 
         damage_type_registry.insert(
             id.clone(),
@@ -2220,17 +2362,41 @@ fn build_damage_type_registry(
         );
     }
 
+    damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
         Box::new(move |req_id: &str| static_map.get(req_id).copied()),
         names,
     );
+}
 
-    damage_type_registry
+#[derive(Clone)]
+struct TrackedRecipe {
+    recipe: DynamicRecipe,
+    owner: Option<RecipeOwner>,
+}
+
+impl TrackedRecipe {
+    fn recipe_id(&self) -> Option<&str> {
+        self.recipe.recipe_id()
+    }
 }
 
 struct PackContentAccumulators<'a> {
     filters: Vec<ResourceFilter>,
-    recipes: &'a mut Vec<DynamicRecipe>,
+    recipes: &'a mut Vec<TrackedRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
     function_tags: &'a mut HashMap<String, Vec<String>>,
     #[cfg(feature = "gametest")]
@@ -2301,7 +2467,10 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
 #[derive(Clone)]
 enum BuiltinPackSource {
     Dir(PathBuf),
-    Archive(Arc<dyn DatapackArchive>),
+    Archive {
+        archive: Arc<dyn DatapackArchive>,
+        recipe_owner: Option<RecipeOwner>,
+    },
 }
 
 static BUILTIN_DATAPACKS: RwLock<Vec<(String, BuiltinPackSource)>> = RwLock::new(Vec::new());
@@ -2341,10 +2510,39 @@ pub fn register_builtin_datapack(id: String, path: PathBuf) {
 /// Adds a virtual/archive-backed datapack that loads with every world without extracting loose
 /// files to disk. Call it before the server starts.
 pub fn register_builtin_datapack_archive(id: String, archive: Arc<dyn DatapackArchive>) {
+    register_builtin_archive(id, archive, None);
+}
+
+/// Register an archive whose successfully parsed, winning recipes can be
+/// distinguished from other packages or higher-priority world datapacks.
+///
+/// An opaque token represents this registration, not its display name or
+/// resource namespace, and survives the archive's immutable load snapshots.
+#[must_use]
+pub fn register_owned_builtin_datapack_archive(
+    id: String,
+    archive: Arc<dyn DatapackArchive>,
+) -> RecipeOwner {
+    let owner = RecipeOwner::new();
+    register_builtin_archive(id, archive, Some(owner.clone()));
+    owner
+}
+
+fn register_builtin_archive(
+    id: String,
+    archive: Arc<dyn DatapackArchive>,
+    recipe_owner: Option<RecipeOwner>,
+) {
     BUILTIN_DATAPACKS
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((id, BuiltinPackSource::Archive(archive)));
+        .push((
+            id,
+            BuiltinPackSource::Archive {
+                archive,
+                recipe_owner,
+            },
+        ));
 }
 
 struct OwnedPackLoad {
@@ -2356,7 +2554,7 @@ struct OwnedPackLoad {
     known_packs: Vec<KnownPackData>,
     counts: PackContentCounts,
     filters: Vec<ResourceFilter>,
-    recipes: Vec<DynamicRecipe>,
+    recipes: Vec<TrackedRecipe>,
     functions: HashMap<String, Vec<String>>,
     function_tags: HashMap<String, Vec<String>>,
     #[cfg(feature = "gametest")]
@@ -2402,7 +2600,7 @@ fn pin_builtin_archives(packs: &mut [(String, BuiltinPackSource)]) {
     for (_, source) in packs {
         // The registry lock is already released. Select once before either parsing
         // path and retain this very same Arc in LoadedDatapack for later reads.
-        if let BuiltinPackSource::Archive(archive) = source
+        if let BuiltinPackSource::Archive { archive, .. } = source
             && let Some(snapshot) = archive.snapshot_for_load(&mut memo)
         {
             *archive = snapshot;
@@ -2447,7 +2645,7 @@ mod archive_snapshot_tests {
         packs
             .iter()
             .map(|(_, source)| match source {
-                BuiltinPackSource::Archive(archive) => archive,
+                BuiltinPackSource::Archive { archive, .. } => archive,
                 BuiltinPackSource::Dir(_) => panic!("expected archive fixture"),
             })
             .collect()
@@ -2477,14 +2675,21 @@ mod archive_snapshot_tests {
     fn reload_keeps_the_same_archive_for_parse_and_retained_reads() {
         let rewriting = Arc::new(Dynamic(AtomicU8::new(7)));
         let unchanged: Arc<dyn DatapackArchive> = Arc::new(Snapshot(42));
+        let owner = RecipeOwner::new();
         let registered = [
             (
                 "dynamic".to_owned(),
-                BuiltinPackSource::Archive(rewriting.clone()),
+                BuiltinPackSource::Archive {
+                    archive: rewriting.clone(),
+                    recipe_owner: Some(owner.clone()),
+                },
             ),
             (
                 "static".to_owned(),
-                BuiltinPackSource::Archive(unchanged.clone()),
+                BuiltinPackSource::Archive {
+                    archive: unchanged.clone(),
+                    recipe_owner: None,
+                },
             ),
         ];
         let mut old_generation = registered.clone();
@@ -2499,6 +2704,13 @@ mod archive_snapshot_tests {
         let next = archives(&next_generation);
         assert_eq!(next[0].read(&listed[0].0), Some(vec![9]));
         assert_eq!(old[0].read(&listed[0].0), Some(vec![7]));
+        for generation in [&old_generation, &next_generation] {
+            assert!(matches!(
+                &generation[0].1,
+                BuiltinPackSource::Archive { recipe_owner: Some(actual), .. }
+                    if actual.same(&owner)
+            ));
+        }
     }
 }
 
@@ -2507,10 +2719,19 @@ fn load_builtin_datapacks(
     acc: &mut PackContentAccumulators<'_>,
     loaded_packs_vec: &mut Vec<LoadedDatapack>,
 ) {
-    let mut packs = BUILTIN_DATAPACKS
+    let packs = BUILTIN_DATAPACKS
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    load_builtin_datapacks_from(packs, acc, loaded_packs_vec);
+}
+
+#[allow(clippy::too_many_lines)]
+fn load_builtin_datapacks_from(
+    mut packs: Vec<(String, BuiltinPackSource)>,
+    acc: &mut PackContentAccumulators<'_>,
+    loaded_packs_vec: &mut Vec<LoadedDatapack>,
+) {
     pin_builtin_archives(&mut packs);
     if packs.len() <= 1 {
         for (id, source) in packs {
@@ -2527,7 +2748,10 @@ fn load_builtin_datapacks(
                         counts,
                     )
                 }
-                BuiltinPackSource::Archive(archive) => {
+                BuiltinPackSource::Archive {
+                    archive,
+                    recipe_owner,
+                } => {
                     let files = archive.read_all();
                     let (description, pack_format, known_packs) = files
                         .iter()
@@ -2538,8 +2762,13 @@ fn load_builtin_datapacks(
                             |text| parse_pack_mcmeta(text.strip_prefix('\u{feff}').unwrap_or(text)),
                         );
                     let mut deferred = virtual_pack::DeferredVirtualStructures::default();
-                    let mut counts =
-                        virtual_pack::load_virtual_pack_contents(&id, &files, acc, &mut deferred);
+                    let mut counts = virtual_pack::load_virtual_pack_contents(
+                        &id,
+                        &files,
+                        acc,
+                        &mut deferred,
+                        recipe_owner.as_ref(),
+                    );
                     deferred.register_all(&mut counts);
                     (
                         PathBuf::new(),
@@ -2640,7 +2869,10 @@ fn load_builtin_datapacks(
                         counts,
                     )
                 }
-                BuiltinPackSource::Archive(archive) => {
+                BuiltinPackSource::Archive {
+                    archive,
+                    recipe_owner,
+                } => {
                     let files = archive.read_all();
                     let (description, pack_format, known_packs) = files
                         .iter()
@@ -2655,6 +2887,7 @@ fn load_builtin_datapacks(
                         &files,
                         &mut local_acc,
                         &mut virtual_structures,
+                        recipe_owner.as_ref(),
                     );
                     (
                         PathBuf::new(),
@@ -2963,7 +3196,13 @@ fn load_pack_contents_inner(
             .filter_map(|&(ns, stem, content)| recipe_loader::parse_recipe(ns, stem, content))
             .collect();
         counts.recipes += parsed.len();
-        acc.recipes.extend(parsed);
+        // A directory/world pack is not a registered archive owner, even
+        // when it defines the same canonical resource key or pack name.
+        acc.recipes
+            .extend(parsed.into_iter().map(|recipe| TrackedRecipe {
+                recipe,
+                owner: None,
+            }));
     }
 
     if !loot_table_entries.is_empty() {
@@ -3964,7 +4203,8 @@ fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
                     .or_else(|| p.get("min_format"))
             })
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(61) as u32;
+            .unwrap_or(pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u64)
+            as u32;
 
         let mut known_packs = Vec::new();
         let parse_item = |item: &serde_json::Value| -> Option<KnownPackData> {
@@ -4012,19 +4252,25 @@ fn parse_pack_mcmeta(content: &str) -> (String, u32, Vec<KnownPackData>) {
 
 /// Keep the last definition of each datapack recipe id (highest pack priority).
 /// Unnamed recipes remain independent.
-fn resolve_recipe_overrides(recipes: Vec<DynamicRecipe>) -> Vec<DynamicRecipe> {
-    let mut seen = std::collections::HashSet::new();
-    let mut resolved = recipes
-        .into_iter()
-        .rev()
-        .filter(|recipe| {
-            recipe
-                .recipe_id()
-                .is_none_or(|id| seen.insert(id.to_owned()))
-        })
-        .collect::<Vec<_>>();
+fn resolve_recipe_overrides(
+    recipes: Vec<TrackedRecipe>,
+) -> (Vec<DynamicRecipe>, HashMap<String, RecipeOwner>) {
+    let mut seen = HashSet::new();
+    let mut owners = HashMap::new();
+    let mut resolved = Vec::new();
+    for entry in recipes.into_iter().rev() {
+        if let Some(id) = entry.recipe_id() {
+            if !seen.insert(id.to_owned()) {
+                continue;
+            }
+            if let Some(owner) = entry.owner.as_ref() {
+                owners.insert(id.to_owned(), owner.clone());
+            }
+        }
+        resolved.push(entry.recipe);
+    }
     resolved.reverse();
-    resolved
+    (resolved, owners)
 }
 
 #[cfg(test)]
@@ -4101,5 +4347,112 @@ mod bundle_tests {
 
         let truncated = bundle.raw[..bundle.raw.len() - 3].to_vec();
         assert!(PackJsonBundle::decode(truncated).is_none());
+    }
+
+    #[test]
+    fn encoded_known_packs_packets_match_fresh_and_invalidate_on_mutation() {
+        let manager = DatapackManager::new();
+        let mut custom = HashMap::new();
+        custom.insert(
+            "minecraft:painting_variant".to_string(),
+            HashMap::from([(
+                "test:cached_painting".to_string(),
+                RegistryEntryData {
+                    entry_id: "test:cached_painting".to_string(),
+                    data: None,
+                },
+            )]),
+        );
+        let revision = manager.dynamic_registry_manager.revision();
+        manager
+            .dynamic_registry_manager
+            .apply_custom_registries(custom, |_, _| {})
+            .unwrap();
+        assert_ne!(manager.dynamic_registry_manager.revision(), revision);
+        let first = manager.encoded_known_packs_packets(false, true);
+        let second = manager.encoded_known_packs_packets(false, true);
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let version = pumpkin_data::packet::CURRENT_MC_VERSION;
+        let synced = manager.get_all_synced_registries_for_known_packs(false);
+        assert_eq!(first.len(), synced.len() + 1);
+        for (idx, reg) in synced.iter().enumerate() {
+            let expected = crate::net::java::JavaClient::serialize_packet_for_version(
+                &pumpkin_protocol::java::client::config::CRegistryData::new(
+                    &reg.registry_id,
+                    &reg.registry_entries,
+                ),
+                version,
+            )
+            .expect("serialize CRegistryData");
+            let prefix_len = expected.len().min(reg.registry_id.len() + 2);
+            assert_eq!(first[idx].len(), expected.len());
+            assert_eq!(&first[idx][..prefix_len], &expected[..prefix_len]);
+        }
+
+        let compact = manager.encoded_known_packs_packets(true, false);
+        assert!(!Arc::ptr_eq(&first, &compact));
+        assert!(compact[0].len() < first[0].len());
+
+        let mut published = false;
+        manager
+            .dynamic_registry_manager
+            .apply_custom_registries(HashMap::new(), |_, _| published = true)
+            .unwrap();
+        assert!(!published);
+        let frozen = manager.encoded_known_packs_packets(false, true);
+        assert!(Arc::ptr_eq(&first, &frozen));
+
+        // A reload can still change tags. Re-encode the frozen registry IDs with
+        // the new tag generation instead of accepting new IDs after login.
+        let world = tempfile::tempdir().unwrap();
+        manager.load_all(world.path(), &[], &RecipeManager::new());
+        let after_mutation = manager.encoded_known_packs_packets(false, true);
+        assert!(!Arc::ptr_eq(&first, &after_mutation));
+        let marker = b"test:cached_painting";
+        let has_marker = after_mutation
+            .iter()
+            .any(|pkt| pkt.windows(marker.len()).any(|w| w == marker));
+        assert!(has_marker);
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    #[test]
+    fn reload_keeps_plugin_biome_raw_ids() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/biomes");
+        std::fs::create_dir_all(pack.join("data/test/worldgen/biome")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/worldgen/biome/added.json"),
+            r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":true,"effects":{"water_color":0},"carvers":[],"features":[]}"#,
+        )
+        .unwrap();
+
+        let manager = super::DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        manager.load_all(world.path(), &[], &recipes);
+        let registry = "minecraft:worldgen/biome";
+        let plugin_id = manager
+            .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
+            .unwrap();
+
+        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
+            Some(plugin_id)
+        );
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "test:added"),
+            None
+        );
+        assert!(
+            manager
+                .get_custom_registry_entry(registry, "test:added")
+                .is_none()
+        );
     }
 }

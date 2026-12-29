@@ -37,6 +37,7 @@ impl BlockBehaviour for EndGatewayBlock {
         end_gateway.trigger_cooldown(args.world, *args.position);
 
         entity.try_use_portal_type(
+            args.entity,
             args.world.clone(),
             *args.position,
             PortalType::EndGateway(*args.position),

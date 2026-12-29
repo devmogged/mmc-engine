@@ -1,5 +1,7 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::core::float::FloatArgumentType;
+use crate::command::argument_types::core::integer::IntegerArgumentType;
+use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::argument_types::time::TimeArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
@@ -26,6 +28,8 @@ fn nanos_to_millis_string(nanos: i64) -> String {
 
 enum SubCommand {
     Query,
+    QueryCompleted,
+    QueryActiveItemUse,
     Rate,
     Freeze(bool),
     StepDefault,
@@ -192,6 +196,45 @@ impl CommandExecutor for TickExecutor {
         let server = source.server();
         match self.0 {
             SubCommand::Query => Ok(Self::handle_query(source, manager)),
+            SubCommand::QueryCompleted => {
+                let receipt = IntegerArgumentType::get(context, "receipt")?;
+                let age = server.completed_frozen_game_time();
+                let message = age.map_or_else(
+                    || format!("Completed overworld game time {receipt}: pending"),
+                    |age| format!("Completed overworld game time {receipt}: {age} tick(s)"),
+                );
+                source.send_feedback(TextComponent::text(message), false);
+                Ok(i32::from(age.is_some()))
+            }
+            SubCommand::QueryActiveItemUse => {
+                let receipt = IntegerArgumentType::get(context, "receipt")?;
+                let player = EntityArgumentType::get_player(context, "target")?;
+                let observed = server.completed_frozen_active_item_use(&player);
+                let identity = player.gameprofile.id;
+                let message = match observed.as_ref() {
+                    None => format!("Completed active item use {receipt}: pending"),
+                    Some(crate::server::CompletedActiveItemUse::Inactive) => {
+                        format!("Completed active item use {receipt}: {identity} inactive")
+                    }
+                    Some(crate::server::CompletedActiveItemUse::Active {
+                        hand,
+                        item,
+                        duration,
+                        remaining,
+                        elapsed,
+                    }) => {
+                        let hand = match hand {
+                            pumpkin_util::Hand::Right => "main",
+                            pumpkin_util::Hand::Left => "off",
+                        };
+                        format!(
+                            "Completed active item use {receipt}: {identity} {hand} {item} elapsed {elapsed} duration {duration} remaining {remaining}"
+                        )
+                    }
+                };
+                source.send_feedback(TextComponent::text(message), false);
+                Ok(i32::from(observed.is_some()))
+            }
             SubCommand::Rate => {
                 let rate = FloatArgumentType::get(context, "rate")?;
                 Ok(Self::handle_set_tick_rate(source, manager, rate))
@@ -338,7 +381,24 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     dispatcher.register(
         command("tick", DESCRIPTION)
             .requires(PERMISSION)
-            .then(literal("query").executes(TickExecutor(SubCommand::Query)))
+            .then(
+                literal("query")
+                    .executes(TickExecutor(SubCommand::Query))
+                    .then(
+                        literal("completed").then(
+                            argument("receipt", IntegerArgumentType::new(1, i32::MAX))
+                                .executes(TickExecutor(SubCommand::QueryCompleted)),
+                        ),
+                    )
+                    .then(
+                        literal("active-item-use").then(
+                            argument("receipt", IntegerArgumentType::new(1, i32::MAX)).then(
+                                argument("target", EntityArgumentType::Player)
+                                    .executes(TickExecutor(SubCommand::QueryActiveItemUse)),
+                            ),
+                        ),
+                    ),
+            )
             .then(
                 literal("rate").then(
                     argument("rate", FloatArgumentType::new(1.0, 10000.0))

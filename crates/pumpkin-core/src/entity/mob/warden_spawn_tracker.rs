@@ -102,17 +102,32 @@ impl WardenSpawnTracker {
             Vector3::new(center.x - half, center.y - half, center.z - half),
             Vector3::new(center.x + half, center.y + half, center.z + half),
         );
-        world
-            .get_entities_at_box(&area)
-            .iter()
-            .any(|entity| entity.get_entity().entity_type.id == EntityType::WARDEN.id)
+        let mut found = false;
+        world.visit_entities_of_type_at_box(
+            &area,
+            |ty| ty.id == EntityType::WARDEN.id,
+            |_| {
+                found = true;
+                std::ops::ControlFlow::Break(())
+            },
+        );
+        found
     }
 
     fn get_nearby_players(world: &World, pos: &BlockPos) -> Vec<Arc<Player>> {
         world
             .get_nearby_players(pos.to_centered_f64(), PLAYER_SEARCH_RADIUS)
             .into_iter()
-            .filter(|player| !player.is_spectator() && player.get_entity().is_alive())
+            .filter(|player| {
+                !player.is_spectator()
+                    && player.living_entity.is_alive()
+                    && player
+                        .get_entity()
+                        .pos
+                        .load()
+                        .squared_distance_to_vec(&pos.to_centered_f64())
+                        < PLAYER_SEARCH_RADIUS * PLAYER_SEARCH_RADIUS
+            })
             .collect()
     }
 
