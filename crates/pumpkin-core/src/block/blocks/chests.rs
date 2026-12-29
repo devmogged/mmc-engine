@@ -1005,15 +1005,23 @@ fn has_block_on_top(world: &World, block_pos: &BlockPos) -> bool {
 
 fn is_cat_sitting_on_chest(world: &World, block_pos: &BlockPos) -> bool {
     let search_box = BoundingBox::from_block(&block_pos.up());
-    world
-        .get_entities_of_type_at_box(&search_box, |ty| ty.id == EntityType::CAT.id)
-        .iter()
-        .any(|entity| {
-            entity
+    let mut sitting = false;
+    world.visit_entities_of_type_at_box(
+        &search_box,
+        |ty| ty.id == EntityType::CAT.id,
+        |entity| {
+            if entity
                 .cast_any()
                 .downcast_ref::<CatEntity>()
                 .is_some_and(TamableAnimal::is_in_sitting_pose)
-        })
+            {
+                sitting = true;
+                return std::ops::ControlFlow::Break(());
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    sitting
 }
 
 trait ChestTypeExt {

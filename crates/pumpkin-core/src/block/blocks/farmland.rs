@@ -159,7 +159,7 @@ fn push_entities_up(world: &Arc<World>, pos: &BlockPos) {
             f64::from(pos.0.z) + 1.0,
         ),
     );
-    for entity in world.get_all_at_box(&added) {
+    world.visit_all_at_box(&added, |entity| {
         let base = entity.get_entity();
         let min_y = base.bounding_box.load().min.y;
         // Shapes.collide on the box raised one block, moving down by at most one block.
@@ -175,7 +175,8 @@ fn push_entities_up(world: &Arc<World>, pos: &BlockPos) {
             None,
             world.clone(),
         );
-    }
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 fn can_place_at(world: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {

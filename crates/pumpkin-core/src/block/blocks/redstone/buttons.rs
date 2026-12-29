@@ -80,10 +80,13 @@ impl BlockBehaviour for ButtonBlock {
                 false
             } else {
                 let aabb = BoundingBox::from_block(args.position);
-                !args
-                    .world
-                    .get_entities_of_type_at_box(&aabb, is_abstract_arrow)
-                    .is_empty()
+                let mut found = false;
+                args.world
+                    .visit_entities_of_type_at_box(&aabb, is_abstract_arrow, |_| {
+                        found = true;
+                        std::ops::ControlFlow::Break(())
+                    });
+                found
             };
 
             if stay_pressed {

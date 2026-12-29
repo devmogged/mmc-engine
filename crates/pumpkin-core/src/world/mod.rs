@@ -10271,6 +10271,28 @@ impl World {
         out
     }
 
+    /// Visits non-player entities and players intersecting `aabb` without allocating a `Vec`.
+    pub fn visit_all_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        let mut broken = false;
+        self.visit_entities_at_box(aabb, |entity| {
+            if visit(entity).is_break() {
+                broken = true;
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        if !broken {
+            self.visit_players_at_box(aabb, |player| {
+                visit(Arc::clone(player) as Arc<dyn EntityBase>)
+            });
+        }
+    }
+
     /// Visits non-player entities intersecting `aabb` in list order without allocating a `Vec`.
     pub fn visit_entities_at_box(
         &self,

@@ -319,22 +319,27 @@ impl ComparatorBlock {
     ) -> Option<u8> {
         let direction = facing.to_block_direction();
         let mut level = None;
-        for entity in world.get_entities_of_type_at_box(&BoundingBox::from_block(&pos), |ty| {
-            ty.id == EntityType::ITEM_FRAME.id || ty.id == EntityType::GLOW_ITEM_FRAME.id
-        }) {
-            let Some(itemframe) = entity.cast_any().downcast_ref::<ItemFrameEntity>() else {
-                continue;
-            };
-            if itemframe.get_facing() != direction {
-                continue;
-            }
-            if level.is_some() {
-                // Vanilla only reads a frame when exactly one hangs on this block.
-                return None;
-            }
-            level = Some(itemframe.get_analog_output());
-        }
-        level
+        let mut multiple = false;
+        world.visit_entities_of_type_at_box(
+            &BoundingBox::from_block(&pos),
+            |ty| ty.id == EntityType::ITEM_FRAME.id || ty.id == EntityType::GLOW_ITEM_FRAME.id,
+            |entity| {
+                let Some(itemframe) = entity.cast_any().downcast_ref::<ItemFrameEntity>() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                if itemframe.get_facing() != direction {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                if level.is_some() {
+                    // Vanilla only reads a frame when exactly one hangs on this block.
+                    multiple = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                level = Some(itemframe.get_analog_output());
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        if multiple { None } else { level }
     }
 
     fn update(&self, world: &Arc<World>, pos: BlockPos, state: &BlockState, block: &Block) {

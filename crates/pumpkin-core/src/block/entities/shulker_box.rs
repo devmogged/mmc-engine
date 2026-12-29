@@ -427,16 +427,17 @@ impl ShulkerBoxBlockEntity {
                 size.y + PUSH_MARGIN,
                 size.z + PUSH_MARGIN,
             );
-            for other in world.get_all_at_box(&area) {
+            world.visit_all_at_box(&area, |other| {
                 if other.is_spectator() || other.piston_push_reaction() == PistonBehavior::Ignore {
-                    continue;
+                    return std::ops::ControlFlow::Continue(());
                 }
                 if let Some(shulker) = other.cast_any().downcast_ref::<ShulkerEntity>() {
                     shulker.teleport_somewhere();
                 } else {
                     other.move_by_shulker(other.as_ref(), motion);
                 }
-            }
+                std::ops::ControlFlow::Continue(())
+            });
         }
     }
 

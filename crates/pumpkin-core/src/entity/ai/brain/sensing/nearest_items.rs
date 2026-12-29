@@ -31,31 +31,33 @@ impl Sensor for NearestItemSensor {
         let entity = tick.mob.get_entity();
         let position = entity.pos.load();
         let mut wanted = Vec::new();
-        for candidate in tick.world.get_entities_of_type_at_box(
+        tick.world.visit_entities_of_type_at_box(
             &entity
                 .bounding_box
                 .load()
                 .expand(XZ_RANGE, Y_RANGE, XZ_RANGE),
             |ty| ty.id == pumpkin_data::entity::EntityType::ITEM.id,
-        ) {
-            let Some(item) = candidate.cast_any().downcast_ref::<ItemEntity>() else {
-                continue;
-            };
-            let d2 = position.squared_distance_to_vec(&candidate.get_entity().pos.load());
-            if d2 >= MAX_DISTANCE_TO_WANTED_ITEM_SQ {
-                continue;
-            }
-            let wants = {
-                let stack = item
-                    .get_item_stack()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tick.mob.wants_to_pick_up(&stack, Some(&*tick.state))
-            };
-            if wants {
-                wanted.push((d2, candidate));
-            }
-        }
+            |candidate| {
+                let Some(item) = candidate.cast_any().downcast_ref::<ItemEntity>() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                let d2 = position.squared_distance_to_vec(&candidate.get_entity().pos.load());
+                if d2 >= MAX_DISTANCE_TO_WANTED_ITEM_SQ {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                let wants = {
+                    let stack = item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    tick.mob.wants_to_pick_up(&stack, Some(&*tick.state))
+                };
+                if wants {
+                    wanted.push((d2, candidate));
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
         if wanted.len() > 1 {
             wanted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         }
