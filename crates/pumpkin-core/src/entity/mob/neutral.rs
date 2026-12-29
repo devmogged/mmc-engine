@@ -324,14 +324,18 @@ pub fn tell_neutral_mobs_player_died(player: &dyn EntityBase, world: &World) {
         DEATH_NOTICE_RANGE_Y,
         DEATH_NOTICE_RANGE_XZ,
     );
-    for other in world.get_entities_at_box(&search_box) {
-        if !EntityPredicate::ExceptSpectator.test(other.get_entity()) {
-            continue;
-        }
-        if let Some(neutral) = other.get_mob().and_then(Mob::as_neutral) {
-            neutral.player_died(player, world);
-        }
-    }
+    world.visit_entities_of_type_at_box(
+        &search_box,
+        |ty| ty.mob,
+        |other| {
+            if EntityPredicate::ExceptSpectator.test(other.get_entity())
+                && let Some(neutral) = other.get_mob().and_then(Mob::as_neutral)
+            {
+                neutral.player_died(player, world);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
 }
 
 /// Generates the `Mob` glue every neutral mob repeats.

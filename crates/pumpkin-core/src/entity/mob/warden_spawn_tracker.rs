@@ -102,10 +102,16 @@ impl WardenSpawnTracker {
             Vector3::new(center.x - half, center.y - half, center.z - half),
             Vector3::new(center.x + half, center.y + half, center.z + half),
         );
-        world
-            .get_entities_at_box(&area)
-            .iter()
-            .any(|entity| entity.get_entity().entity_type.id == EntityType::WARDEN.id)
+        let mut found = false;
+        world.visit_entities_of_type_at_box(
+            &area,
+            |ty| ty.id == EntityType::WARDEN.id,
+            |_| {
+                found = true;
+                std::ops::ControlFlow::Break(())
+            },
+        );
+        found
     }
 
     fn get_nearby_players(world: &World, pos: &BlockPos) -> Vec<Arc<Player>> {

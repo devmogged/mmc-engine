@@ -716,8 +716,15 @@ impl DispenserBlock {
         size: &EntityDimensions,
     ) -> bool {
         let bounding_box = BoundingBox::new_from_pos(spawn_pos.x, spawn_pos.y, spawn_pos.z, size);
-        ctx.world.is_space_empty(bounding_box)
-            && ctx.world.get_entities_at_box(&bounding_box).is_empty()
+        if !ctx.world.is_space_empty(bounding_box) {
+            return false;
+        }
+        let mut occupied = false;
+        ctx.world.visit_entities_at_box(&bounding_box, |_| {
+            occupied = true;
+            std::ops::ControlFlow::Break(())
+        });
+        !occupied
     }
 
     fn dispense_boat(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -785,16 +792,22 @@ impl DispenserBlock {
 
     fn dispense_sulfur_cube_block(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target_box = BoundingBox::from_block(&Self::target_position(ctx));
-        for entity in ctx.world.get_entities_at_box(&target_box) {
-            let Some(sulfur_cube) = entity.cast_any().downcast_ref::<SulfurCubeEntity>() else {
-                continue;
-            };
-            if sulfur_cube.equip_item(item) {
-                item.decrement(1);
-                return true;
-            }
-        }
-        false
+        let mut equipped = false;
+        ctx.world.visit_entities_of_type_at_box(
+            &target_box,
+            |ty| ty.id == EntityType::SULFUR_CUBE.id,
+            |entity| {
+                if let Some(sulfur_cube) = entity.cast_any().downcast_ref::<SulfurCubeEntity>()
+                    && sulfur_cube.equip_item(item)
+                {
+                    item.decrement(1);
+                    equipped = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        equipped
     }
 
     fn dispense_tnt(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1051,16 +1064,22 @@ impl DispenserBlock {
 
     fn try_ignite_explosive_entities(world: &Arc<World>, pos: &BlockPos) -> bool {
         let target_box = BoundingBox::from_block(pos);
-        for entity in world.get_entities_at_box(&target_box) {
-            let Some(sulfur_cube) = entity.cast_any().downcast_ref::<SulfurCubeEntity>() else {
-                continue;
-            };
-            if sulfur_cube.can_explode() {
-                sulfur_cube.prime_time(false);
-                return true;
-            }
-        }
-        false
+        let mut ignited = false;
+        world.visit_entities_of_type_at_box(
+            &target_box,
+            |ty| ty.id == EntityType::SULFUR_CUBE.id,
+            |entity| {
+                if let Some(sulfur_cube) = entity.cast_any().downcast_ref::<SulfurCubeEntity>()
+                    && sulfur_cube.can_explode()
+                {
+                    sulfur_cube.prime_time(false);
+                    ignited = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        ignited
     }
 
     fn dispense_flint_and_steel(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1104,42 +1123,52 @@ impl DispenserBlock {
 
     fn dispense_brush(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target_box = BoundingBox::from_block(&Self::target_position(ctx));
-        for entity in ctx.world.get_entities_at_box(&target_box) {
-            if entity.is_spectator() {
-                continue;
-            }
-            let Some(armadillo) = entity.cast_any().downcast_ref::<ArmadilloEntity>() else {
-                continue;
-            };
-            if armadillo.brush_off_scute(None, item) {
-                let _ = item.damage_item(BRUSH_DURABILITY_COST);
-                return true;
-            }
-        }
-        false
+        let mut brushed = false;
+        ctx.world.visit_entities_of_type_at_box(
+            &target_box,
+            |ty| ty.id == EntityType::ARMADILLO.id,
+            |entity| {
+                if entity.is_spectator() {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                if let Some(armadillo) = entity.cast_any().downcast_ref::<ArmadilloEntity>()
+                    && armadillo.brush_off_scute(None, item)
+                {
+                    let _ = item.damage_item(BRUSH_DURABILITY_COST);
+                    brushed = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        brushed
     }
 
     fn dispense_chest(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target = Self::target_position(ctx);
-        for entity in ctx
-            .world
-            .get_entities_at_box(&BoundingBox::from_block(&target))
-        {
-            if let Some(sound) = try_equip_dispenser_chest(entity.as_ref()) {
-                let mut random = rng();
-                let pitch = (random.random::<f32>() - random.random::<f32>()).mul_add(0.2, 1.0);
-                ctx.world.play_sound_fine(
-                    sound,
-                    SoundCategory::Blocks,
-                    &target.to_centered_f64(),
-                    1.0,
-                    pitch,
-                );
-                item.decrement(1);
-                return true;
-            }
-        }
-        false
+        let mut equipped = false;
+        ctx.world.visit_entities_of_type_at_box(
+            &BoundingBox::from_block(&target),
+            |ty| ty.mob,
+            |entity| {
+                if let Some(sound) = try_equip_dispenser_chest(entity.as_ref()) {
+                    let mut random = rng();
+                    let pitch = (random.random::<f32>() - random.random::<f32>()).mul_add(0.2, 1.0);
+                    ctx.world.play_sound_fine(
+                        sound,
+                        SoundCategory::Blocks,
+                        &target.to_centered_f64(),
+                        1.0,
+                        pitch,
+                    );
+                    item.decrement(1);
+                    equipped = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        equipped
     }
 
     fn dispense_honeycomb(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1512,12 +1541,20 @@ impl DispenserBlock {
             .into_iter()
             .map(|player| player as Arc<dyn EntityBase>);
 
-        for entity in ctx
-            .world
-            .get_entities_at_box(&target_box)
-            .into_iter()
-            .chain(players)
-        {
+        let mut entities = Vec::new();
+        ctx.world.visit_entities_of_type_at_box(
+            &target_box,
+            |ty| {
+                (ty.mob || ty == &EntityType::ARMOR_STAND)
+                    && is_allowed_entity(allowed_entities.as_ref(), ty)
+            },
+            |entity| {
+                entities.push(entity);
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+
+        for entity in entities.into_iter().chain(players) {
             let Some(living) = entity.get_living_entity() else {
                 continue;
             };

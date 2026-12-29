@@ -445,6 +445,48 @@ impl WitherEntity {
         }
     }
 
+    fn find_alternative_target(&self, world: &crate::world::World) -> Option<i32> {
+        // Vanilla `TARGETING_CONDITIONS`: combat test within 20, players included.
+        let search_box = self
+            .mob_entity
+            .living_entity
+            .entity
+            .bounding_box
+            .load()
+            .expand(20.0, 8.0, 20.0);
+        let predicate = TargetPredicate::create_attackable().set_base_max_distance(20.0);
+        let mut candidates = Vec::new();
+        world.visit_entities_of_type_at_box(
+            &search_box,
+            |ty| {
+                (ty.mob || ty == &EntityType::ARMOR_STAND)
+                    && !ty.has_tag(&tag::EntityType::MINECRAFT_WITHER_FRIENDS)
+            },
+            |candidate| {
+                candidates.push(candidate);
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        candidates.extend(
+            world
+                .get_players_at_box(&search_box)
+                .into_iter()
+                .map(|player| player as Arc<dyn EntityBase>),
+        );
+        candidates.retain(|candidate| {
+            let candidate_entity = candidate.get_entity();
+            !candidate_entity
+                .entity_type
+                .has_tag(&tag::EntityType::MINECRAFT_WITHER_FRIENDS)
+                && candidate.get_living_entity().is_some_and(is_attackable)
+                && predicate.test(world, Some(self), candidate.as_ref())
+        });
+        (!candidates.is_empty()).then(|| {
+            let idx = self.get_random().random_range(0..candidates.len());
+            candidates[idx].get_entity().entity_id
+        })
+    }
+
     fn tick_wither(&self) {
         let entity = &self.mob_entity.living_entity.entity;
         let invul = self.get_invulnerable_ticks();
@@ -502,31 +544,8 @@ impl WitherEntity {
                         } else {
                             self.set_alternative_target(i, 0);
                         }
-                    } else {
-                        // Vanilla `TARGETING_CONDITIONS`: combat test within 20, players included.
-                        let search_box = entity.bounding_box.load().expand(20.0, 8.0, 20.0);
-                        let predicate =
-                            TargetPredicate::create_attackable().set_base_max_distance(20.0);
-                        let mut candidates = world.get_entities_at_box(&search_box);
-                        candidates.extend(
-                            world
-                                .get_players_at_box(&search_box)
-                                .into_iter()
-                                .map(|player| player as Arc<dyn EntityBase>),
-                        );
-                        candidates.retain(|candidate| {
-                            let candidate_entity = candidate.get_entity();
-                            !candidate_entity
-                                .entity_type
-                                .has_tag(&tag::EntityType::MINECRAFT_WITHER_FRIENDS)
-                                && candidate.get_living_entity().is_some_and(is_attackable)
-                                && predicate.test(&world, Some(self), candidate.as_ref())
-                        });
-
-                        if !candidates.is_empty() {
-                            let idx = self.get_random().random_range(0..candidates.len());
-                            self.set_alternative_target(i, candidates[idx].get_entity().entity_id);
-                        }
+                    } else if let Some(target_id) = self.find_alternative_target(&world) {
+                        self.set_alternative_target(i, target_id);
                     }
                 }
             }
