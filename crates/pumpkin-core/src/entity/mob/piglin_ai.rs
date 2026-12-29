@@ -697,44 +697,48 @@ impl PiglinAi {
         };
         let player_base: Arc<dyn EntityBase> = player_arc;
 
-        let nearby = world.get_entities_at_box(&search);
-        for candidate in nearby {
-            let Some(mob) = candidate.get_mob() else {
-                continue;
-            };
-            let Some(piglin) = mob.as_piglin() else {
-                continue;
-            };
-            let mut should_anger = false;
-            piglin.mob_entity.with_brain(piglin, |brain| {
-                if brain.is_active(Activity::Idle)
-                    && (!only_if_they_see_the_player
-                        || brain
-                            .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
-                            .is_some_and(|visible| {
-                                let ctx = Self::visibility_ctx(piglin, brain, world);
-                                visible.contains(player_base.as_ref(), &ctx)
-                            }))
-                {
-                    should_anger = true;
-                }
-            });
-            if should_anger {
-                let universal = world.level_info.load().game_rules.universal_anger;
+        world.visit_entities_of_type_at_box(
+            &search,
+            |ty| ty == &pumpkin_data::entity::EntityType::PIGLIN,
+            |candidate| {
+                let Some(mob) = candidate.get_mob() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                let Some(piglin) = mob.as_piglin() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                let mut should_anger = false;
                 piglin.mob_entity.with_brain(piglin, |brain| {
-                    if universal {
-                        Self::set_anger_target_to_nearest_targetable_player_if_found(
-                            piglin,
-                            brain,
-                            world,
-                            player_base.as_ref(),
-                        );
-                    } else {
-                        Self::set_anger_target(piglin, brain, world, player_base.as_ref());
+                    if brain.is_active(Activity::Idle)
+                        && (!only_if_they_see_the_player
+                            || brain
+                                .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
+                                .is_some_and(|visible| {
+                                    let ctx = Self::visibility_ctx(piglin, brain, world);
+                                    visible.contains(player_base.as_ref(), &ctx)
+                                }))
+                    {
+                        should_anger = true;
                     }
                 });
-            }
-        }
+                if should_anger {
+                    let universal = world.level_info.load().game_rules.universal_anger;
+                    piglin.mob_entity.with_brain(piglin, |brain| {
+                        if universal {
+                            Self::set_anger_target_to_nearest_targetable_player_if_found(
+                                piglin,
+                                brain,
+                                world,
+                                player_base.as_ref(),
+                            );
+                        } else {
+                            Self::set_anger_target(piglin, brain, world, player_base.as_ref());
+                        }
+                    });
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
     }
 
     pub fn was_hurt_by(piglin: &PiglinEntity, attacker: &dyn EntityBase) {

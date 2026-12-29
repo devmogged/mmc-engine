@@ -222,19 +222,22 @@ impl Goal for LongDistancePatrolGoal {
             patrol.find_patrol_target();
             if let Some(new_target) = patrol.get_patrol_target() {
                 let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
-                for cand in entity.world.load().get_entities_at_box(&bb) {
-                    if cand.get_entity().entity_id == entity.entity_id {
-                        continue;
-                    }
-                    if let Some(other_mob) = cand.get_mob()
-                        && let Some(companion) = other_mob.as_patrolling_monster()
-                        && companion.can_join_patrol()
-                        && companion.is_patrolling()
-                        && !companion.is_patrol_leader()
-                    {
-                        companion.set_patrol_target(new_target);
-                    }
-                }
+                entity.world.load().visit_entities_of_type_at_box(
+                    &bb,
+                    |ty| ty.mob,
+                    |cand| {
+                        if cand.get_entity().entity_id != entity.entity_id
+                            && let Some(other_mob) = cand.get_mob()
+                            && let Some(companion) = other_mob.as_patrolling_monster()
+                            && companion.can_join_patrol()
+                            && companion.is_patrolling()
+                            && !companion.is_patrol_leader()
+                        {
+                            companion.set_patrol_target(new_target);
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    },
+                );
             }
         } else {
             let speed = if is_leader {

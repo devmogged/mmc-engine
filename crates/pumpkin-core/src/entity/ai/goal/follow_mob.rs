@@ -42,17 +42,22 @@ impl Goal for FollowMobGoal {
                 .expand(self.area_size, self.area_size, self.area_size);
 
         // The first visible mob of another type in list order
-        self.following_mob = world
-            .get_entities_at_box(&area)
-            .into_iter()
-            .find(|candidate| {
+        let mut found = None;
+        world.visit_entities_of_type_at_box(
+            &area,
+            |ty| ty.mob && ty != entity.entity_type,
+            |candidate| {
                 let candidate_entity = candidate.get_entity();
-                candidate_entity.entity_type != entity.entity_type
-                    && candidate.get_mob().is_some()
+                if candidate.get_mob().is_some()
                     && !candidate_entity.invisible.load(Ordering::Relaxed)
-            })
-            .as_ref()
-            .map(Arc::downgrade);
+                {
+                    found = Some(Arc::downgrade(&candidate));
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        self.following_mob = found;
         self.following_mob.is_some()
     }
 
