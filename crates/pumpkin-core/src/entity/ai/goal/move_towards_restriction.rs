@@ -80,4 +80,11 @@ impl Goal for MoveTowardsRestrictionGoal {
     fn controls(&self) -> Controls {
         self.goal_control
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
+        Some(super::GoalReach {
+            speed: self.speed_modifier,
+            ..Default::default()
+        })
+    }
 }

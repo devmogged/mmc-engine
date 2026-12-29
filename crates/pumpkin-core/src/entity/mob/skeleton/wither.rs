@@ -117,4 +117,8 @@ impl Mob for WitherSkeletonEntity {
         arrow.set_flame(true);
         arrow
     }
+
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
 }

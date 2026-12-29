@@ -155,6 +155,17 @@ impl Goal for BlazeShootFireballGoal {
     fn controls(&self) -> Controls {
         Controls::MOVE | Controls::LOOK
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        // Fall back to serial on ticks where a melee hit or fireball spawn can fire.
+        if self.attack_time <= 1 && (running || mob.get_mob_entity().get_target().is_some()) {
+            return None;
+        }
+        Some(super::GoalReach {
+            speed: 1.0,
+            ..Default::default()
+        })
+    }
 }
 
 /// One fireball, aimed with a triangular spread that widens with the distance.
