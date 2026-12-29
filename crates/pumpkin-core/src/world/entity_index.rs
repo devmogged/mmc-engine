@@ -31,9 +31,43 @@ const FINE_CELL_QUERY_LIMIT: u64 = 32;
 const STORE_COMPACT_MIN_SLOTS: usize = 256;
 const MULTI_BUCKET_POS: u32 = u32::MAX;
 const MAX_RETAINED_CANDIDATE_SLOTS: usize = 1024;
+const MAX_RETAINED_VISIT_ENTITIES: usize = 256;
 
 thread_local! {
     static CANDIDATE_SLOTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static ENTITY_VISIT_BUF: RefCell<Vec<Arc<dyn EntityBase>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct EntityVisitScratchGuard {
+    buf: Vec<Arc<dyn EntityBase>>,
+}
+
+impl EntityVisitScratchGuard {
+    fn acquire() -> Self {
+        let mut buf = ENTITY_VISIT_BUF.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        buf.clear();
+        Self { buf }
+    }
+}
+
+impl Drop for EntityVisitScratchGuard {
+    fn drop(&mut self) {
+        self.buf.clear();
+        if self.buf.capacity() == 0 {
+            return;
+        }
+        if self.buf.capacity() > MAX_RETAINED_VISIT_ENTITIES {
+            self.buf.shrink_to(MAX_RETAINED_VISIT_ENTITIES);
+        }
+        let buf = std::mem::take(&mut self.buf);
+        let _ = ENTITY_VISIT_BUF.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && slot.capacity() < buf.capacity()
+            {
+                *slot = buf;
+            }
+        });
+    }
 }
 
 #[inline]
@@ -1456,22 +1490,52 @@ impl EntityIndex {
         store: &EntityStore,
         area: BoundingBox,
     ) -> Vec<Arc<dyn EntityBase>> {
+        let mut out = Vec::new();
+        self.collidables_in_box_into(store, area, &mut out);
+        out
+    }
+
+    fn collidables_in_box_into(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        out: &mut Vec<Arc<dyn EntityBase>>,
+    ) {
         if store.is_empty() {
-            return Vec::new();
+            return;
         }
         self.with_index(store, |index| {
             let slots = index.collidable_slots(&area);
             if slots.is_empty() {
-                return Vec::new();
+                return;
             }
-            let mut out = Vec::with_capacity(slots.len());
+            out.reserve(slots.len());
             for slot in slots {
                 if let Some(entity) = index.get(slot) {
                     out.push(entity);
                 }
             }
-            out
-        })
+        });
+    }
+
+    /// Visits collidable entities intersecting `area` in slot order using a TLS-pooled scratch
+    /// buffer so callers avoid heap allocations while releasing the index lock before `visit`.
+    pub(super) fn visit_collidables_in_box(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        if store.is_empty() {
+            return;
+        }
+        let mut scratch = EntityVisitScratchGuard::acquire();
+        self.collidables_in_box_into(store, area, &mut scratch.buf);
+        for entity in scratch.buf.drain(..) {
+            if visit(entity).is_break() {
+                break;
+            }
+        }
     }
 
     pub fn collidable_boxes(&self, store: &EntityStore) -> Vec<BoundingBox> {
@@ -1533,16 +1597,6 @@ impl EntityIndex {
         self.query_boxes(store, area, |_| true, true)
     }
 
-    /// Like [`Self::query_with_parts`], limited to entity types that pass `matches`.
-    pub(super) fn query_types_with_parts<F: Fn(&'static EntityType) -> bool>(
-        &self,
-        store: &EntityStore,
-        area: BoundingBox,
-        matches: F,
-    ) -> Vec<Arc<dyn EntityBase>> {
-        self.query_boxes(store, area, matches, true)
-    }
-
     /// Appends entities intersecting `area` that pass `type_matches` and `entity_filter` into
     /// `out`, checking reach and filtering before cloning `Arc` handles.
     pub(super) fn collect_filtered_with_parts_into(
@@ -1588,6 +1642,29 @@ impl EntityIndex {
         });
     }
 
+    /// Visits entities intersecting `area` whose type passes `matches` using a TLS-pooled scratch
+    /// buffer so callers avoid per-query `Vec` allocations while releasing the index lock before
+    /// invoking `visit`.
+    pub(super) fn visit_boxes(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        matches: impl Fn(&'static EntityType) -> bool,
+        include_parts: bool,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        if store.is_empty() {
+            return;
+        }
+        let mut scratch = EntityVisitScratchGuard::acquire();
+        self.query_boxes_into(store, area, matches, include_parts, &mut scratch.buf);
+        for entity in scratch.buf.drain(..) {
+            if visit(entity).is_break() {
+                break;
+            }
+        }
+    }
+
     fn query_boxes(
         &self,
         store: &EntityStore,
@@ -1595,13 +1672,26 @@ impl EntityIndex {
         matches: impl Fn(&'static EntityType) -> bool,
         include_parts: bool,
     ) -> Vec<Arc<dyn EntityBase>> {
+        let mut out = Vec::new();
+        self.query_boxes_into(store, area, matches, include_parts, &mut out);
+        out
+    }
+
+    fn query_boxes_into(
+        &self,
+        store: &EntityStore,
+        area: BoundingBox,
+        matches: impl Fn(&'static EntityType) -> bool,
+        include_parts: bool,
+        out: &mut Vec<Arc<dyn EntityBase>>,
+    ) {
         if store.is_empty() {
-            return Vec::new();
+            return;
         }
         self.with_index(store, |index| {
             let mut slots = CANDIDATE_SLOTS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
             index.candidates_into(&area, &matches, &mut slots);
-            let mut out = Vec::with_capacity(slots.len());
+            out.reserve(slots.len());
             for &slot in &slots {
                 if let Some(entity) = index.get(slot) {
                     out.push(entity);
@@ -1623,8 +1713,7 @@ impl EntityIndex {
                     matches(entity.entity_type) && entity.bounding_box.load().intersects(&area)
                 }));
             }
-            out
-        })
+        });
     }
 
     #[expect(

@@ -853,32 +853,44 @@ impl LivingEntity {
     ) {
         let minmax = old_box.minmax(&current_box);
         let world = self.entity.world.load();
-        let entities: Vec<Arc<dyn EntityBase>> = world
-            .get_all_at_box(&minmax)
-            .into_iter()
-            .filter(|e| {
-                let ent = e.get_entity();
-                ent.entity_id != self.entity.entity_id && !e.is_spectator()
-            })
-            .collect();
-
-        if !entities.is_empty() {
-            for entity in entities {
-                if entity.get_living_entity().is_some() {
-                    if let Some(player) = caller.get_player() {
-                        player.attack(&entity);
-                    }
-                    if let Some(mut cold) = self.cold_lock() {
-                        cold.auto_spin_attack_ticks = 0;
-                    }
-                    self.entity
-                        .velocity
-                        .store(self.entity.velocity.load() * -0.2);
-                    self.entity.velocity_dirty.store(true, SeqCst);
-                    break;
+        let mut saw_any = false;
+        let mut hit_living: Option<Arc<dyn EntityBase>> = None;
+        world.visit_entities_at_box(&minmax, |e| {
+            let ent = e.get_entity();
+            if ent.entity_id != self.entity.entity_id && !e.is_spectator() {
+                saw_any = true;
+                if e.get_living_entity().is_some() {
+                    hit_living = Some(e);
+                    return std::ops::ControlFlow::Break(());
                 }
             }
-        } else if self.entity.horizontal_collision.load(Relaxed)
+            std::ops::ControlFlow::Continue(())
+        });
+        if hit_living.is_none() {
+            world.visit_players_at_box(&minmax, |player| {
+                let ent = player.get_entity();
+                if ent.entity_id != self.entity.entity_id && !player.is_spectator() {
+                    saw_any = true;
+                    hit_living = Some(player.clone() as Arc<dyn EntityBase>);
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+
+        if let Some(entity) = hit_living {
+            if let Some(player) = caller.get_player() {
+                player.attack(&entity);
+            }
+            if let Some(mut cold) = self.cold_lock() {
+                cold.auto_spin_attack_ticks = 0;
+            }
+            self.entity
+                .velocity
+                .store(self.entity.velocity.load() * -0.2);
+            self.entity.velocity_dirty.store(true, SeqCst);
+        } else if !saw_any
+            && self.entity.horizontal_collision.load(Relaxed)
             && let Some(mut cold) = self.cold_lock()
         {
             cold.auto_spin_attack_ticks = 0;

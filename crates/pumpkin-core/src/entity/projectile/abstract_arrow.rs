@@ -439,17 +439,13 @@ pub fn get_many_entity_hit_result(
         .expand_all(1.0);
     let margin = compute_margin(projectile);
     let mut hits = Vec::new();
-    for candidate in super::entities_in(&world, &search_box, false) {
-        if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate.as_ref())
-        {
-            continue;
+    super::visit_entities_in(&world, &search_box, false, |candidate, clone_candidate| {
+        if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate) {
+            return;
         }
-        let nearest = super::hit_boxes(candidate.get_entity())
-            .into_iter()
-            .filter_map(|(bounds, multiplier, region)| {
-                if let Some(hit) = bounds.clip(from, to) {
-                    return Some((hit, multiplier, region));
-                }
+        let mut nearest: Option<(Vector3<f64>, f32, Option<usize>, f64)> = None;
+        super::visit_hit_boxes(candidate.get_entity(), |bounds, multiplier, region| {
+            let hit = bounds.clip(from, to).or_else(|| {
                 if margin <= 0.0 {
                     return None;
                 }
@@ -464,18 +460,19 @@ pub fn get_many_entity_hit_result(
                 if block_hit.is_hit() {
                     towards = block_hit.location;
                 }
-                bounds
-                    .clip(outside, towards)
-                    .map(|_| (outside, multiplier, region))
-            })
-            .min_by(|(a, _, _), (b, _, _)| {
-                from.squared_distance_to_vec(a)
-                    .total_cmp(&from.squared_distance_to_vec(b))
+                bounds.clip(outside, towards).map(|_| outside)
             });
-        if let Some((hit, multiplier, region)) = nearest {
-            hits.push((candidate, hit, multiplier, region));
+            if let Some(hit) = hit {
+                let dist = from.squared_distance_to_vec(&hit);
+                if nearest.is_none_or(|(_, _, _, best_dist)| dist.total_cmp(&best_dist).is_lt()) {
+                    nearest = Some((hit, multiplier, region, dist));
+                }
+            }
+        });
+        if let Some((hit, multiplier, region, _)) = nearest {
+            hits.push((clone_candidate(), hit, multiplier, region));
         }
-    }
+    });
     hits
 }
 

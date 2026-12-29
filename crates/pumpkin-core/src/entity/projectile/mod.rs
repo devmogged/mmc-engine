@@ -759,54 +759,59 @@ pub fn controlled_block_impact_at(
     true
 }
 
-/// Every entity and player whose box touches `search_box`.
-fn entities_in(
+/// Visits every entity and player whose box touches `search_box` without intermediate `Vec`
+/// allocations on the common path without multipart entities.
+fn visit_entities_in(
     world: &World,
     search_box: &BoundingBox,
     include_previous: bool,
-) -> Vec<Arc<dyn EntityBase>> {
-    let mut candidates = world.get_entities_at_box(search_box);
-    for entity in world.multipart_entities_at_box_with_history(search_box, include_previous) {
-        if !candidates
-            .iter()
-            .any(|candidate| candidate.get_entity().entity_id == entity.get_entity().entity_id)
-        {
-            candidates.push(entity);
+    mut visit: impl FnMut(&dyn EntityBase, &dyn Fn() -> Arc<dyn EntityBase>),
+) {
+    let mut multipart = if world.has_multipart_entities() {
+        world.multipart_entities_at_box_with_history(search_box, include_previous)
+    } else {
+        Vec::new()
+    };
+    world.visit_entities_at_box(search_box, |candidate| {
+        if !multipart.is_empty() {
+            let id = candidate.get_entity().entity_id;
+            multipart.retain(|m| m.get_entity().entity_id != id);
         }
+        visit(candidate.as_ref(), &|| candidate.clone());
+        std::ops::ControlFlow::Continue(())
+    });
+    for candidate in multipart {
+        visit(candidate.as_ref(), &|| candidate.clone());
     }
-    candidates.extend(
-        world
-            .get_players_at_box(search_box)
-            .into_iter()
-            .map(|player| player as Arc<dyn EntityBase>),
-    );
-    candidates
+    world.visit_players_at_box(search_box, |player| {
+        visit(player.as_ref(), &|| player.clone() as Arc<dyn EntityBase>);
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 /// Parent-relative parts replace the pick box of a multipart mob. Each projectile can
 /// hit its parent only once, even when several regions overlap.
-fn hit_boxes(entity: &Entity) -> Vec<(BoundingBox, f32, Option<usize>)> {
+fn visit_hit_boxes(entity: &Entity, mut visit: impl FnMut(BoundingBox, f32, Option<usize>)) {
     let Some(parts_lock) = entity.multipart_regions_if_present() else {
-        return vec![(entity.bounding_box.load(), 1.0, None)];
+        visit(entity.bounding_box.load(), 1.0, None);
+        return;
     };
     let parts = parts_lock
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if parts.is_empty() {
-        return vec![(entity.bounding_box.load(), 1.0, None)];
+        drop(parts);
+        visit(entity.bounding_box.load(), 1.0, None);
+        return;
     }
     let pos = entity.pos.load();
-    parts
-        .iter()
-        .enumerate()
-        .map(|(index, (bounds, multiplier))| {
-            (
-                BoundingBox::new(bounds.min + pos, bounds.max + pos),
-                *multiplier,
-                Some(index),
-            )
-        })
-        .collect()
+    for (index, (bounds, multiplier)) in parts.iter().enumerate() {
+        visit(
+            BoundingBox::new(bounds.min + pos, bounds.max + pos),
+            *multiplier,
+            Some(index),
+        );
+    }
 }
 
 /// Find a historical hit before the already selected native contact.
@@ -826,18 +831,22 @@ pub fn trace_previous_entity_hit(
     .expand_towards(delta.x, delta.y, delta.z);
     let mut closest = from.squared_distance_to_vec(&stop);
     let mut hit = None;
-    for candidate in entities_in(&world, &search, true) {
+    let mut current = Vec::new();
+    visit_entities_in(&world, &search, true, |candidate, clone_candidate| {
         let base = candidate.get_entity();
-        if base.entity_id == projectile.entity_id || !can_hit(candidate.as_ref()) {
-            continue;
+        if base.entity_id == projectile.entity_id || !can_hit(candidate) {
+            return;
         }
-        let current = hit_boxes(base);
+        current.clear();
+        visit_hit_boxes(base, |bounds, multiplier, region| {
+            current.push((bounds, multiplier, region));
+        });
         let mut consider = |bounds: BoundingBox, multiplier: f32| {
             if let Some(point) = bounds.clip(from, to) {
                 let distance = from.squared_distance_to_vec(&point);
                 if distance < closest {
                     closest = distance;
-                    hit = Some(((candidate.clone(), point, multiplier), bounds));
+                    hit = Some(((clone_candidate(), point, multiplier), bounds));
                 }
             }
         };
@@ -864,7 +873,7 @@ pub fn trace_previous_entity_hit(
                 );
             }
         });
-    }
+    });
     hit
 }
 
@@ -896,21 +905,20 @@ fn nearest_entity_contact(
 ) -> Option<(EntityHit, Option<usize>)> {
     let mut nearest = None;
     let mut nearest_distance = f64::MAX;
-    for candidate in entities_in(world, search_box, false) {
-        if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate.as_ref())
-        {
-            continue;
+    visit_entities_in(world, search_box, false, |candidate, clone_candidate| {
+        if candidate.get_entity().entity_id == projectile.entity_id || !can_hit(candidate) {
+            return;
         }
-        for (bounds, multiplier, region) in hit_boxes(candidate.get_entity()) {
+        visit_hit_boxes(candidate.get_entity(), |bounds, multiplier, region| {
             if let Some(location) = bounds.expand_all(margin).clip(from, to) {
                 let distance = from.squared_distance_to_vec(&location);
                 if distance < nearest_distance {
                     nearest_distance = distance;
-                    nearest = Some(((candidate.clone(), location, multiplier), region));
+                    nearest = Some(((clone_candidate(), location, multiplier), region));
                 }
             }
-        }
-    }
+        });
+    });
     nearest
 }
 

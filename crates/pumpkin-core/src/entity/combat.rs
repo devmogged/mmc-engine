@@ -385,15 +385,15 @@ pub fn sweep_attack(
         f64::from(-pumpkin_util::math::cos(yaw)),
     );
 
-    for nearby in attacker.world().get_all_at_box(&search_box) {
+    let sweep_hit = |nearby: &dyn EntityBase| {
         let nearby_entity = nearby.get_entity();
         let Some(nearby_living) = nearby.get_living_entity() else {
-            continue;
+            return;
         };
         if nearby.is_spectator()
             || nearby_entity.entity_id == attacker_entity.entity_id
             || nearby_entity.entity_id == victim.get_entity().entity_id
-            || (attacker as &dyn EntityBase).is_allied_to(nearby.as_ref())
+            || (attacker as &dyn EntityBase).is_allied_to(nearby)
             || nearby
                 .cast_any()
                 .downcast_ref::<ArmorStandEntity>()
@@ -401,7 +401,7 @@ pub fn sweep_attack(
             || attacker_pos.squared_distance_to_vec(&nearby_entity.pos.load())
                 >= SWEEP_RANGE_SQUARED
         {
-            continue;
+            return;
         }
 
         let damage = EnchantmentHelper::modify_damage_against(
@@ -411,19 +411,19 @@ pub fn sweep_attack(
         ) as f32
             * attack_strength_scale;
         if !nearby.damage_with_context(
-            nearby.as_ref(),
+            nearby,
             damage,
             damage_type,
             None,
             Some(attacker),
             Some(attacker),
         ) {
-            continue;
+            return;
         }
 
         if nearby.get_player().is_some() && !player_knockback {
-            EnchantmentHelper::on_post_attack(attacker, nearby.as_ref(), weapon, damage_type);
-            continue;
+            EnchantmentHelper::on_post_attack(attacker, nearby, weapon, damage_type);
+            return;
         }
 
         let resistance = nearby_living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
@@ -445,8 +445,22 @@ pub fn sweep_attack(
                 Some(attacker_entity),
             );
         }
-        EnchantmentHelper::on_post_attack(attacker, nearby.as_ref(), weapon, damage_type);
-    }
+        EnchantmentHelper::on_post_attack(attacker, nearby, weapon, damage_type);
+    };
+
+    let attacker_world = attacker.world();
+    attacker_world.visit_entities_of_type_at_box(
+        &search_box,
+        crate::entity::is_living_entity_type,
+        |nearby| {
+            sweep_hit(nearby.as_ref());
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    attacker_world.visit_players_at_box(&search_box, |player| {
+        sweep_hit(player.as_ref());
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 pub fn player_attack_sound(pos: &Vector3<f64>, world: &World, attack_type: AttackType) {

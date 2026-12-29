@@ -358,17 +358,17 @@ impl AreaEffectCloudEntity {
         );
         let world = self.entity.world.load();
         let reapply = self.reapplication_delay.load(Ordering::Relaxed);
-        for candidate in world.get_all_at_box(&aabb) {
+        let apply_to = |candidate: &dyn EntityBase| {
             if candidate.is_spectator() || !candidate.get_entity().is_alive() {
-                continue;
+                return;
             }
             let Some(living) = candidate.get_living_entity() else {
-                continue;
+                return;
             };
             let id = candidate.get_entity().entity_id;
             let nearby = candidate.get_entity().pos.load();
             if (nearby.x - pos.x).powi(2) + (nearby.z - pos.z).powi(2) > radius * radius {
-                continue;
+                return;
             }
             {
                 let mut victims = self
@@ -376,14 +376,26 @@ impl AreaEffectCloudEntity {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if victims.contains_key(&id) {
-                    continue;
+                    return;
                 }
                 victims.insert(id, reapply)
             };
             for effect in &registered.effects {
                 living.add_effect_with_source(effect.clone(), Some(self));
             }
-        }
+        };
+        world.visit_entities_of_type_at_box(
+            &aabb,
+            crate::entity::is_living_entity_type,
+            |candidate| {
+                apply_to(candidate.as_ref());
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        world.visit_players_at_box(&aabb, |player| {
+            apply_to(player.as_ref());
+            std::ops::ControlFlow::Continue(())
+        });
     }
 
     fn write_registered_nbt(&self, nbt: &mut NbtCompound) {
@@ -891,28 +903,48 @@ impl EntityBase for AreaEffectCloudEntity {
         let pos = self.entity.pos.load();
         let r = *self.radius.lock().unwrap_or_else(PoisonError::into_inner) as f64;
         let world = self.entity.world.load();
-        let mut candidates = world.get_all_at_box(&self.entity.bounding_box.load());
-
+        let bounds = self.entity.bounding_box.load();
+        let mut candidates: Vec<Arc<dyn EntityBase>> = Vec::new();
         {
             let victims = self
                 .reapplication_map
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            candidates.retain(|candidate| {
-                let Some(living) = candidate.get_living_entity() else {
-                    return false;
+            let mut consider =
+                |candidate: &dyn EntityBase, clone_fn: &dyn Fn() -> Arc<dyn EntityBase>| {
+                    let Some(living) = candidate.get_living_entity() else {
+                        return;
+                    };
+                    let target = living.entity.pos.load();
+                    let dx = target.x - pos.x;
+                    let dz = target.z - pos.z;
+                    if dx * dx + dz * dz <= r * r
+                        && !victims.contains_key(&living.entity.entity_id)
+                        && living.is_alive()
+                        && !candidate.is_spectator()
+                        && living.entity.entity_type
+                            != &pumpkin_data::entity::EntityType::ARMOR_STAND
+                        && effects
+                            .iter()
+                            .any(|effect| living.can_be_affected(effect.0))
+                    {
+                        candidates.push(clone_fn());
+                    }
                 };
-                let target = living.entity.pos.load();
-                let dx = target.x - pos.x;
-                let dz = target.z - pos.z;
-                dx * dx + dz * dz <= r * r
-                    && !victims.contains_key(&living.entity.entity_id)
-                    && living.is_alive()
-                    && !candidate.is_spectator()
-                    && living.entity.entity_type != &pumpkin_data::entity::EntityType::ARMOR_STAND
-                    && effects
-                        .iter()
-                        .any(|effect| living.can_be_affected(effect.0))
+            world.visit_entities_of_type_at_box(
+                &bounds,
+                |ty| {
+                    crate::entity::is_living_entity_type(ty)
+                        && ty != &pumpkin_data::entity::EntityType::ARMOR_STAND
+                },
+                |candidate| {
+                    consider(candidate.as_ref(), &|| candidate.clone());
+                    std::ops::ControlFlow::Continue(())
+                },
+            );
+            world.visit_players_at_box(&bounds, |player| {
+                consider(player.as_ref(), &|| player.clone() as Arc<dyn EntityBase>);
+                std::ops::ControlFlow::Continue(())
             });
         }
         if !candidates.is_empty()

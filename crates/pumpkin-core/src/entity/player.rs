@@ -6701,22 +6701,21 @@ impl Player {
         )
         .expand(1.0, 1.0, 1.0);
 
-        let entities = world.get_entities_at_box(&search_box);
         let mut closest_t = 1.0f64;
         let mut closest_entity = None;
 
-        for entity in entities {
-            if entity.get_entity().entity_id == self.entity_id() {
-                continue;
+        world.visit_entities_at_box(&search_box, |entity| {
+            if entity.get_entity().entity_id != self.entity_id() {
+                let ebb = entity.get_entity().bounding_box.load();
+                if let Some(t) = ebb.ray_intersection(eye_pos, ray)
+                    && t < closest_t
+                {
+                    closest_t = t;
+                    closest_entity = Some(entity);
+                }
             }
-            let ebb = entity.get_entity().bounding_box.load();
-            if let Some(t) = ebb.ray_intersection(eye_pos, ray)
-                && t < closest_t
-            {
-                closest_t = t;
-                closest_entity = Some(entity);
-            }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
         closest_entity
     }
 
