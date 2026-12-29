@@ -73,14 +73,18 @@ impl Compression {
     const LZ4_ID: u8 = 4;
     const CUSTOM_ID: u8 = 127;
 
-    fn decompress_data(self, compressed_data: &[u8]) -> Result<Box<[u8]>, CompressionError> {
-        fn decode<R: std::io::Read>(mut reader: R, capacity: usize) -> std::io::Result<Box<[u8]>> {
+    fn decompress_data(self, compressed_data: &[u8]) -> Result<Vec<u8>, CompressionError> {
+        fn decode<R: std::io::Read>(mut reader: R, capacity: usize) -> std::io::Result<Vec<u8>> {
             let mut buf = Vec::with_capacity(capacity);
             reader.read_to_end(&mut buf)?;
-            Ok(buf.into_boxed_slice())
+            Ok(buf)
         }
 
-        let initial_capacity = compressed_data.len();
+        // Compressed chunks typically expand 3x-6x; pre-size to avoid repeated reallocations.
+        let initial_capacity = compressed_data
+            .len()
+            .saturating_mul(4)
+            .clamp(4096, 4 * 1024 * 1024);
 
         match self {
             Self::GZip => decode(GzDecoder::new(compressed_data), initial_capacity)
@@ -102,13 +106,14 @@ impl Compression {
         uncompressed_data: &[u8],
         compression_level: u32,
     ) -> Result<Vec<u8>, CompressionError> {
+        let initial_capacity = (uncompressed_data.len() / 2).max(256);
         match self {
             Self::GZip => {
                 let mut encoder = GzEncoder::new(
                     uncompressed_data,
                     flate2::Compression::new(compression_level),
                 );
-                let mut chunk_data = Vec::new();
+                let mut chunk_data = Vec::with_capacity(initial_capacity);
                 encoder
                     .read_to_end(&mut chunk_data)
                     .map_err(CompressionError::GZipError)?;
@@ -119,7 +124,7 @@ impl Compression {
                     uncompressed_data,
                     flate2::Compression::new(compression_level),
                 );
-                let mut chunk_data = Vec::new();
+                let mut chunk_data = Vec::with_capacity(initial_capacity);
                 encoder
                     .read_to_end(&mut chunk_data)
                     .map_err(CompressionError::ZlibError)?;
@@ -133,7 +138,7 @@ impl Compression {
                         "LZ4 compression level must be between 0 and 15",
                     )));
                 }
-                let mut compressed_data = Vec::new();
+                let mut compressed_data = Vec::with_capacity(initial_capacity);
                 let block_size = 1 << (Self::LZ4_COMPRESSION_LEVEL_BASE + compression_level);
                 let mut encoder = lz4_java_wrc::Lz4BlockOutput::with_context(
                     &mut compressed_data,
@@ -938,7 +943,7 @@ mod tests {
         assert_eq!(&blocks[..9], b"LZ4Block\x10");
         assert_eq!(&blocks[9..], &[0; 12]);
         let decoded = Compression::LZ4.decompress_data(&encoded).unwrap();
-        assert_eq!(decoded.as_ref(), data.as_slice());
+        assert_eq!(decoded.as_slice(), data.as_slice());
     }
 
     #[test]

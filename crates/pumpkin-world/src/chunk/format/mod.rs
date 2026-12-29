@@ -973,7 +973,7 @@ impl ChunkData {
         }
         root_compound.put_compound("Heightmaps", heightmaps_compound);
 
-        let mut sections_list = Vec::new();
+        let mut sections_list = Vec::with_capacity(self.section.count);
         for i in 0..self.section.count {
             let mut section_comp = NbtCompound::new();
             let y_val = i as i8 + min_section_y;
@@ -1041,8 +1041,9 @@ impl ChunkData {
         }
         root_compound.put_list("sections", sections_list);
 
-        let mut block_ticks_list = Vec::new();
-        for tick in self.block_ticks.to_vec() {
+        let block_ticks = self.block_ticks.to_vec();
+        let mut block_ticks_list = Vec::with_capacity(block_ticks.len());
+        for tick in block_ticks {
             let mut tick_comp = NbtCompound::new();
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
@@ -1054,8 +1055,9 @@ impl ChunkData {
         }
         root_compound.put_list("block_ticks", block_ticks_list);
 
-        let mut fluid_ticks_list = Vec::new();
-        for tick in self.fluid_ticks.to_vec() {
+        let fluid_ticks = self.fluid_ticks.to_vec();
+        let mut fluid_ticks_list = Vec::with_capacity(fluid_ticks.len());
+        for tick in fluid_ticks {
             let mut tick_comp = NbtCompound::new();
             tick_comp.put_int("x", tick.position.0.x);
             tick_comp.put_int("y", tick.position.0.y);
@@ -1078,7 +1080,7 @@ impl ChunkData {
             ),
         );
 
-        let mut block_entities_list = Vec::new();
+        let mut block_entities_list = Vec::with_capacity(block_entities_nbt.len());
         for entity_comp in block_entities_nbt {
             block_entities_list.push(NbtTag::Compound(entity_comp));
         }
@@ -1333,32 +1335,31 @@ impl ChunkData {
             );
         }
 
+        let write_len_prefixed_nbt = |out: &mut Vec<u8>, compound: &NbtCompound| {
+            let len_pos = out.len();
+            out.put_u32(0);
+            pumpkin_nbt::Nbt::write_unnamed_ref_into(compound, out);
+            let payload_len = (out.len() - len_pos - 4) as u32;
+            out[len_pos..len_pos + 4].copy_from_slice(&payload_len.to_be_bytes());
+        };
+
         out.put_u32(block_entities_nbt.len() as u32);
-        for entity_comp in block_entities_nbt {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
+        for entity_comp in &block_entities_nbt {
+            write_len_prefixed_nbt(&mut out, entity_comp);
         }
 
         if let Some(custom_data) = custom_data.as_deref().filter(|_| has_custom) {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
+            write_len_prefixed_nbt(&mut out, custom_data);
         }
 
         if has_preserved {
-            let bytes =
-                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
+            write_len_prefixed_nbt(&mut out, &preserved_tags);
         }
 
         if let Some(post_processing) = post_processing.as_deref().filter(|_| has_post_processing) {
             let mut data = NbtCompound::new();
             data.put_list("PostProcessing", post_processing.to_nbt(self.section.count));
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), data).write_unnamed();
-            out.put_u32(bytes.len() as u32);
-            out.extend_from_slice(&bytes);
+            write_len_prefixed_nbt(&mut out, &data);
         }
 
         Ok(out.into())
@@ -2011,27 +2012,46 @@ impl ChunkEntityData {
         &self,
         inspect: impl FnOnce(&[NbtCompound]) -> T,
     ) -> (Bytes, T) {
-        let mut root = NbtCompound::new();
-        root.put_int("DataVersion", WORLD_DATA_VERSION);
-        root.put(
-            "Position",
-            pumpkin_nbt::tag::NbtTag::IntArray(vec![self.x, self.z]),
-        );
-        let (entities_tag, inspected) = {
-            let records = self
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let inspected = inspect(&records);
-            let tags = records
-                .iter()
-                .cloned()
-                .map(pumpkin_nbt::tag::NbtTag::Compound)
-                .collect();
-            (tags, inspected)
-        };
-        root.put_list("Entities", entities_tag);
-        (pumpkin_nbt::Nbt::from(root).write(), inspected)
+        use pumpkin_nbt::serializer::{NbtWriteHelper, NbtWriteHelperJava};
+
+        let records = self
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inspected = inspect(&records);
+        let mut out = Vec::with_capacity(128 + records.len() * 128);
+        let mut writer = NbtWriteHelperJava::new(&mut out);
+        let _ = (|| -> Result<(), pumpkin_nbt::Error> {
+            writer.write_u8(pumpkin_nbt::COMPOUND_ID)?;
+            writer.write_string("")?;
+            writer.write_u8(pumpkin_nbt::INT_ID)?;
+            writer.write_string("DataVersion")?;
+            writer.write_i32(WORLD_DATA_VERSION)?;
+            writer.write_u8(pumpkin_nbt::INT_ARRAY_ID)?;
+            writer.write_string("Position")?;
+            writer.write_i32(2)?;
+            writer.write_i32(self.x)?;
+            writer.write_i32(self.z)?;
+            writer.write_u8(pumpkin_nbt::LIST_ID)?;
+            writer.write_string("Entities")?;
+            if records.is_empty() {
+                writer.write_u8(pumpkin_nbt::END_ID)?;
+                writer.write_i32(0)?;
+            } else {
+                writer.write_u8(pumpkin_nbt::COMPOUND_ID)?;
+                writer.write_i32(records.len() as i32)?;
+                for entity in records.iter() {
+                    pumpkin_nbt::tag::NbtTag::serialize_compound_list_element_ref(
+                        entity,
+                        &mut writer,
+                    )?;
+                }
+            }
+            writer.write_u8(pumpkin_nbt::END_ID)?;
+            Ok(())
+        })();
+        drop(records);
+        (out.into(), inspected)
     }
 }
 

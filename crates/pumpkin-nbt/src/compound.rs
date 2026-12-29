@@ -134,29 +134,38 @@ impl NbtCompound {
 
     /// Serializes the compound's entries followed by an end tag.
     pub fn serialize_content<W: NbtWriteHelper>(self, w: &mut W) -> Result<(), Error> {
+        self.serialize_content_ref(w)
+    }
+
+    /// Serializes the compound's entries by reference followed by an end tag.
+    pub fn serialize_content_ref<W: NbtWriteHelper>(&self, w: &mut W) -> Result<(), Error> {
         self.serialize_content_with(w, false)
     }
 
     /// `sorted` writes keys in byte order at every depth, so equal compounds give equal bytes.
     pub(crate) fn serialize_content_with<W: NbtWriteHelper>(
-        self,
+        &self,
         w: &mut W,
         sorted: bool,
     ) -> Result<(), Error> {
-        let mut entry = |name: &str, tag: NbtTag| -> Result<(), Error> {
+        let mut entry = |name: &str, tag: &NbtTag| -> Result<(), Error> {
             w.write_u8(tag.get_type_id())?;
             w.write_string(name)?;
             tag.serialize_data_with(w, sorted)
         };
         if sorted {
-            let mut tags: Vec<_> = self.child_tags.into_iter().collect();
-            tags.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let mut tags: Vec<(&str, &NbtTag)> = self
+                .child_tags
+                .iter()
+                .map(|(name, tag)| (name.as_ref(), tag))
+                .collect();
+            tags.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (name, tag) in tags {
-                entry(&name, tag)?;
+                entry(name, tag)?;
             }
         } else {
-            for (name, tag) in self.child_tags {
-                entry(&name, tag)?;
+            for (name, tag) in &self.child_tags {
+                entry(name, tag)?;
             }
         }
         w.write_u8(END_ID)?;
