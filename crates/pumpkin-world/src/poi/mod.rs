@@ -249,6 +249,17 @@ impl PoiRegion {
         self.type_counts.contains_key(poi_type)
     }
 
+    #[must_use]
+    pub fn has_chunk_entries(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        self.chunk_sections.contains_key(&(chunk_x, chunk_z))
+    }
+
+    fn chunk_section_positions(&self, chunk_x: i32, chunk_z: i32) -> Option<&[SectionPos]> {
+        self.chunk_sections
+            .get(&(chunk_x, chunk_z))
+            .map(Vec::as_slice)
+    }
+
     /// Visits every entry whose chunk lies inside `[min_chunk_x..=max_chunk_x]` and
     /// `[min_chunk_z..=max_chunk_z]` within this region, choosing between direct chunk lookup
     /// and populated-chunk iteration in `O(min(query_chunks, populated_chunks))`.
@@ -1296,6 +1307,12 @@ impl PoiStorage {
     }
 
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
+        if found.is_empty() {
+            let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
+            if region.section_entries(section).is_none() {
+                return;
+            }
+        }
         let (removed_entries, added_entries) = {
             let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
 
@@ -1359,6 +1376,43 @@ impl PoiStorage {
             self.count_entry_add(new_entry);
         }
         self.update_village_center(section);
+    }
+
+    /// Refreshes all POI sections in a chunk from the non-empty sections found during a chunk
+    /// scan, skipping empty chunks when no existing POI records exist in the chunk.
+    pub fn refresh_chunk_sections(
+        &mut self,
+        chunk_x: i32,
+        chunk_z: i32,
+        non_empty_sections: &[(i32, Vec<(BlockPos, PoiType)>)],
+    ) {
+        let rx = chunk_x >> 5;
+        let rz = chunk_z >> 5;
+        self.ensure_region_loaded(rx, rz);
+
+        let existing_sections: Vec<SectionPos> = self
+            .regions
+            .get(&(rx, rz))
+            .and_then(|region| region.chunk_section_positions(chunk_x, chunk_z))
+            .map(|sections| {
+                sections
+                    .iter()
+                    .copied()
+                    .filter(|section| {
+                        !non_empty_sections
+                            .iter()
+                            .any(|(section_y, _)| *section_y == section.y)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for section in existing_sections {
+            self.refresh_section(section, &[]);
+        }
+        for (section_y, found) in non_empty_sections {
+            self.refresh_section(SectionPos::new(chunk_x, *section_y, chunk_z), found);
+        }
     }
 
     /// Get all POI positions within a square radius (for portal search)
@@ -1611,5 +1665,40 @@ mod incremental_save_tests {
             closest_home,
             Some((BlockPos::new(4, 64, 4), "minecraft:home".to_string()))
         );
+    }
+
+    #[test]
+    fn refresh_chunk_sections_updates_and_clears_stale_sections() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut storage = PoiStorage::new(dir.path().to_path_buf());
+        let p1 = BlockPos::new(2, 65, 3);
+        let p2 = BlockPos::new(5, 82, 6);
+
+        // Refreshing an empty chunk with no existing POIs is a no-op.
+        storage.refresh_chunk_sections(0, 0, &[]);
+        assert_eq!(storage.total_poi_count(), 0);
+
+        storage.refresh_chunk_sections(
+            0,
+            0,
+            &[
+                (4, vec![(p1, PoiType::Home)]),
+                (5, vec![(p2, PoiType::NetherPortal)]),
+            ],
+        );
+        assert_eq!(storage.total_poi_count(), 2);
+        assert_eq!(storage.get_type(&p1), Some(PoiType::Home));
+        assert_eq!(storage.get_type(&p2), Some(PoiType::NetherPortal));
+
+        // Dropping section 5 from the scan clears its stale POI while keeping section 4.
+        storage.refresh_chunk_sections(0, 0, &[(4, vec![(p1, PoiType::Home)])]);
+        assert_eq!(storage.total_poi_count(), 1);
+        assert_eq!(storage.get_type(&p1), Some(PoiType::Home));
+        assert_eq!(storage.get_type(&p2), None);
+
+        // Clearing the whole chunk removes all remaining POIs.
+        storage.refresh_chunk_sections(0, 0, &[]);
+        assert_eq!(storage.total_poi_count(), 0);
+        assert_eq!(storage.get_type(&p1), None);
     }
 }

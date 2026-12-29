@@ -13,7 +13,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::BiomeZoom;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
-use pumpkin_world::chunk::palette::NetworkPalette;
+use pumpkin_world::chunk::palette::NetworkPaletteEntries;
 use std::io::Write;
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
@@ -131,78 +131,86 @@ pub(crate) fn write_chunk_data_with_shapes(
                 blocks_and_biomes_buf.write_i16_be(liquid_count)?;
             }
 
-            let block_network = block_palette.convert_network();
-            blocks_and_biomes_buf.write_u8(block_network.bits_per_entry)?;
+            let mut block_storage_len = 0i32;
+            block_palette.visit_network(
+                &mut blocks_and_biomes_buf,
+                |buf, bits_per_entry, palette, word_count| {
+                    buf.write_u8(bits_per_entry)?;
+                    match palette {
+                        NetworkPaletteEntries::Single(state) => {
+                            buf.write_var_int(&state.vanilla_view().as_u16().into())?;
+                        }
+                        NetworkPaletteEntries::Indirect(entries) => {
+                            buf.write_var_int(&entries.len().try_into().map_err(|_| {
+                                WritingError::Message(format!(
+                                    "{} is not representable as a VarInt!",
+                                    entries.len()
+                                ))
+                            })?)?;
+                            for &(state, _) in entries {
+                                buf.write_var_int(&state.vanilla_view().as_u16().into())?;
+                            }
+                        }
+                        NetworkPaletteEntries::Direct => {}
+                    }
+                    block_storage_len = word_count as i32;
+                    if version <= JavaMinecraftVersion::V_1_21_4 {
+                        buf.write_var_int(&VarInt(block_storage_len))?;
+                    }
+                    Ok(())
+                },
+                NetworkWriteExt::write_i64_be,
+            )?;
 
-            match block_network.palette {
-                NetworkPalette::Single(registry_id) => {
-                    blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
-                }
-                NetworkPalette::Indirect(palette) => {
-                    blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
-                        |_| {
+            let mut biome_storage_len = 0i32;
+            let write_biome_header = |buf: &mut Vec<u8>,
+                                      bits_per_entry: u8,
+                                      palette: NetworkPaletteEntries<'_, u8>,
+                                      word_count: usize,
+                                      storage_len: &mut i32|
+             -> Result<(), WritingError> {
+                buf.write_u8(bits_per_entry)?;
+                match palette {
+                    NetworkPaletteEntries::Single(registry_id) => {
+                        buf.write_var_int(&registry_id.into())?;
+                    }
+                    NetworkPaletteEntries::Indirect(entries) => {
+                        buf.write_var_int(&entries.len().try_into().map_err(|_| {
                             WritingError::Message(format!(
                                 "{} is not representable as a VarInt!",
-                                palette.len()
+                                entries.len()
                             ))
-                        },
-                    )?)?;
-                    for registry_id in palette {
-                        blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
+                        })?)?;
+                        for &(registry_id, _) in entries {
+                            buf.write_var_int(&registry_id.into())?;
+                        }
                     }
+                    NetworkPaletteEntries::Direct => {}
                 }
-                NetworkPalette::Direct => {}
-            }
-
-            if version <= JavaMinecraftVersion::V_1_21_4 {
-                blocks_and_biomes_buf.write_list(&block_network.packed_data, |buf, &packed| {
-                    buf.write_i64_be(packed)
-                })?;
-            } else {
-                for packed in &block_network.packed_data {
-                    blocks_and_biomes_buf.write_i64_be(*packed)?;
+                *storage_len = word_count as i32;
+                if version <= JavaMinecraftVersion::V_1_21_4 {
+                    buf.write_var_int(&VarInt(*storage_len))?;
                 }
-            }
-
-            let biome_network = match &biomes {
-                BiomeSource::Zoomed(sections) => sections[section_index].convert_network(),
-                BiomeSource::Raw(sections) => sections[section_index].convert_network(),
+                Ok(())
             };
-            blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
-
-            match biome_network.palette {
-                NetworkPalette::Single(registry_id) => {
-                    blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
-                }
-                NetworkPalette::Indirect(palette) => {
-                    blocks_and_biomes_buf.write_var_int(&palette.len().try_into().map_err(
-                        |_| {
-                            WritingError::Message(format!(
-                                "{} is not representable as a VarInt!",
-                                palette.len()
-                            ))
-                        },
-                    )?)?;
-                    for registry_id in palette {
-                        blocks_and_biomes_buf.write_var_int(&registry_id.into())?;
-                    }
-                }
-                NetworkPalette::Direct => {}
-            }
-
-            if version <= JavaMinecraftVersion::V_1_21_4 {
-                blocks_and_biomes_buf.write_list(&biome_network.packed_data, |buf, &packed| {
-                    buf.write_i64_be(packed)
-                })?;
-            } else {
-                for packed in &biome_network.packed_data {
-                    blocks_and_biomes_buf.write_i64_be(*packed)?;
-                }
+            match &biomes {
+                BiomeSource::Zoomed(sections) => sections[section_index].visit_network(
+                    &mut blocks_and_biomes_buf,
+                    |buf, bits, palette, word_count| {
+                        write_biome_header(buf, bits, palette, word_count, &mut biome_storage_len)
+                    },
+                    NetworkWriteExt::write_i64_be,
+                )?,
+                BiomeSource::Raw(sections) => sections[section_index].visit_network(
+                    &mut blocks_and_biomes_buf,
+                    |buf, bits, palette, word_count| {
+                        write_biome_header(buf, bits, palette, word_count, &mut biome_storage_len)
+                    },
+                    NetworkWriteExt::write_i64_be,
+                )?,
             }
 
             if version == JavaMinecraftVersion::V_1_21_5 {
-                let block_storage_len = block_network.packed_data.len() as i32;
-                let biome_storage_len = biome_network.packed_data.len() as i32;
                 zero_bytes_count += VarInt(block_storage_len).written_size()
                     + VarInt(biome_storage_len).written_size();
             }

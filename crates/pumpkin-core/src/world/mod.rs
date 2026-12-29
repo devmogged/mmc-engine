@@ -2503,14 +2503,20 @@ impl World {
         }
         let scanned: Vec<_> = chunks
             .iter()
-            .flat_map(|chunk| poi_scan::collect_chunk_sections(chunk))
+            .map(|chunk| {
+                (
+                    chunk.x,
+                    chunk.z,
+                    poi_scan::collect_non_empty_chunk_sections(chunk),
+                )
+            })
             .collect();
         let mut storage = self
             .portal_poi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (section, found) in scanned {
-            storage.refresh_section(section, &found);
+        for (chunk_x, chunk_z, non_empty_sections) in scanned {
+            storage.refresh_chunk_sections(chunk_x, chunk_z, &non_empty_sections);
         }
     }
 

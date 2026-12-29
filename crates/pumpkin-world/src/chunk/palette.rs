@@ -8,9 +8,49 @@ use pumpkin_data::{
     fluid::Fluid,
 };
 use pumpkin_util::encompassing_bits;
+use rustc_hash::FxHashMap;
 use tracing::warn;
 
 use super::format::{ChunkSectionBiomes, ChunkSectionBlockStates};
+
+const EXPAND_1_TO_4: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let mut out = 0u32;
+        let mut i = 0usize;
+        while i < 8 {
+            out |= (((b >> i) & 1) as u32) << (i * 4);
+            i += 1;
+        }
+        table[b] = out;
+        b += 1;
+    }
+    table
+};
+
+const EXPAND_2_TO_4: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let mut out = 0u16;
+        let mut i = 0usize;
+        while i < 4 {
+            out |= (((b >> (i * 2)) & 0x03) as u16) << (i * 4);
+            i += 1;
+        }
+        table[b] = out;
+        b += 1;
+    }
+    table
+};
+
+/// Borrowed palette header passed to streaming network encoders.
+pub enum NetworkPaletteEntries<'a, V> {
+    Single(V),
+    Indirect(&'a [(V, u16)]),
+    Direct,
+}
 
 fn bedrock_palette_bits(palette_len: usize) -> u8 {
     match encompassing_bits(palette_len) {
@@ -899,27 +939,150 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }
     }
 
-    fn pack_by_index(
+    fn visit_packed_by_index<W, E>(
+        writer: &mut W,
         bits_per_entry: u8,
         blocks_per_i64: usize,
-        mut index_at: impl FnMut(usize) -> u8,
-    ) -> Box<[i64]> {
+        mut index_at: impl FnMut(usize) -> u64,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
         let n_longs = Self::VOLUME.div_ceil(blocks_per_i64);
-        let mut longs = Vec::with_capacity(n_longs);
         let mut idx = 0usize;
         for _ in 0..n_longs {
-            let mut acc = 0i64;
+            let mut acc = 0u64;
             for slot in 0..blocks_per_i64 {
                 if idx >= Self::VOLUME {
                     break;
                 }
-                let key_index = u64::from(index_at(idx));
-                acc |= (key_index << (u64::from(bits_per_entry) * slot as u64)) as i64;
+                let key_index = index_at(idx);
+                debug_assert!((1u64 << bits_per_entry) > key_index);
+                acc |= key_index << (u64::from(bits_per_entry) * slot as u64);
                 idx += 1;
             }
-            longs.push(acc);
+            on_word(writer, acc as i64)?;
         }
-        longs.into_boxed_slice()
+        Ok(())
+    }
+
+    fn visit_packed_slice<W, E, T: Copy>(
+        writer: &mut W,
+        slice: &[T],
+        bits_per_entry: u8,
+        blocks_per_i64: usize,
+        mut map: impl FnMut(T) -> u64,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for chunk in slice.chunks(blocks_per_i64) {
+            let mut acc = 0u64;
+            for (slot, &val) in chunk.iter().enumerate() {
+                let key_index = map(val);
+                debug_assert!((1u64 << bits_per_entry) > key_index);
+                acc |= key_index << (u64::from(bits_per_entry) * slot as u64);
+            }
+            on_word(writer, acc as i64)?;
+        }
+        Ok(())
+    }
+
+    fn visit_le_u64_words<W, E>(
+        writer: &mut W,
+        bytes: &[u8],
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for chunk in bytes.as_chunks::<8>().0 {
+            on_word(writer, u64::from_le_bytes(*chunk) as i64)?;
+        }
+        Ok(())
+    }
+
+    fn visit_non_dense_packed_words<W, E>(
+        writer: &mut W,
+        storage: &PaletteStorage<V, DIM>,
+        bits_per_entry: u8,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let blocks_per_i64 = (64 / bits_per_entry) as usize;
+        match storage {
+            PaletteStorage::Indexed(indices) => {
+                let flat = indices.as_flattened().as_flattened();
+                Self::visit_packed_slice(
+                    writer,
+                    flat,
+                    bits_per_entry,
+                    blocks_per_i64,
+                    u64::from,
+                    on_word,
+                )
+            }
+            PaletteStorage::Packed1(bits) => {
+                if bits_per_entry == 1 && bits.len().is_multiple_of(8) {
+                    Self::visit_le_u64_words(writer, bits, on_word)
+                } else if bits_per_entry == 4 && bits.len().is_multiple_of(2) {
+                    for &[b0, b1] in bits.as_chunks::<2>().0 {
+                        let word = u64::from(EXPAND_1_TO_4[usize::from(b0)])
+                            | (u64::from(EXPAND_1_TO_4[usize::from(b1)]) << 32);
+                        on_word(writer, word as i64)?;
+                    }
+                    Ok(())
+                } else {
+                    Self::visit_packed_by_index(
+                        writer,
+                        bits_per_entry,
+                        blocks_per_i64,
+                        |i| u64::from(HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i)),
+                        on_word,
+                    )
+                }
+            }
+            PaletteStorage::Packed2(crumbs) => {
+                if bits_per_entry == 2 && crumbs.len().is_multiple_of(8) {
+                    Self::visit_le_u64_words(writer, crumbs, on_word)
+                } else if bits_per_entry == 4 && crumbs.len().is_multiple_of(4) {
+                    for &[b0, b1, b2, b3] in crumbs.as_chunks::<4>().0 {
+                        let word = u64::from(EXPAND_2_TO_4[usize::from(b0)])
+                            | (u64::from(EXPAND_2_TO_4[usize::from(b1)]) << 16)
+                            | (u64::from(EXPAND_2_TO_4[usize::from(b2)]) << 32)
+                            | (u64::from(EXPAND_2_TO_4[usize::from(b3)]) << 48);
+                        on_word(writer, word as i64)?;
+                    }
+                    Ok(())
+                } else {
+                    Self::visit_packed_by_index(
+                        writer,
+                        bits_per_entry,
+                        blocks_per_i64,
+                        |i| u64::from(HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i)),
+                        on_word,
+                    )
+                }
+            }
+            PaletteStorage::Packed4(nibbles) => {
+                if bits_per_entry == 4 && nibbles.len().is_multiple_of(8) {
+                    Self::visit_le_u64_words(writer, nibbles, on_word)
+                } else {
+                    Self::visit_packed_by_index(
+                        writer,
+                        bits_per_entry,
+                        blocks_per_i64,
+                        |i| u64::from(HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i)),
+                        on_word,
+                    )
+                }
+            }
+            PaletteStorage::Layered(layered) => {
+                let mut flat = [0u8; 4096];
+                super::layered_palette::decode(layered, &mut flat);
+                Self::visit_packed_slice(
+                    writer,
+                    &flat[..Self::VOLUME],
+                    bits_per_entry,
+                    blocks_per_i64,
+                    u64::from,
+                    on_word,
+                )
+            }
+            PaletteStorage::Dense(_) => Ok(()),
+        }
     }
 
     pub fn to_palette_and_packed_data(&self, bits_per_entry: u8) -> (Box<[V]>, Box<[i64]>) {
@@ -929,69 +1092,64 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                 debug_assert!(bits_per_entry >= encompassing_bits(data.entries.len()));
                 debug_assert!(bits_per_entry <= 15);
 
-                // Don't use HashMap's here, because its slow
-                let blocks_per_i64 = 64 / bits_per_entry;
-
-                let packed_indices: Box<[i64]> = match &data.storage {
-                    PaletteStorage::Dense(cube) => cube
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key)| {
-                                let key_index = data
-                                    .entries
-                                    .iter()
-                                    .position(|&(x, _)| x == *key)
-                                    .unwrap_or(0);
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
-                    PaletteStorage::Indexed(indices) => indices
-                        .as_flattened()
-                        .as_flattened()
-                        .chunks(blocks_per_i64 as usize)
-                        .map(|chunk| {
-                            chunk.iter().enumerate().fold(0, |acc, (index, key_index)| {
-                                let key_index = *key_index as usize;
-                                debug_assert!((1 << bits_per_entry) > key_index);
-
-                                let packed_offset_index =
-                                    (key_index as u64) << (bits_per_entry as u64 * index as u64);
-                                acc | packed_offset_index as i64
-                            })
-                        })
-                        .collect(),
-                    PaletteStorage::Packed1(bits) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed1(bits, i)
-                        })
+                let blocks_per_i64 = (64 / bits_per_entry) as usize;
+                let n_longs = Self::VOLUME.div_ceil(blocks_per_i64);
+                let mut packed_indices = Vec::with_capacity(n_longs);
+                let Ok(()) = match &data.storage {
+                    PaletteStorage::Dense(cube) => {
+                        let flat = cube.as_flattened().as_flattened();
+                        if data.entries.len() <= 16 {
+                            Self::visit_packed_slice::<_, std::convert::Infallible, _>(
+                                &mut packed_indices,
+                                flat,
+                                bits_per_entry,
+                                blocks_per_i64,
+                                |key| {
+                                    data.entries
+                                        .iter()
+                                        .position(|&(x, _)| x == key)
+                                        .unwrap_or(0) as u64
+                                },
+                                |out, word| {
+                                    out.push(word);
+                                    Ok(())
+                                },
+                            )
+                        } else {
+                            let mut map: FxHashMap<V, u16> = FxHashMap::with_capacity_and_hasher(
+                                data.entries.len(),
+                                default_fx(),
+                            );
+                            for (idx, &(v, _)) in data.entries.iter().enumerate() {
+                                map.insert(v, idx as u16);
+                            }
+                            Self::visit_packed_slice::<_, std::convert::Infallible, _>(
+                                &mut packed_indices,
+                                flat,
+                                bits_per_entry,
+                                blocks_per_i64,
+                                |key| u64::from(map.get(&key).copied().unwrap_or(0)),
+                                |out, word| {
+                                    out.push(word);
+                                    Ok(())
+                                },
+                            )
+                        }
                     }
-                    PaletteStorage::Packed2(crumbs) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed2(crumbs, i)
-                        })
-                    }
-                    PaletteStorage::Packed4(nibbles) => {
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| {
-                            HeterogeneousPaletteData::<V, DIM>::get_packed4(nibbles, i)
-                        })
-                    }
-                    PaletteStorage::Layered(layered) => {
-                        let mut flat = [0u8; 4096];
-                        super::layered_palette::decode(layered, &mut flat);
-                        Self::pack_by_index(bits_per_entry, blocks_per_i64 as usize, |i| flat[i])
-                    }
+                    other => Self::visit_non_dense_packed_words::<_, std::convert::Infallible>(
+                        &mut packed_indices,
+                        other,
+                        bits_per_entry,
+                        |out, word| {
+                            out.push(word);
+                            Ok(())
+                        },
+                    ),
                 };
 
                 (
                     data.entries.iter().map(|&(v, _)| v).collect(),
-                    packed_indices,
+                    packed_indices.into_boxed_slice(),
                 )
             }
         }
@@ -1338,54 +1496,117 @@ impl<V: Default + Hash + Eq + Copy, const DIM: usize> Default for PalettedContai
 }
 
 impl BiomePalette {
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+    /// Streams the network palette header and packed 64-bit words without allocating intermediate
+    /// palette or word buffers.
+    pub fn visit_network<W, E>(
+        &self,
+        writer: &mut W,
+        on_header: impl FnOnce(&mut W, u8, NetworkPaletteEntries<'_, u8>, usize) -> Result<(), E>,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(*registry_id),
-                packed_data: Box::new([]),
-            },
+            Self::Homogeneous(registry_id) => {
+                on_header(writer, 0, NetworkPaletteEntries::Single(*registry_id), 0)
+            }
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.entries.len());
                 if raw_bits_per_entry > BIOME_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = crate::biome::custom::direct_bits();
-                    let values_per_i64 = 64 / bits_per_entry;
-                    let mut packed_data =
-                        Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
-                    let mut current_idx = 0;
-                    while current_idx < Self::VOLUME {
-                        let mut acc = 0u64;
-                        for i in 0..values_per_i64 as usize {
-                            if current_idx + i < Self::VOLUME {
-                                let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
-                                let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
-                                let x = (current_idx + i) % Self::SIZE;
-                                let value = data.get(x, y, z);
-                                debug_assert!((1u16 << bits_per_entry) > u16::from(value));
-                                acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
-                            }
-                        }
-                        packed_data.push(acc as i64);
-                        current_idx += values_per_i64 as usize;
-                    }
-
-                    NetworkSerialization {
+                    let values_per_i64 = (64 / bits_per_entry) as usize;
+                    let word_count = Self::VOLUME.div_ceil(values_per_i64);
+                    on_header(
+                        writer,
                         bits_per_entry,
-                        palette: NetworkPalette::Direct,
-                        packed_data: packed_data.into_boxed_slice(),
+                        NetworkPaletteEntries::Direct,
+                        word_count,
+                    )?;
+                    if let PaletteStorage::Dense(cube) = &data.storage {
+                        let flat = cube.as_flattened().as_flattened();
+                        Self::visit_packed_slice(
+                            writer,
+                            flat,
+                            bits_per_entry,
+                            values_per_i64,
+                            u64::from,
+                            on_word,
+                        )
+                    } else {
+                        Self::visit_packed_by_index(
+                            writer,
+                            bits_per_entry,
+                            values_per_i64,
+                            |idx| {
+                                let y = idx / (Self::SIZE * Self::SIZE);
+                                let z = (idx / Self::SIZE) % Self::SIZE;
+                                let x = idx % Self::SIZE;
+                                u64::from(data.get(x, y, z))
+                            },
+                            on_word,
+                        )
                     }
                 } else {
                     let bits_per_entry = raw_bits_per_entry.max(BIOME_NETWORK_MIN_MAP_BITS);
-                    let (palette, packed) = self.to_palette_and_packed_data(bits_per_entry);
-
-                    NetworkSerialization {
+                    let blocks_per_i64 = (64 / bits_per_entry) as usize;
+                    let word_count = Self::VOLUME.div_ceil(blocks_per_i64);
+                    on_header(
+                        writer,
                         bits_per_entry,
-                        palette: NetworkPalette::Indirect(palette),
-                        packed_data: packed,
+                        NetworkPaletteEntries::Indirect(&data.entries),
+                        word_count,
+                    )?;
+                    if let PaletteStorage::Dense(cube) = &data.storage {
+                        let mut lookup = [0u8; 256];
+                        for (idx, &(biome, _)) in data.entries.iter().enumerate() {
+                            lookup[usize::from(biome)] = idx as u8;
+                        }
+                        let flat = cube.as_flattened().as_flattened();
+                        Self::visit_packed_slice(
+                            writer,
+                            flat,
+                            bits_per_entry,
+                            blocks_per_i64,
+                            |biome| u64::from(lookup[usize::from(biome)]),
+                            &mut on_word,
+                        )
+                    } else {
+                        Self::visit_non_dense_packed_words(
+                            writer,
+                            &data.storage,
+                            bits_per_entry,
+                            on_word,
+                        )
                     }
                 }
             }
+        }
+    }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        let mut state = (0u8, NetworkPalette::Direct, Vec::new());
+        let Ok(()) = self.visit_network::<_, std::convert::Infallible>(
+            &mut state,
+            |state, bits, header, word_count| {
+                state.0 = bits;
+                state.1 = match header {
+                    NetworkPaletteEntries::Single(v) => NetworkPalette::Single(v),
+                    NetworkPaletteEntries::Indirect(entries) => {
+                        NetworkPalette::Indirect(entries.iter().map(|&(v, _)| v).collect())
+                    }
+                    NetworkPaletteEntries::Direct => NetworkPalette::Direct,
+                };
+                state.2.reserve_exact(word_count);
+                Ok(())
+            },
+            |state, word| {
+                state.2.push(word);
+                Ok(())
+            },
+        );
+        NetworkSerialization {
+            bits_per_entry: state.0,
+            palette: state.1,
+            packed_data: state.2.into_boxed_slice(),
         }
     }
 
@@ -1557,30 +1778,124 @@ impl BlockPalette {
         }
     }
 
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u16> {
+    fn visit_dense_indirect_words<W, E>(
+        writer: &mut W,
+        entries: &[(BlockStateId, u16)],
+        flat: &[BlockStateId],
+        bits_per_entry: u8,
+        blocks_per_i64: usize,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if entries.len() <= 256 && entries.iter().all(|&(s, _)| s.as_u32() != u32::MAX) {
+            // Open-addressed 512-slot stack table keeps load factor <= 0.5 with zero heap
+            // allocation.
+            let mut table = [(u32::MAX, 0u8); 512];
+            for (idx, &(state, _)) in entries.iter().enumerate() {
+                let key = state.as_u32();
+                let mut slot = ((key.wrapping_mul(0x9E37_79B1)) >> 23) as usize;
+                while table[slot].0 != u32::MAX {
+                    slot = (slot + 1) & 511;
+                }
+                table[slot] = (key, idx as u8);
+            }
+            Self::visit_packed_slice(
+                writer,
+                flat,
+                bits_per_entry,
+                blocks_per_i64,
+                |state| {
+                    let key = state.as_u32();
+                    let mut slot = ((key.wrapping_mul(0x9E37_79B1)) >> 23) as usize;
+                    loop {
+                        let (k, v) = table[slot];
+                        if k == key {
+                            return u64::from(v);
+                        }
+                        if k == u32::MAX {
+                            return 0;
+                        }
+                        slot = (slot + 1) & 511;
+                    }
+                },
+                &mut on_word,
+            )
+        } else {
+            let mut map: FxHashMap<BlockStateId, u16> =
+                FxHashMap::with_capacity_and_hasher(entries.len(), default_fx());
+            for (idx, &(v, _)) in entries.iter().enumerate() {
+                map.insert(v, idx as u16);
+            }
+            Self::visit_packed_slice(
+                writer,
+                flat,
+                bits_per_entry,
+                blocks_per_i64,
+                |state| u64::from(map.get(&state).copied().unwrap_or(0)),
+                &mut on_word,
+            )
+        }
+    }
+
+    /// Streams the network palette header and packed 64-bit words without allocating intermediate
+    /// palette or word buffers.
+    pub fn visit_network<W, E>(
+        &self,
+        writer: &mut W,
+        on_header: impl FnOnce(
+            &mut W,
+            u8,
+            NetworkPaletteEntries<'_, BlockStateId>,
+            usize,
+        ) -> Result<(), E>,
+        on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(registry_id.vanilla_view().as_u16()),
-                packed_data: Box::new([]),
-            },
+            Self::Homogeneous(registry_id) => {
+                on_header(writer, 0, NetworkPaletteEntries::Single(*registry_id), 0)
+            }
             Self::Heterogeneous(data) => {
                 let raw_bits_per_entry = encompassing_bits(data.entries.len());
                 if raw_bits_per_entry > BLOCK_NETWORK_MAX_MAP_BITS {
                     let bits_per_entry = BLOCK_NETWORK_MAX_BITS;
-                    let values_per_i64 = 64 / bits_per_entry;
-                    let mut packed_data =
-                        Vec::with_capacity(Self::VOLUME.div_ceil(values_per_i64 as usize));
+                    let values_per_i64 = (64 / bits_per_entry) as usize;
+                    let word_count = Self::VOLUME.div_ceil(values_per_i64);
+                    on_header(
+                        writer,
+                        bits_per_entry,
+                        NetworkPaletteEntries::Direct,
+                        word_count,
+                    )?;
                     let translate = data.entries.iter().any(|&(id, _)| id != id.vanilla_view());
-                    let mut current_idx = 0;
-                    while current_idx < Self::VOLUME {
-                        let mut acc = 0u64;
-                        for i in 0..values_per_i64 as usize {
-                            if current_idx + i < Self::VOLUME {
-                                let y = (current_idx + i) / (Self::SIZE * Self::SIZE);
-                                let z = ((current_idx + i) / Self::SIZE) % Self::SIZE;
-                                let x = (current_idx + i) % Self::SIZE;
+                    if let PaletteStorage::Dense(cube) = &data.storage {
+                        let flat = cube.as_flattened().as_flattened();
+                        if translate {
+                            Self::visit_packed_slice(
+                                writer,
+                                flat,
+                                bits_per_entry,
+                                values_per_i64,
+                                |state| u64::from(state.vanilla_view().as_u16()),
+                                on_word,
+                            )
+                        } else {
+                            Self::visit_packed_slice(
+                                writer,
+                                flat,
+                                bits_per_entry,
+                                values_per_i64,
+                                |state| u64::from(state.as_u16()),
+                                on_word,
+                            )
+                        }
+                    } else {
+                        Self::visit_packed_by_index(
+                            writer,
+                            bits_per_entry,
+                            values_per_i64,
+                            |idx| {
+                                let y = idx / (Self::SIZE * Self::SIZE);
+                                let z = (idx / Self::SIZE) % Self::SIZE;
+                                let x = idx % Self::SIZE;
                                 let state = data.get(x, y, z);
                                 let value = if translate {
                                     state.vanilla_view()
@@ -1588,32 +1903,74 @@ impl BlockPalette {
                                     state
                                 }
                                 .as_u16();
-                                debug_assert!((1u32 << bits_per_entry) > u32::from(value));
-                                acc |= (value as u64) << (bits_per_entry as u64 * i as u64);
-                            }
-                        }
-                        packed_data.push(acc as i64);
-                        current_idx += values_per_i64 as usize;
-                    }
-
-                    NetworkSerialization {
-                        bits_per_entry,
-                        palette: NetworkPalette::Direct,
-                        packed_data: packed_data.into_boxed_slice(),
+                                u64::from(value)
+                            },
+                            on_word,
+                        )
                     }
                 } else {
                     let bits_per_entry = raw_bits_per_entry.max(BLOCK_NETWORK_MIN_MAP_BITS);
-                    let (palette, packed) = self.to_palette_and_packed_data(bits_per_entry);
-
-                    NetworkSerialization {
+                    let blocks_per_i64 = (64 / bits_per_entry) as usize;
+                    let word_count = Self::VOLUME.div_ceil(blocks_per_i64);
+                    on_header(
+                        writer,
                         bits_per_entry,
-                        palette: NetworkPalette::Indirect(
-                            palette.iter().map(|v| v.vanilla_view().as_u16()).collect(),
-                        ),
-                        packed_data: packed,
+                        NetworkPaletteEntries::Indirect(&data.entries),
+                        word_count,
+                    )?;
+                    if let PaletteStorage::Dense(cube) = &data.storage {
+                        Self::visit_dense_indirect_words(
+                            writer,
+                            &data.entries,
+                            cube.as_flattened().as_flattened(),
+                            bits_per_entry,
+                            blocks_per_i64,
+                            on_word,
+                        )
+                    } else {
+                        Self::visit_non_dense_packed_words(
+                            writer,
+                            &data.storage,
+                            bits_per_entry,
+                            on_word,
+                        )
                     }
                 }
             }
+        }
+    }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u16> {
+        let mut state = (0u8, NetworkPalette::Direct, Vec::new());
+        let Ok(()) = self.visit_network::<_, std::convert::Infallible>(
+            &mut state,
+            |state, bits, header, word_count| {
+                state.0 = bits;
+                state.1 = match header {
+                    NetworkPaletteEntries::Single(v) => {
+                        NetworkPalette::Single(v.vanilla_view().as_u16())
+                    }
+                    NetworkPaletteEntries::Indirect(entries) => NetworkPalette::Indirect(
+                        entries
+                            .iter()
+                            .map(|&(v, _)| v.vanilla_view().as_u16())
+                            .collect(),
+                    ),
+                    NetworkPaletteEntries::Direct => NetworkPalette::Direct,
+                };
+                state.2.reserve_exact(word_count);
+                Ok(())
+            },
+            |state, word| {
+                state.2.push(word);
+                Ok(())
+            },
+        );
+        NetworkSerialization {
+            bits_per_entry: state.0,
+            palette: state.1,
+            packed_data: state.2.into_boxed_slice(),
         }
     }
 
@@ -2390,38 +2747,87 @@ const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
-    #[must_use]
-    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+    /// Streams the network palette header and packed 64-bit words without allocating intermediate
+    /// palette or word buffers.
+    pub fn visit_network<W, E>(
+        &self,
+        writer: &mut W,
+        on_header: impl FnOnce(&mut W, u8, NetworkPaletteEntries<'_, u8>, usize) -> Result<(), E>,
+        mut on_word: impl FnMut(&mut W, i64) -> Result<(), E>,
+    ) -> Result<(), E> {
         match self {
-            Self::Homogeneous(registry_id) => NetworkSerialization {
-                bits_per_entry: 0,
-                palette: NetworkPalette::Single(*registry_id),
-                packed_data: Box::new([]),
-            },
+            Self::Homogeneous(registry_id) => {
+                on_header(writer, 0, NetworkPaletteEntries::Single(*registry_id), 0)
+            }
             Self::Heterogeneous(data) => {
                 let bits_per_entry = encompassing_bits(data.entries.len());
-                let (palette, packed_data) = if let PaletteStorage::Dense(cube) = &data.storage {
+                let blocks_per_i64 = (64 / bits_per_entry) as usize;
+                let word_count = Self::VOLUME.div_ceil(blocks_per_i64);
+                on_header(
+                    writer,
+                    bits_per_entry,
+                    NetworkPaletteEntries::Indirect(&data.entries),
+                    word_count,
+                )?;
+                if let PaletteStorage::Dense(cube) = &data.storage {
                     let mut lookup = [0u8; 256];
                     for (idx, &(biome, _)) in data.entries.iter().enumerate() {
                         lookup[usize::from(biome)] = idx as u8;
                     }
                     let flat = cube.as_flattened().as_flattened();
-                    let packed =
-                        Self::pack_by_index(bits_per_entry, (64 / bits_per_entry) as usize, |i| {
-                            lookup[usize::from(flat[i])]
-                        });
-                    (data.entries.iter().map(|&(v, _)| v).collect(), packed)
+                    Self::visit_packed_slice(
+                        writer,
+                        flat,
+                        bits_per_entry,
+                        blocks_per_i64,
+                        |biome| u64::from(lookup[usize::from(biome)]),
+                        &mut on_word,
+                    )
                 } else {
-                    self.to_palette_and_packed_data(bits_per_entry)
-                };
-                NetworkSerialization {
-                    bits_per_entry,
-                    palette: NetworkPalette::Indirect(palette),
-                    packed_data,
+                    Self::visit_non_dense_packed_words(
+                        writer,
+                        &data.storage,
+                        bits_per_entry,
+                        on_word,
+                    )
                 }
             }
         }
     }
+
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        let mut state = (0u8, NetworkPalette::Direct, Vec::new());
+        let Ok(()) = self.visit_network::<_, std::convert::Infallible>(
+            &mut state,
+            |state, bits, header, word_count| {
+                state.0 = bits;
+                state.1 = match header {
+                    NetworkPaletteEntries::Single(v) => NetworkPalette::Single(v),
+                    NetworkPaletteEntries::Indirect(entries) => {
+                        NetworkPalette::Indirect(entries.iter().map(|&(v, _)| v).collect())
+                    }
+                    NetworkPaletteEntries::Direct => NetworkPalette::Direct,
+                };
+                state.2.reserve_exact(word_count);
+                Ok(())
+            },
+            |state, word| {
+                state.2.push(word);
+                Ok(())
+            },
+        );
+        NetworkSerialization {
+            bits_per_entry: state.0,
+            palette: state.1,
+            packed_data: state.2.into_boxed_slice(),
+        }
+    }
+}
+
+#[inline]
+const fn default_fx() -> rustc_hash::FxBuildHasher {
+    rustc_hash::FxBuildHasher
 }
 
 #[cfg(test)]
@@ -2447,6 +2853,80 @@ mod section_biome_tests {
             let loaded = BiomePalette::from_disk_nbt(saved);
             for (x, y, z) in [(0, 0, 0), (3, 1, 2), (1, 3, 3)] {
                 assert_eq!(loaded.get(x, y, z), cells.get(x, y, z));
+            }
+        }
+    }
+
+    #[test]
+    fn network_packing_fast_paths_round_trip_every_block_and_biome() {
+        use super::BlockPalette;
+        use pumpkin_data::BlockStateId;
+
+        for distinct in [1usize, 2, 3, 4, 9, 16, 40, 200, 300] {
+            let palette = BlockPalette::from_fn(|x, y, z| {
+                let idx = (y * 256 + z * 16 + x) % distinct;
+                BlockStateId::new(idx as u16).unwrap_or(BlockStateId::AIR)
+            });
+            let net = palette.convert_network();
+            let mask = if net.bits_per_entry == 0 {
+                0
+            } else {
+                (1u64 << net.bits_per_entry) - 1
+            };
+            let per_word = 64u8.checked_div(net.bits_per_entry).unwrap_or(0) as usize;
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let linear = y * 256 + z * 16 + x;
+                        let actual = match &net.palette {
+                            NetworkPalette::Single(v) => *v,
+                            NetworkPalette::Indirect(entries) => {
+                                let word = net.packed_data[linear / per_word] as u64;
+                                let idx = ((word
+                                    >> ((linear % per_word) * net.bits_per_entry as usize))
+                                    & mask) as usize;
+                                entries[idx]
+                            }
+                            NetworkPalette::Direct => {
+                                let word = net.packed_data[linear / per_word] as u64;
+                                ((word >> ((linear % per_word) * net.bits_per_entry as usize))
+                                    & mask) as u16
+                            }
+                        };
+                        assert_eq!(actual, palette.get(x, y, z).vanilla_view().as_u16());
+                    }
+                }
+            }
+        }
+
+        for distinct in [1usize, 2, 4, 9, 32] {
+            let section =
+                SectionBiomePalette::from_fn(|x, y, z| ((y * 256 + z * 16 + x) % distinct) as u8);
+            let net = section.convert_network();
+            let mask = if net.bits_per_entry == 0 {
+                0
+            } else {
+                (1u64 << net.bits_per_entry) - 1
+            };
+            let per_word = 64u8.checked_div(net.bits_per_entry).unwrap_or(0) as usize;
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let linear = y * 256 + z * 16 + x;
+                        let actual = match &net.palette {
+                            NetworkPalette::Single(v) => *v,
+                            NetworkPalette::Indirect(entries) => {
+                                let word = net.packed_data[linear / per_word] as u64;
+                                let idx = ((word
+                                    >> ((linear % per_word) * net.bits_per_entry as usize))
+                                    & mask) as usize;
+                                entries[idx]
+                            }
+                            NetworkPalette::Direct => 0,
+                        };
+                        assert_eq!(actual, section.get(x, y, z));
+                    }
+                }
             }
         }
     }
