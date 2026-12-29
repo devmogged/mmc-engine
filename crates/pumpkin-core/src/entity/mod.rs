@@ -1986,6 +1986,13 @@ pub fn can_have_a_leash_attached_to(leashee: &dyn EntityBase, holder: &dyn Entit
         && leashee.get_mob().is_none_or(mob::Mob::can_be_leashed)
 }
 
+/// Whether `ty` is a non-player `LivingEntity` type (`Mob`, `ArmorStand`, or `Mannequin`).
+#[inline]
+#[must_use]
+pub(crate) fn is_living_entity_type(ty: &'static EntityType) -> bool {
+    ty.mob || ty == &EntityType::ARMOR_STAND || ty == &EntityType::MANNEQUIN
+}
+
 pub fn leashable_in_area(
     world: &World,
     center: Vector3<f64>,
@@ -1996,16 +2003,19 @@ pub fn leashable_in_area(
         LEASHABLE_SCAN_SIZE / 2.0,
         LEASHABLE_SCAN_SIZE / 2.0,
     );
-    world
-        .get_entities_at_box(&BoundingBox::new(center - half, center + half))
-        .into_iter()
-        .filter(|other| {
-            other
-                .get_entity()
-                .get_leash_holder()
-                .is_some_and(|holder| holder.get_entity().entity_id == holder_id)
-        })
-        .collect()
+    let area = BoundingBox::new(center - half, center + half);
+    let mut out = Vec::new();
+    world.visit_entities_at_box(&area, |other| {
+        if other
+            .get_entity()
+            .get_leash_holder()
+            .is_some_and(|holder| holder.get_entity().entity_id == holder_id)
+        {
+            out.push(other);
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    out
 }
 
 /// Rotates `vector` around the Y axis.
@@ -7829,16 +7839,17 @@ impl Entity {
     ) -> Option<bool> {
         let world = self.world.load();
         let area = BoundingBox::of_size(self.bounding_box.load().get_center(), 32.0, 32.0, 32.0);
-        let connections = world
-            .get_entities_at_box(&area)
-            .into_iter()
-            .filter(|entity| {
-                entity
-                    .get_entity()
-                    .get_leash_holder()
-                    .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
-            })
-            .collect::<Vec<_>>();
+        let mut connections = Vec::new();
+        world.visit_entities_at_box(&area, |entity| {
+            if entity
+                .get_entity()
+                .get_leash_holder()
+                .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
+            {
+                connections.push(entity);
+            }
+            std::ops::ControlFlow::Continue(())
+        });
         if self.get_leash_holder().is_none() && connections.is_empty() {
             return None;
         }

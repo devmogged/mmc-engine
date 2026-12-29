@@ -5289,10 +5289,34 @@ impl World {
         if self.collidable_entity_count.load(Relaxed) == 0 {
             return;
         }
-        for entity in self.entity_index.collidables_in_box(&self.entities, *area) {
-            entity_islands::check_reached(entity.get_entity().entity_id);
-            visit(&entity);
+        self.entity_index
+            .visit_collidables_in_box(&self.entities, *area, |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                visit(&entity);
+                std::ops::ControlFlow::Continue(())
+            });
+    }
+
+    pub(crate) fn any_collidable_at_box(
+        &self,
+        area: &BoundingBox,
+        mut predicate: impl FnMut(&Arc<dyn EntityBase>) -> bool,
+    ) -> bool {
+        if self.collidable_entity_count.load(Relaxed) == 0 {
+            return false;
         }
+        let mut found = false;
+        self.entity_index
+            .visit_collidables_in_box(&self.entities, *area, |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                if predicate(&entity) {
+                    found = true;
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+        found
     }
 
     fn wake_sleeping_near_collidables(&self) {
@@ -7360,13 +7384,27 @@ impl World {
             let other = other.get_entity();
             !other.is_alive() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
         };
-        self.get_entities_at_box(&bounds)
-            .iter()
-            .all(|other| unobstructed(other.as_ref()))
-            && self
-                .get_players_at_box(&bounds)
-                .iter()
-                .all(|player| player.is_spectator() || unobstructed(player.as_ref()))
+        let mut blocked = false;
+        self.visit_entities_at_box(&bounds, |other| {
+            if unobstructed(other.as_ref()) {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                blocked = true;
+                std::ops::ControlFlow::Break(())
+            }
+        });
+        if blocked {
+            return false;
+        }
+        self.visit_players_at_box(&bounds, |player| {
+            if player.is_spectator() || unobstructed(player.as_ref()) {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                blocked = true;
+                std::ops::ControlFlow::Break(())
+            }
+        });
+        !blocked
     }
 
     /// A living, non-spectator player is within `range` of `pos`; a negative range matches any.
@@ -7411,6 +7449,9 @@ impl World {
         source: Option<&dyn EntityBase>,
         bounding_box: BoundingBox,
     ) -> bool {
+        if self.collidable_entity_count.load(Relaxed) == 0 {
+            return true;
+        }
         let average_size = ((bounding_box.max.x - bounding_box.min.x)
             + (bounding_box.max.y - bounding_box.min.y)
             + (bounding_box.max.z - bounding_box.min.z))
@@ -7420,7 +7461,7 @@ impl World {
         }
 
         let area = bounding_box.expand_all(1.0E-7);
-        !self.get_all_at_box(&area).iter().any(|entity| {
+        !self.any_collidable_at_box(&area, |entity| {
             let other = entity.get_entity();
             !entity.is_spectator()
                 && source.is_none_or(|source| other.entity_id != source.get_entity().entity_id)
@@ -7693,18 +7734,29 @@ impl World {
             ),
         )
         .expand(3.0, 3.0, 3.0);
-        let mut targets: Vec<BlockPos> = self
-            .get_entities_at_box(&search)
-            .iter()
-            .filter_map(|entity| entity.get_living_entity().map(|_| entity.get_entity()))
-            .chain(
-                self.get_players_at_box(&search)
-                    .iter()
-                    .map(|player| &player.living_entity.entity),
-            )
-            .filter(|entity| entity.is_alive() && self.can_see_sky(&entity.block_pos.load()))
-            .map(|entity| entity.block_pos.load())
-            .collect();
+        let mut targets: Vec<BlockPos> = Vec::new();
+        self.visit_entities_of_type_at_box(
+            &search,
+            crate::entity::is_living_entity_type,
+            |entity| {
+                if entity.get_living_entity().is_some() {
+                    let base = entity.get_entity();
+                    let block_pos = base.block_pos.load();
+                    if base.is_alive() && self.can_see_sky(&block_pos) {
+                        targets.push(block_pos);
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        self.visit_players_at_box(&search, |player| {
+            let base = &player.living_entity.entity;
+            let block_pos = base.block_pos.load();
+            if base.is_alive() && self.can_see_sky(&block_pos) {
+                targets.push(block_pos);
+            }
+            std::ops::ControlFlow::Continue(())
+        });
         if !targets.is_empty() {
             return targets.swap_remove(rng().random_range(0..targets.len()));
         }
@@ -10219,18 +10271,22 @@ impl World {
         out
     }
 
-    /// Visits non-player entities intersecting `aabb` in list order without collecting into a `Vec`.
+    /// Visits non-player entities intersecting `aabb` in list order without allocating a `Vec`.
     pub fn visit_entities_at_box(
         &self,
         aabb: &BoundingBox,
         mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
     ) {
-        for entity in self.entity_index.query(&self.entities, *aabb) {
-            entity_islands::check_reached(entity.get_entity().entity_id);
-            if visit(entity).is_break() {
-                break;
-            }
-        }
+        self.entity_index.visit_boxes(
+            &self.entities,
+            *aabb,
+            |_| true,
+            true,
+            |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                visit(entity)
+            },
+        );
     }
 
     /// Visits non-player entities intersecting `aabb` whose type passes `type_matches` in list order.
@@ -10240,15 +10296,17 @@ impl World {
         type_matches: impl Fn(&'static EntityType) -> bool,
         mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
     ) {
-        for entity in self
-            .entity_index
-            .query_types_with_parts(&self.entities, *aabb, type_matches)
-        {
-            entity_islands::check_reached(entity.get_entity().entity_id);
-            if visit(entity).is_break() {
-                break;
-            }
-        }
+        self.entity_index
+            .visit_boxes(&self.entities, *aabb, type_matches, true, |entity| {
+                entity_islands::check_reached(entity.get_entity().entity_id);
+                visit(entity)
+            });
+    }
+
+    #[inline]
+    #[must_use]
+    pub(crate) fn has_multipart_entities(&self) -> bool {
+        self.has_multipart_entities.load(Ordering::Acquire)
     }
 
     /// Multipart bounds are combat geometry only; keep them out of the physical entity index.

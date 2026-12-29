@@ -913,10 +913,16 @@ impl BlockRegistry {
             return true;
         }
 
-        world
-            .get_entities_at_box(placed_box)
-            .into_iter()
-            .any(|entity| Self::entity_blocks_block_placement(entity.as_ref()))
+        let mut blocked = false;
+        world.visit_entities_at_box(placed_box, |entity| {
+            if Self::entity_blocks_block_placement(entity.as_ref()) {
+                blocked = true;
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        blocked
     }
 
     fn extends_scaffolding(&self, clicked: &Block, placed: &Block) -> bool {

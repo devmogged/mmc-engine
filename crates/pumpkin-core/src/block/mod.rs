@@ -1037,13 +1037,7 @@ pub fn push_entities_up(
         return;
     };
 
-    let entities = world.get_entities_at_box(&bounds).into_iter().chain(
-        world
-            .get_players_at_box(&bounds)
-            .into_iter()
-            .map(|player| player as Arc<dyn EntityBase>),
-    );
-    for entity in entities {
+    let push_entity = |entity: &dyn EntityBase| {
         let raised = entity
             .get_entity()
             .bounding_box
@@ -1063,5 +1057,13 @@ pub fn push_entities_up(
         let target = entity.get_entity().pos.load() + Vector3::new(0.0, 1.0 + offset, 0.0);
         let entity_world = entity.get_entity().world.load_full();
         entity.teleport(target, None, None, entity_world);
-    }
+    };
+    world.visit_entities_at_box(&bounds, |entity| {
+        push_entity(entity.as_ref());
+        std::ops::ControlFlow::Continue(())
+    });
+    world.visit_players_at_box(&bounds, |player| {
+        push_entity(player.as_ref());
+        std::ops::ControlFlow::Continue(())
+    });
 }
