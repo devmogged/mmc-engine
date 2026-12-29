@@ -676,18 +676,24 @@ impl CatRelaxOnOwnerGoal {
     fn space_is_occupied(cat: &CatEntity, goal_pos: &BlockPos) -> bool {
         let entity = cat.get_entity();
         let bounding_box = BoundingBox::from_block(goal_pos).expand_all(2.0);
-        entity
-            .world
-            .load()
-            .get_entities_at_box(&bounding_box)
-            .iter()
-            .any(|other| {
-                other.get_entity().entity_id != entity.entity_id
+        let mut occupied = false;
+        entity.world.load().visit_entities_of_type_at_box(
+            &bounding_box,
+            |ty| ty == &pumpkin_data::entity::EntityType::CAT,
+            |other| {
+                if other.get_entity().entity_id != entity.entity_id
                     && other
                         .get_mob()
                         .and_then(Mob::as_cat)
                         .is_some_and(|other| other.is_lying() || other.is_relax_state_one())
-            })
+                {
+                    occupied = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        occupied
     }
 
     fn move_to_goal(cat: &CatEntity, goal_pos: &BlockPos) {

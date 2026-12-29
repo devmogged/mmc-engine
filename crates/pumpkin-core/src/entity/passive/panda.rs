@@ -615,13 +615,18 @@ impl PandaEntity {
     fn ground_items_to_eat(&self, range: f64) -> Vec<Arc<dyn EntityBase>> {
         let entity = self.get_entity();
         let area = entity.bounding_box.load().expand(range, range, range);
-        entity
-            .world
-            .load()
-            .get_entities_at_box(&area)
-            .into_iter()
-            .filter(|candidate| candidate.get_item_entity().is_some_and(can_pick_up_and_eat))
-            .collect()
+        let mut items = Vec::new();
+        entity.world.load().visit_entities_of_type_at_box(
+            &area,
+            |ty| ty == &pumpkin_data::entity::EntityType::ITEM,
+            |candidate| {
+                if candidate.get_item_entity().is_some_and(can_pick_up_and_eat) {
+                    items.push(candidate);
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        items
     }
 
     /// Vanilla `canPerformAction`: the panda is free to walk, attack, flee and look around.

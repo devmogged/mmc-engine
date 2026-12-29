@@ -491,23 +491,25 @@ impl Goal for DolphinJumpGoal {
 
 fn allowed_items(mob: &dyn Mob) -> Vec<Arc<dyn EntityBase>> {
     let entity = mob.get_entity();
-    entity
-        .world
-        .load()
-        .get_entities_at_box(&entity.bounding_box.load().expand(
-            ITEM_SEARCH_RANGE,
-            ITEM_SEARCH_RANGE,
-            ITEM_SEARCH_RANGE,
-        ))
-        .into_iter()
-        .filter(|other| {
-            other.get_item_entity().is_some_and(|item| {
+    let mut items = Vec::new();
+    entity.world.load().visit_entities_of_type_at_box(
+        &entity
+            .bounding_box
+            .load()
+            .expand(ITEM_SEARCH_RANGE, ITEM_SEARCH_RANGE, ITEM_SEARCH_RANGE),
+        |ty| ty == &pumpkin_data::entity::EntityType::ITEM,
+        |other| {
+            if other.get_item_entity().is_some_and(|item| {
                 item.get_pickup_delay() == 0
                     && item.get_entity().is_alive()
                     && item.get_entity().is_in_water()
-            })
-        })
-        .collect()
+            }) {
+                items.push(other);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    items
 }
 
 fn drop_item(mob: &dyn Mob) -> bool {

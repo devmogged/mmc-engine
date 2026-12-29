@@ -181,11 +181,16 @@ impl Mob for PufferfishEntity {
             .bounding_box
             .load()
             .expand(STING_RANGE, STING_RANGE, STING_RANGE);
-        for mob in entity.world.load().get_entities_at_box(&bounds) {
-            if mob.get_mob().is_some() && self.is_scary(mob.as_ref()) {
-                self.touch(mob.as_ref());
-            }
-        }
+        entity.world.load().visit_entities_of_type_at_box(
+            &bounds,
+            |ty| ty.mob && !ty.has_tag(&tag::EntityType::MINECRAFT_NOT_SCARY_FOR_PUFFERFISH),
+            |mob| {
+                if mob.get_mob().is_some() && self.is_scary(mob.as_ref()) {
+                    self.touch(mob.as_ref());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
     }
 
     fn mob_receives_player_touch(&self) -> bool {
@@ -264,14 +269,31 @@ impl Goal for PufferfishPuffGoal {
             .load()
             .expand(PUFF_RANGE, PUFF_RANGE, PUFF_RANGE);
         let world = entity.world.load();
-        world
-            .get_entities_at_box(&bounds)
-            .iter()
-            .any(|target| fish.is_scary(target.as_ref()))
-            || world
-                .get_players_at_box(&bounds)
-                .iter()
-                .any(|player| fish.is_scary(player.as_ref()))
+        let mut found = false;
+        world.visit_entities_of_type_at_box(
+            &bounds,
+            |ty| {
+                (ty.mob || ty == &pumpkin_data::entity::EntityType::ARMOR_STAND)
+                    && !ty.has_tag(&tag::EntityType::MINECRAFT_NOT_SCARY_FOR_PUFFERFISH)
+            },
+            |target| {
+                if fish.is_scary(target.as_ref()) {
+                    found = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        if !found {
+            world.visit_players_at_box(&bounds, |player| {
+                if fish.is_scary(player.as_ref()) {
+                    found = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            });
+        }
+        found
     }
 
     fn start(&mut self, mob: &dyn Mob) {

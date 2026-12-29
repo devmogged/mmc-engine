@@ -414,11 +414,19 @@ const AMBIENT_SOUND_CHANCE: i32 = 50;
 fn raiders_in_shout_range(mob: &dyn Mob) -> Vec<Arc<dyn EntityBase>> {
     let entity = mob.get_entity();
     let bb = entity.bounding_box.load().expand(8.0, 8.0, 8.0);
-    let mut nearby = entity.world.load().get_entities_at_box(&bb);
-    nearby.retain(|cand| {
-        cand.get_entity().entity_id != entity.entity_id
-            && cand.get_mob().is_some_and(|m| m.as_raider().is_some())
-    });
+    let mut nearby = Vec::new();
+    entity.world.load().visit_entities_of_type_at_box(
+        &bb,
+        |ty| ty.mob,
+        |cand| {
+            if cand.get_entity().entity_id != entity.entity_id
+                && cand.get_mob().is_some_and(|m| m.as_raider().is_some())
+            {
+                nearby.push(cand);
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
     nearby
 }
 
@@ -577,9 +585,19 @@ impl Goal for ObtainRaidLeaderBannerGoal {
             .bounding_box
             .load()
             .expand(follow_range, 8.0, follow_range);
-        let nearby = world.get_entities_at_box(&bb);
-
-        nearby.iter().any(|e| is_dropped_ominous_banner(e.as_ref()))
+        let mut found = false;
+        world.visit_entities_of_type_at_box(
+            &bb,
+            |ty| ty == &pumpkin_data::entity::EntityType::ITEM,
+            |e| {
+                if is_dropped_ominous_banner(e.as_ref()) {
+                    found = true;
+                    return std::ops::ControlFlow::Break(());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        found
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
@@ -609,28 +627,31 @@ impl Goal for ObtainRaidLeaderBannerGoal {
             .bounding_box
             .load()
             .expand(follow_range, 8.0, follow_range);
-        let nearby = world.get_entities_at_box(&bb);
-
-        for cand in nearby {
-            if is_dropped_ominous_banner(cand.as_ref()) {
-                let cand_pos = cand.get_entity().pos.load();
-                let dist = pos.squared_distance_to_vec(&cand_pos);
-                if dist < 1.414 * 1.414
-                    && let Some(item) = cand.get_item_entity()
-                {
-                    mob.pick_up_item(item);
-                    break;
+        world.visit_entities_of_type_at_box(
+            &bb,
+            |ty| ty == &pumpkin_data::entity::EntityType::ITEM,
+            |cand| {
+                if is_dropped_ominous_banner(cand.as_ref()) {
+                    let cand_pos = cand.get_entity().pos.load();
+                    let dist = pos.squared_distance_to_vec(&cand_pos);
+                    if dist < 1.414 * 1.414
+                        && let Some(item) = cand.get_item_entity()
+                    {
+                        mob.pick_up_item(item);
+                        return std::ops::ControlFlow::Break(());
+                    }
+                    let steered = mob.get_mob_entity().steered();
+                    let mut nav = steered.navigator();
+                    nav.set_progress(NavigatorGoal {
+                        current_progress: pos,
+                        destination: cand_pos,
+                        speed: 1.15,
+                    });
+                    return std::ops::ControlFlow::Break(());
                 }
-                let steered = mob.get_mob_entity().steered();
-                let mut nav = steered.navigator();
-                nav.set_progress(NavigatorGoal {
-                    current_progress: pos,
-                    destination: cand_pos,
-                    speed: 1.15,
-                });
-                break;
-            }
-        }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
     }
 }
 

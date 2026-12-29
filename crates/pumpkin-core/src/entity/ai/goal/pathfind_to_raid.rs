@@ -76,12 +76,24 @@ impl Goal for PathfindToRaidGoal {
             >= self
                 .recruitment_tick
                 .load(std::sync::atomic::Ordering::Relaxed);
-        let nearby = if recruit {
+        let mut nearby = Vec::new();
+        if recruit {
             let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
-            world.get_entities_at_box(&bb)
-        } else {
-            Vec::new()
-        };
+            world.visit_entities_of_type_at_box(
+                &bb,
+                |ty| ty.mob,
+                |candidate| {
+                    if candidate.get_entity().entity_id != entity.entity_id
+                        && candidate
+                            .get_mob()
+                            .is_some_and(|mob| mob.as_raider().is_some())
+                    {
+                        nearby.push(candidate);
+                    }
+                    std::ops::ControlFlow::Continue(())
+                },
+            );
+        }
 
         let raid_center = {
             let Ok(mut raids) = world.raids.try_lock() else {
