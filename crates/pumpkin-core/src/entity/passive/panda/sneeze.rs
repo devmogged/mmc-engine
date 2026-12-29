@@ -91,19 +91,24 @@ impl PandaEntity {
             SNEEZE_JUMP_RANGE,
             SNEEZE_JUMP_RANGE,
         );
-        for other in world.get_entities_at_box(&area) {
-            if let Some(panda) = other.cast_any().downcast_ref::<Self>()
-                && !panda.is_baby()
-                && panda.get_entity().on_ground.load(Relaxed)
-                && !panda.get_entity().is_in_water()
-                && panda.can_perform_action()
-            {
-                panda
-                    .mob_entity
-                    .living_entity
-                    .jump_from_ground(panda.jump_power_multiplier());
-            }
-        }
+        world.visit_entities_of_type_at_box(
+            &area,
+            |ty| ty.id == pumpkin_data::entity::EntityType::PANDA.id,
+            |other| {
+                if let Some(panda) = other.cast_any().downcast_ref::<Self>()
+                    && !panda.is_baby()
+                    && panda.get_entity().on_ground.load(Relaxed)
+                    && !panda.get_entity().is_in_water()
+                    && panda.can_perform_action()
+                {
+                    panda
+                        .mob_entity
+                        .living_entity
+                        .jump_from_ground(panda.jump_power_multiplier());
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
 
         self.drop_sneeze_gift(self.get_random().random());
     }

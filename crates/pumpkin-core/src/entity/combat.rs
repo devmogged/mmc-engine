@@ -115,7 +115,16 @@ pub fn mace_smash_knockback(world: &World, attacker: &dyn EntityBase, victim: &d
     let victim_pos = victim_entity.pos.load();
     let heavy = attacker.get_entity().fall_distance.load() > 5.0;
     let search_box = victim_entity.bounding_box.load().expand(3.5, 3.5, 3.5);
-    let nearby_entities = world.get_entities_at_box(&search_box).into_iter().chain(
+    let mut nearby_entities = Vec::new();
+    world.visit_entities_of_type_at_box(
+        &search_box,
+        |ty| ty.mob || ty == &pumpkin_data::entity::EntityType::ARMOR_STAND,
+        |entity| {
+            nearby_entities.push(entity);
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    let nearby_entities = nearby_entities.into_iter().chain(
         world
             .get_players_at_box(&search_box)
             .into_iter()

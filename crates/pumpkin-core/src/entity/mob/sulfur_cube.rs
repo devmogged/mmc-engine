@@ -1446,31 +1446,40 @@ impl Goal for SulfurCubeSearchForItemsGoal {
         let world = entity.world.load();
         let area = entity.bounding_box.load().expand(8.0, 8.0, 8.0);
         let pos = entity.pos.load();
-        self.target_item = world
-            .get_entities_at_box(&area)
-            .into_iter()
-            .filter(|candidate| {
-                let Some(item) = candidate.get_item_entity() else {
-                    return false;
-                };
-                if item.get_pickup_delay() != 0 || !candidate.get_entity().is_alive() {
-                    return false;
+        let mut best: Option<(f64, std::sync::Weak<dyn EntityBase>)> = None;
+        world.visit_entities_of_type_at_box(
+            &area,
+            |ty| ty.id == EntityType::ITEM.id,
+            |candidate| {
+                if let Some(item) = candidate.get_item_entity()
+                    && item.get_pickup_delay() == 0
+                    && candidate.get_entity().is_alive()
+                {
+                    let swallowable = {
+                        let stack = item
+                            .get_item_stack()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        is_swallowable_item(&stack)
+                    };
+                    if swallowable {
+                        let dist_sq = candidate
+                            .get_entity()
+                            .pos
+                            .load()
+                            .squared_distance_to_vec(&pos);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(best_dist, _)| dist_sq < *best_dist)
+                        {
+                            best = Some((dist_sq, Arc::downgrade(&candidate)));
+                        }
+                    }
                 }
-                let stack = item
-                    .get_item_stack()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                is_swallowable_item(&stack)
-            })
-            .min_by(|a, b| {
-                a.get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&pos)
-                    .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-            })
-            .as_ref()
-            .map(Arc::downgrade);
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        self.target_item = best.map(|(_, weak)| weak);
         self.target_item.is_some()
     }
 

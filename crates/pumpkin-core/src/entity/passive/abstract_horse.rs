@@ -1132,30 +1132,34 @@ pub fn follow_mommy<H: AbstractHorse>(horse: &H) {
         .bounding_box
         .load()
         .expand(MOMMY_RANGE, MOMMY_RANGE, MOMMY_RANGE);
-    let mommy = world
-        .get_entities_at_box(&area)
-        .into_iter()
-        .filter(|candidate| {
-            candidate
+    let mut mommy: Option<(f64, Vector3<f64>)> = None;
+    world.visit_entities_of_type_at_box(
+        &area,
+        |ty| ty.mob,
+        |candidate| {
+            if candidate
                 .get_mob()
                 .and_then(Mob::as_abstract_horse)
                 .is_some_and(AbstractHorse::is_bred)
                 && mommy_targeting.test(&world, Some(horse), candidate.as_ref())
-        })
-        .min_by(|a, b| {
-            let a = a.get_entity().pos.load().squared_distance_to_vec(&pos);
-            let b = b.get_entity().pos.load().squared_distance_to_vec(&pos);
-            a.total_cmp(&b)
-        });
-    if let Some(mommy) = mommy {
-        let mommy_pos = mommy.get_entity().pos.load();
-        if pos.squared_distance_to_vec(&mommy_pos) > MOMMY_MIN_DISTANCE_SQ {
-            let mob_entity = horse.get_mob_entity();
-            mob_entity
-                .steered()
-                .navigator()
-                .create_path(&mob_entity.living_entity, mommy_pos, 0);
-        }
+            {
+                let candidate_pos = candidate.get_entity().pos.load();
+                let dist_sq = candidate_pos.squared_distance_to_vec(&pos);
+                if mommy.is_none_or(|(best, _)| dist_sq < best) {
+                    mommy = Some((dist_sq, candidate_pos));
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        },
+    );
+    if let Some((dist_sq, mommy_pos)) = mommy
+        && dist_sq > MOMMY_MIN_DISTANCE_SQ
+    {
+        let mob_entity = horse.get_mob_entity();
+        mob_entity
+            .steered()
+            .navigator()
+            .create_path(&mob_entity.living_entity, mommy_pos, 0);
     }
 }
 

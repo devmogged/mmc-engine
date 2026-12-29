@@ -616,14 +616,17 @@ impl Goal for EvokerSummonSpellGoal {
             TargetPredicate::create_non_attackable().set_base_max_distance(16.0);
         vex_targeting.respects_visibility = false;
         vex_targeting.use_distance_scaling_factor = false;
-        let vex_count = world
-            .get_entities_at_box(&bb)
-            .iter()
-            .filter(|e| {
-                *e.get_entity().entity_type == EntityType::VEX
-                    && vex_targeting.test(&world, Some(evoker.as_ref()), e.as_ref())
-            })
-            .count();
+        let mut vex_count = 0usize;
+        world.visit_entities_of_type_at_box(
+            &bb,
+            |ty| ty.id == EntityType::VEX.id,
+            |e| {
+                if vex_targeting.test(&world, Some(evoker.as_ref()), e.as_ref()) {
+                    vex_count += 1;
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
         (mob.get_random().random_range(0..8) + 1) as usize > vex_count
     }
 
@@ -746,20 +749,22 @@ impl Goal for EvokerWololoSpellGoal {
 
         let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
         let wololo_targeting = TargetPredicate::create_non_attackable().set_base_max_distance(16.0);
-        let blue_sheep: Vec<i32> = world
-            .get_entities_at_box(&bb)
-            .into_iter()
-            .filter_map(|cand| {
-                if *cand.get_entity().entity_type != EntityType::SHEEP {
-                    return None;
+        let mut blue_sheep: Vec<i32> = Vec::new();
+        world.visit_entities_of_type_at_box(
+            &bb,
+            |ty| ty.id == EntityType::SHEEP.id,
+            |cand| {
+                if wololo_targeting.test(&world, Some(evoker.as_ref()), cand.as_ref())
+                    && cand
+                        .cast_any()
+                        .downcast_ref::<SheepEntity>()
+                        .is_some_and(|sheep| sheep.get_color() == DyeColor::Blue as u8)
+                {
+                    blue_sheep.push(cand.get_entity().entity_id);
                 }
-                if !wololo_targeting.test(&world, Some(evoker.as_ref()), cand.as_ref()) {
-                    return None;
-                }
-                let sheep = cand.cast_any().downcast_ref::<SheepEntity>()?;
-                (sheep.get_color() == DyeColor::Blue as u8).then_some(cand.get_entity().entity_id)
-            })
-            .collect();
+                std::ops::ControlFlow::Continue(())
+            },
+        );
 
         if blue_sheep.is_empty() {
             return false;
