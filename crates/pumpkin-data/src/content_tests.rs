@@ -823,6 +823,58 @@ fn explicit_physics_preserve_material_and_collision() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn empty_hand_mining_identity_marks_only_reviewed_native_states()
+-> Result<(), Box<dyn std::error::Error>> {
+    let world = tempfile::tempdir()?;
+    let replacement = Block::NOTE_BLOCK.default_state.id;
+    let carriers: Vec<_> = Block::NOTE_BLOCK
+        .states
+        .iter()
+        .filter(|state| state.id != replacement)
+        .take(2)
+        .map(|state| state.id)
+        .collect();
+    assert_eq!(carriers.len(), 2);
+    let mut defs = [definition("test:marked"), definition("test:unmarked")];
+    for (def, carrier) in defs.iter_mut().zip(carriers) {
+        def.states[0].carrier = carrier;
+        def.states[0].carrier_replacement = Some(replacement);
+        def.states[0].physical = Block::BARREL.default_state;
+        def.material = Some(BlockMaterial {
+            template: &Block::BARREL,
+            hardness: Some(0.5),
+            map_color: None,
+        });
+    }
+    let mut registry = Registry::open(&world.path().join("registry.dat"), &defs, &[])?;
+    let marked_block = registry.block("test:marked").ok_or("missing marked")?;
+    let marked = marked_block.default_state.id;
+    let unmarked = registry
+        .block("test:unmarked")
+        .ok_or("missing unmarked")?
+        .default_state
+        .id;
+    assert_eq!(
+        registry.mining_material_id(marked_block.id),
+        Some(Block::BARREL.id.as_u16())
+    );
+    assert!(!registry.has_client_empty_hand_mining_identity(marked));
+    assert!(!registry.has_client_empty_hand_mining_identity(unmarked));
+    assert!(
+        registry
+            .set_client_empty_hand_mining_identities(&[Block::STONE.default_state.id])
+            .is_err()
+    );
+    assert!(!registry.has_client_empty_hand_mining_identity(marked));
+    registry.set_client_empty_hand_mining_identities(&[marked])?;
+    assert!(registry.has_client_empty_hand_mining_identity(marked));
+    assert!(!registry.has_client_empty_hand_mining_identity(unmarked));
+    assert!(registry.set_client_empty_hand_mining_identities(&[unmarked]).is_err());
+    assert!(!registry.has_client_empty_hand_mining_identity(unmarked));
+    Ok(())
+}
+
+#[test]
 fn recipe_ids_match_mod_and_vanilla_items() -> Result<(), Box<dyn std::error::Error>> {
     let world = tempfile::tempdir()?;
     let registry = Registry::open(

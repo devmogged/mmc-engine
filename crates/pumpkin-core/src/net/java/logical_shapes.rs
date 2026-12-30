@@ -106,9 +106,9 @@ fn is_unit_cube(
 }
 
 /// Returns whether the companion needs a logical state id for `state`.
-/// Full-cube custom blocks on full-cube carriers (other than custom chests and logical-model
-/// overflow states) are omitted from `logical_block_shapes.json` and `chest_materials.json`,
-/// so sending them has no effect.
+/// Full-cube custom blocks on full-cube carriers are omitted unless another
+/// actual companion consumer needs their identity: custom chests, logical models,
+/// or the frozen reviewed empty-hand mining catalog.
 fn needs_logical_identity(state: BlockStateId) -> bool {
     if state.is_vanilla() {
         return false;
@@ -117,6 +117,7 @@ fn needs_logical_identity(state: BlockStateId) -> bool {
         return true;
     };
     entry_needs_logical_identity(&entry)
+        || pumpkin_data::content::client_empty_hand_mining_identity(state)
 }
 
 fn entry_needs_logical_identity(entry: &pumpkin_data::content::StateEntry<'_>) -> bool {
