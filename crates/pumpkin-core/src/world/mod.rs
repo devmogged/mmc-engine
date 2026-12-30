@@ -12578,13 +12578,7 @@ impl World {
         })??;
         // The old entity was absent at the atomic replacement. Do not look
         // for or remove a new entity installed by a subsequent callback.
-        Some(self.on_block_state_set(
-            position,
-            previous,
-            leftover,
-            BlockFlags::NOTIFY_ALL,
-            true,
-        ))
+        Some(self.on_block_state_set(position, previous, leftover, BlockFlags::NOTIFY_ALL, true))
     }
 
     /// Keep the live identity stable while we change the physical half. Both ordinary and

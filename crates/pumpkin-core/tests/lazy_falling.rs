@@ -59,7 +59,12 @@ fn definition(name: &str, lazy_entity: bool, carrier: &Block) -> BlockDefinition
 fn world(path: &Path) -> Result<Arc<World>, Box<dyn std::error::Error>> {
     let dimension = Dimension::OVERWORLD.clone();
     let world = World::load(
-        Level::from_root_folder(&LevelConfig::default(), path.to_path_buf(), 0, dimension.clone())?,
+        Level::from_root_folder(
+            &LevelConfig::default(),
+            path.to_path_buf(),
+            0,
+            dimension.clone(),
+        )?,
         Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
         dimension,
         default_registry(),
@@ -269,7 +274,7 @@ async fn invalid_preimages(
 
     let wrong_pending = BlockPos::new(8, 65, 2);
     let mut wrong = NbtCompound::new();
-    wrong.put_string("id", "test:eager_falling");
+    wrong.put_string("id", "test:eager_falling".to_string());
     wrong.put_int("x", wrong_pending.0.x);
     wrong.put_int("y", wrong_pending.0.y);
     wrong.put_int("z", wrong_pending.0.z);
