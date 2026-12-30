@@ -437,6 +437,7 @@ const FLAG_HAS_WATER_FILL: u32 = 1 << 15;
 const FLAG_LOGICAL_MODEL: u32 = 1 << 16;
 const FLAG_HAS_SCAFFOLDING: u32 = 1 << 17;
 const FLAG_HAS_CONNECTIONS: u32 = 1 << 18;
+const FLAG_CLIENT_EMPTY_HAND_MINING_IDENTITY: u32 = 1 << 19;
 const NONE_U16: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
@@ -2026,6 +2027,67 @@ impl Registry {
         Ok(())
     }
 
+    /// Check a wire reservation before the registry is installed. The global
+    /// vanilla projection is not available during native registration.
+    #[must_use]
+    pub fn is_reserved_client_carrier(&self, carrier: BlockStateId) -> bool {
+        self.replacements.contains_key(&carrier)
+    }
+
+    /// The exact registered vanilla donor supplying this native block's
+    /// mining defaults, also available before the registry is installed.
+    #[must_use]
+    pub fn mining_material_id(&self, id: BlockId) -> Option<u16> {
+        self.mining_materials.get(&id.as_u16()).copied()
+    }
+
+    /// Mark a small, reviewed set of reserved native states whose authenticated
+    /// logical identity is also needed for ordinary empty-hand client mining.
+    /// This is frozen with the registry and does not change carrier geometry.
+    pub fn set_client_empty_hand_mining_identities(
+        &mut self,
+        ids: &[BlockStateId],
+    ) -> io::Result<()> {
+        if ids.len() > 512
+            || ids
+                .windows(2)
+                .any(|pair| pair[0].as_u32() >= pair[1].as_u32())
+            || self
+                .states
+                .iter()
+                .any(|state| state.flags & FLAG_CLIENT_EMPTY_HAND_MINING_IDENTITY != 0)
+        {
+            return Err(invalid("invalid or duplicate client mining identity set"));
+        }
+        for &id in ids {
+            let entry = self
+                .state(id.as_u32())
+                .ok_or_else(|| invalid("unknown client mining identity state"))?;
+            if id.is_vanilla()
+                || !self.is_reserved_client_carrier(entry.carrier)
+                || entry.state.tool_required()
+                || !entry.block.hardness.is_finite()
+                || entry.block.hardness <= 0.0
+            {
+                return Err(invalid("invalid client empty-hand mining identity state"));
+            }
+        }
+        for &id in ids {
+            let entry = self
+                .state_mut(id)
+                .ok_or_else(|| invalid("missing validated client mining identity state"))?;
+            entry.flags |= FLAG_CLIENT_EMPTY_HAND_MINING_IDENTITY;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    fn has_client_empty_hand_mining_identity(&self, id: BlockStateId) -> bool {
+        self.state_index(id.as_u32())
+            .and_then(|index| self.states.get(index))
+            .is_some_and(|entry| entry.flags & FLAG_CLIENT_EMPTY_HAND_MINING_IDENTITY != 0)
+    }
+
     #[must_use]
     pub fn fire(&self, id: BlockId) -> Option<BlockFire> {
         self.fire.get(&id).copied()
@@ -2257,6 +2319,16 @@ pub fn custom_state_slot_count() -> usize {
 #[must_use]
 pub fn state(id: u32) -> Option<StateEntry<'static>> {
     CONTENT.get()?.state(id)
+}
+
+/// Whether the frozen registry selected this exact native state for empty-hand
+/// mining identity on the existing companion logical-state channel.
+#[must_use]
+pub fn client_empty_hand_mining_identity(id: BlockStateId) -> bool {
+    !id.is_vanilla()
+        && CONTENT
+            .get()
+            .is_some_and(|registry| registry.has_client_empty_hand_mining_identity(id))
 }
 
 /// Returns true when `id` is a custom block state whose `ContentBlockEntity` is materialized
