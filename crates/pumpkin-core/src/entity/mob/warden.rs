@@ -176,6 +176,14 @@ impl WardenEntity {
     }
 
     fn can_target_entity(&self, target: &dyn EntityBase) -> bool {
+        self.can_target_entity_with_carrier_filter(target, true)
+    }
+
+    fn can_target_entity_with_carrier_filter(
+        &self,
+        target: &dyn EntityBase,
+        exclude_warden: bool,
+    ) -> bool {
         let entity = target.get_entity();
         let world = self.get_entity().world.load();
         target
@@ -187,7 +195,7 @@ impl WardenEntity {
                 .is_some_and(|p| p.is_creative() || p.is_spectator())
             && !target.is_allied_to(self)
             && entity.entity_type != &EntityType::ARMOR_STAND
-            && entity.entity_type != &EntityType::WARDEN
+            && (!exclude_warden || entity.entity_type != &EntityType::WARDEN)
             && !entity.invulnerable.load(Ordering::Relaxed)
             && world
                 .worldborder
@@ -567,7 +575,13 @@ impl Mob for WardenEntity {
     }
 
     fn can_attack(&self, target: &dyn EntityBase) -> bool {
-        self.can_target_entity(target)
+        if self.mob_entity.replaced_attack_brain() {
+            self.can_target_entity_with_carrier_filter(target, false)
+                && self.mob_entity.accepts_target(target)
+                && self.can_attack_base(target)
+        } else {
+            self.can_target_entity(target)
+        }
     }
 
     fn mob_bedrock_spawn_metadata(&self) -> Option<SyncedActorDataList> {
@@ -587,10 +601,15 @@ impl Mob for WardenEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        self.save_listener(nbt);
+        if !self.mob_entity.replaced_attack_brain() {
+            self.save_listener(nbt);
+        }
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        if self.mob_entity.replaced_attack_brain() {
+            return;
+        }
         self.restore_listener(nbt);
         *self.anger() = AngerManagement::read(nbt);
         if nbt.get_compound("Brain").is_some() {
@@ -617,6 +636,9 @@ impl Mob for WardenEntity {
     }
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
+        if self.mob_entity.replaced_attack_brain() {
+            return self.can_attack(target) && self.mob_entity.try_attack(self, target);
+        }
         let entity = self.get_entity();
         let current = self.attack_guard(target);
         entity.world.load().send_entity_status(
@@ -665,7 +687,10 @@ impl Mob for WardenEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) {
-        if self.mob_entity.is_no_ai() || self.underground() {
+        if self.mob_entity.replaced_attack_brain()
+            || self.mob_entity.is_no_ai()
+            || self.underground()
+        {
             return;
         }
         let Some(attacker) = cause else {
@@ -698,7 +723,8 @@ impl Mob for WardenEntity {
     }
 
     fn do_push(&self, other: &Arc<dyn EntityBase>) {
-        if !self.mob_entity.is_no_ai()
+        if !self.mob_entity.replaced_attack_brain()
+            && !self.mob_entity.is_no_ai()
             && self.mob_entity.with_brain(self, |brain| {
                 if brain.has_memory_value(types::TOUCH_COOLDOWN.id()) {
                     return false;
@@ -723,6 +749,9 @@ impl Mob for WardenEntity {
         reason: EntitySpawnReason,
         group: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
+        if self.mob_entity.replaced_attack_brain() {
+            return self.default_finalize_spawn(world, group);
+        }
         if matches!(reason, EntitySpawnReason::Triggered) {
             self.emerge();
         } else {
@@ -738,6 +767,9 @@ impl Mob for WardenEntity {
     }
 
     fn prepare_mob_tick(&self) -> bool {
+        if self.mob_entity.replaced_attack_brain() {
+            return true;
+        }
         let world = self.get_entity().world.load_full();
         let owner = self.mob_entity.with_brain(self, Brain::identity);
         self.pending_metadata
@@ -795,6 +827,9 @@ impl Mob for WardenEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        if self.mob_entity.replaced_attack_brain() {
+            return;
+        }
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load_full();
         let owner = self.mob_entity.with_brain(self, Brain::identity);

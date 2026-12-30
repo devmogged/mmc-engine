@@ -1304,6 +1304,9 @@ impl MobEntity {
 
     /// Vanilla `refreshBrain`: stops running behaviors, then rebuilds the brain from its memories.
     pub fn refresh_brain(&self, mob: &dyn Mob) {
+        if self.replaced_attack_brain() {
+            return;
+        }
         let world = self.living_entity.entity.world.load_full();
         match self.run_brain_callbacks(mob, &world, Brain::begin_stop) {
             BrainCallbackResult::Complete => {
@@ -1326,10 +1329,11 @@ impl MobEntity {
 
     #[inline]
     fn is_brain_carrier(entity_type: &EntityType) -> bool {
-        const BRAIN_CARRIER_IDS: [u16; 13] = [
+        const BRAIN_CARRIER_IDS: [u16; 15] = [
             EntityType::ALLAY.id,
             EntityType::ARMADILLO.id,
             EntityType::AXOLOTL.id,
+            EntityType::BREEZE.id,
             EntityType::CAMEL.id,
             EntityType::COPPER_GOLEM.id,
             EntityType::FROG.id,
@@ -1339,6 +1343,7 @@ impl MobEntity {
             EntityType::SNIFFER.id,
             EntityType::TADPOLE.id,
             EntityType::VILLAGER.id,
+            EntityType::WARDEN.id,
             EntityType::ZOMBIE_NAUTILUS.id,
         ];
         BRAIN_CARRIER_IDS.contains(&entity_type.id)
@@ -1355,6 +1360,18 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
+    }
+
+    /// These two carriers normally store attack targets in native Brain memory.
+    /// An explicit goal replacement uses the ordinary weak target instead.
+    fn replaced_attack_brain(&self) -> bool {
+        let kind = self.living_entity.entity.entity_type;
+        self.internal_flag(MOB_INTERNAL_BRAIN_SUPPRESSED, Ordering::Acquire)
+            && (kind == &EntityType::BREEZE || kind == &EntityType::WARDEN)
+    }
+
+    fn uses_carrier_brain_target(&self) -> bool {
+        self.brain_attack_target_filter.is_some() && !self.replaced_attack_brain()
     }
 
     pub fn tick_brain(&self, mob: &dyn Mob) {
@@ -1419,10 +1436,12 @@ impl MobEntity {
     }
 
     pub fn write_mob_nbt(&self, mob: &dyn Mob, nbt: &mut NbtCompound) {
-        nbt.put_compound(
-            "Brain",
-            self.with_brain(mob, |brain| brain.pack().into_nbt()),
-        );
+        if !self.replaced_attack_brain() {
+            nbt.put_compound(
+                "Brain",
+                self.with_brain(mob, |brain| brain.pack().into_nbt()),
+            );
+        }
         nbt.put_bool("CanPickUpLoot", self.can_pick_up_loot());
         nbt.put_bool(
             "PersistenceRequired",
@@ -1536,13 +1555,14 @@ impl MobEntity {
     }
 
     pub(super) fn set_approved_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        if self.brain_attack_target_filter.is_some() {
-            if target
+        if self.brain_attack_target_filter.is_some()
+            && target
                 .as_ref()
                 .is_some_and(|target| !self.accepts_target(target.as_ref()))
-            {
-                return;
-            }
+        {
+            return;
+        }
+        if self.uses_carrier_brain_target() {
             let Some(brain_lock) = self.brain.get() else {
                 return;
             };
@@ -1565,6 +1585,9 @@ impl MobEntity {
             };
             self.notify_target_change(previous, next);
         } else {
+            if self.replaced_attack_brain() && self.living_entity.entity.is_removed() {
+                return;
+            }
             let (previous, next) = self.replace_target(target.as_ref());
             self.notify_target_change(previous, next);
         }
@@ -1603,7 +1626,7 @@ impl MobEntity {
 
     /// The stored weak target, including targets no longer valid for combat.
     pub(crate) fn raw_target(&self) -> Option<Weak<dyn EntityBase>> {
-        if self.brain_attack_target_filter.is_some() {
+        if self.uses_carrier_brain_target() {
             return self.stored_target().as_ref().map(Arc::downgrade);
         }
         if !self.internal_flag(MOB_INTERNAL_HAS_TARGET, Ordering::Acquire) {
@@ -1765,10 +1788,22 @@ impl MobEntity {
     }
 
     fn accepts_target(&self, target: &dyn EntityBase) -> bool {
+        let replaced = self.replaced_attack_brain();
+        if replaced
+            && (self.living_entity.entity.entity_id == target.get_entity().entity_id
+                || (self.living_entity.entity.entity_type == &EntityType::WARDEN
+                    && target.get_entity().entity_type == &EntityType::ARMOR_STAND)
+                || target.get_entity().is_removed()
+                || target
+                    .get_living_entity()
+                    .is_none_or(|living| !living.is_alive()))
+        {
+            return false;
+        }
         EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
             && self.living_entity.can_attack(target)
             && self.brain_attack_target_filter.is_none_or(|filter| {
-                filter(target.get_entity().entity_type)
+                (replaced || filter(target.get_entity().entity_type))
                     && target.get_player().is_none_or(Player::is_valid_mob_target)
                     && Arc::ptr_eq(
                         &self.living_entity.entity.world.load(),
@@ -1779,7 +1814,7 @@ impl MobEntity {
 
     /// Reads the target before eligibility filtering. Call outside the Brain lock.
     pub(crate) fn stored_target(&self) -> Option<Arc<dyn EntityBase>> {
-        if self.brain_attack_target_filter.is_some() {
+        if self.uses_carrier_brain_target() {
             self.brain
                 .get()?
                 .lock()
@@ -4143,13 +4178,39 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Returns `false` if a listener vetoes, invalidates or supersedes the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        if mob.brain_attack_target_filter.is_some() {
+        if mob.uses_carrier_brain_target() {
             return mob.change_brain_target(self, target, reason) == BrainCallbackResult::Complete;
         }
+        let replaced = mob.replaced_attack_brain();
+        if replaced
+            && (self.get_entity().is_removed()
+                || target.as_ref().is_some_and(|target| {
+                    !mob.accepts_target(target.as_ref()) || !self.can_attack(target.as_ref())
+                }))
+        {
+            return false;
+        }
+        let previous_raw_id = if replaced {
+            mob.stored_target().map(|target| target.get_entity().entity_id)
+        } else {
+            None
+        };
         let previous_id = mob.get_target().map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };
+        if replaced
+            && (self.get_entity().is_removed()
+                || mob
+                    .stored_target()
+                    .map(|target| target.get_entity().entity_id)
+                    != previous_raw_id
+                || target.as_ref().is_some_and(|target| {
+                    !mob.accepts_target(target.as_ref()) || !self.can_attack(target.as_ref())
+                }))
+        {
+            return false;
+        }
         self.apply_mob_target(target);
         true
     }
@@ -4161,6 +4222,20 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Direct target assignment with the native veto, without firing the plugin event.
     fn try_apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) -> bool {
+        let mob = self.get_mob_entity();
+        let replaced = mob.replaced_attack_brain();
+        let previous_id = if replaced {
+            if self.get_entity().is_removed()
+                || target.as_ref().is_some_and(|target| {
+                    !mob.accepts_target(target.as_ref()) || !self.can_attack(target.as_ref())
+                })
+            {
+                return false;
+            }
+            mob.stored_target().map(|target| target.get_entity().entity_id)
+        } else {
+            None
+        };
         if let Some(hook) = TARGET_VETO_HOOK.get()
             && let Some(candidate) = target.as_deref()
             && self
@@ -4169,6 +4244,15 @@ pub trait Mob: EntityBase + Send + Sync {
                 .is_none_or(|old| old.get_entity().entity_id != candidate.get_entity().entity_id)
             && let Some(mob) = self.get_mob()
             && !hook(mob, candidate, TargetReason::Unknown)
+        {
+            return false;
+        }
+        if replaced
+            && (self.get_entity().is_removed()
+                || mob.stored_target().map(|target| target.get_entity().entity_id) != previous_id
+                || target.as_ref().is_some_and(|target| {
+                    !mob.accepts_target(target.as_ref()) || !self.can_attack(target.as_ref())
+                }))
         {
             return false;
         }
@@ -4968,7 +5052,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
                 .set_carrier_overrides(profile.carrier_overrides);
         }
         self.get_mob_entity().read_mob_nbt(nbt);
-        if let Some(brain) = nbt.get_compound("Brain") {
+        if !self.get_mob_entity().replaced_attack_brain()
+            && let Some(brain) = nbt.get_compound("Brain")
+        {
             let rebuilt = self.make_brain(&PackedMemories::from_nbt(brain));
             self.get_mob_entity().set_brain(rebuilt);
         }
@@ -5174,6 +5260,7 @@ mod tests {
             &EntityType::ALLAY,
             &EntityType::ARMADILLO,
             &EntityType::AXOLOTL,
+            &EntityType::BREEZE,
             &EntityType::CAMEL,
             &EntityType::COPPER_GOLEM,
             &EntityType::FROG,
@@ -5183,6 +5270,7 @@ mod tests {
             &EntityType::SNIFFER,
             &EntityType::TADPOLE,
             &EntityType::VILLAGER,
+            &EntityType::WARDEN,
             &EntityType::ZOMBIE_NAUTILUS,
         ] {
             assert!(

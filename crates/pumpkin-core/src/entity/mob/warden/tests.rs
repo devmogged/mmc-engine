@@ -36,6 +36,182 @@ fn cow(world: &Arc<World>, x: f64) -> Arc<dyn EntityBase> {
 }
 
 #[tokio::test]
+async fn replaced_warden_has_weak_targets_without_native_brain_anger_or_listener() -> TestResult {
+    use crate::world::game_event::{GameEventContext, GameEventListener};
+    use pumpkin_data::game_event::GameEvent;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let target = cow(&world, 1.0);
+    assert!(world.add_entity_silent(target.clone()));
+    let stock = warden(&world);
+    let body = warden(&world);
+    assert!(!stock.can_attack(body.as_ref()));
+    stock.do_push(&target);
+    assert_eq!(stock.active_anger(), 35);
+    let mut native_listeners = 0;
+    stock.for_each_game_event_listener(&mut |_| native_listeners += 1);
+    assert_eq!(native_listeners, 1);
+    let mut native_save = NbtCompound::new();
+    stock.write_custom_nbt(&mut native_save);
+    assert!(native_save.get_compound("Brain").is_some());
+    assert!(native_save.get_compound("listener").is_some());
+
+    let mob = body.get_mob_entity();
+    mob.clear_ai_goals(body.as_ref());
+    assert!(mob.replaced_attack_brain());
+    assert!(body.can_attack(stock.as_ref()));
+    assert!(!body.can_attack(body.as_ref()));
+    assert!(body.prepare_mob_tick());
+    let mut listeners = 0;
+    body.for_each_game_event_listener(&mut |_| listeners += 1);
+    // The world caches this capability for the entity's life. Even an already
+    // indexed listener must refuse every event once its carrier AI is replaced.
+    assert_eq!(listeners, 1);
+    assert!(!body.handle_game_event(
+        &world,
+        GameEvent::Step,
+        &GameEventContext::from_source(Some(&target), None),
+        body.listener_position(),
+    ));
+    body.do_push(&target);
+    body.post_damage_with_context(
+        DamageType::MOB_ATTACK,
+        Some(target.as_ref()),
+        Some(target.as_ref()),
+    );
+    assert_eq!(body.active_anger(), 0);
+    assert!(mob.get_target().is_none());
+
+    let owners = Arc::strong_count(&target);
+    assert!(body.try_apply_mob_target(Some(target.clone())));
+    assert_eq!(Arc::strong_count(&target), owners);
+    assert!(
+        mob.raw_target()
+            .and_then(|weak| weak.upgrade())
+            .is_some_and(|current| Arc::ptr_eq(&current, &target))
+    );
+    let stand = crate::entity::r#type::from_type(
+        &EntityType::ARMOR_STAND,
+        Vector3::new(2.0, 64.0, 0.0),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    assert!(!body.can_attack(stand.as_ref()));
+    assert!(!body.try_apply_mob_target(Some(stand.clone())));
+    mob.set_target(Some(stand));
+    assert!(
+        mob.get_target()
+            .is_some_and(|current| Arc::ptr_eq(&current, &target))
+    );
+    assert!(body.set_mob_target(None, TargetReason::Unknown));
+    assert!(mob.get_target().is_none());
+
+    body.read_custom_nbt(&native_save);
+    body.custom_server_ai_step(body.as_ref());
+    assert_eq!(body.active_anger(), 0);
+    let mut replaced_save = NbtCompound::new();
+    body.write_custom_nbt(&mut replaced_save);
+    assert!(replaced_save.get_compound("Brain").is_none());
+    assert!(replaced_save.get_compound("listener").is_none());
+    assert!(replaced_save.get("anger").is_none());
+    assert!(mob.brain.get().is_none_or(|lock| {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    }));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_warden_weak_target_keeps_vetoed_previous_target() -> TestResult {
+    use crate::plugin::api::events::entity::entity_target::EntityTargetEvent;
+
+    struct Veto(i32);
+    impl EventRwHandler<EntityTargetEvent> for Veto {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityTargetEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_id == self.0 {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let body = warden(&world);
+    let mob = body.get_mob_entity();
+    mob.clear_ai_goals(body.as_ref());
+    let target = cow(&world, 1.0);
+    let other = cow(&world, 2.0);
+    assert!(world.add_entity_silent(target.clone()));
+    assert!(world.add_entity_silent(other.clone()));
+    assert!(body.set_mob_target(Some(target.clone()), TargetReason::Unknown));
+
+    server.plugin_manager.register_blocking(
+        Arc::new(Veto(body.get_entity().entity_id)),
+        EventPriority::Normal,
+        None,
+    );
+    assert!(!body.set_mob_target(Some(other), TargetReason::Unknown));
+    assert!(!body.set_mob_target(None, TargetReason::Unknown));
+    assert!(
+        mob.get_target()
+            .is_some_and(|current| Arc::ptr_eq(&current, &target))
+    );
+    assert!(mob.brain.get().is_none_or(|lock| {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    }));
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_warden_skips_darkness_at_the_native_application_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let viewer = bedrock_viewer(&server, &world, 1).await?;
+    viewer.get_entity().set_pos(Vector3::new(4.5, 64.0, 0.5));
+    viewer
+        .watched_section
+        .store(pumpkin_world::cylindrical_chunk_iterator::Cylindrical::new(
+            viewer.get_entity().chunk_pos.load(),
+            std::num::NonZeroU8::new(8).unwrap(),
+        ));
+    world.add_player(&viewer)?;
+
+    let replaced = warden(&world);
+    let vanilla = warden(&world);
+    replaced.get_mob_entity().clear_ai_goals(replaced.as_ref());
+    for body in [&replaced, &vanilla] {
+        let entity = body.get_entity();
+        let tick = (DARKNESS_INTERVAL - entity.entity_id.rem_euclid(DARKNESS_INTERVAL))
+            % DARKNESS_INTERVAL;
+        entity.tick_count.store(tick, Ordering::Relaxed);
+    }
+    assert!(!viewer.living_entity.has_effect(&StatusEffect::DARKNESS));
+    replaced.custom_server_ai_step(replaced.as_ref());
+    assert!(!viewer.living_entity.has_effect(&StatusEffect::DARKNESS));
+    vanilla.custom_server_ai_step(vanilla.as_ref());
+    assert!(viewer.living_entity.has_effect(&StatusEffect::DARKNESS));
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn triggered_spawn_pairs_underground_and_replays_emergence_after_reload() -> TestResult {
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);

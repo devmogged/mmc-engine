@@ -53,7 +53,8 @@ impl GameEventListener for WardenEntity {
         context: &GameEventContext<'_>,
         pos: Vector3<f64>,
     ) -> bool {
-        if self.listener().data.current.is_some()
+        if self.mob_entity.replaced_attack_brain()
+            || self.listener().data.current.is_some()
             || !vibration::is_valid_vibration(
                 event,
                 context,

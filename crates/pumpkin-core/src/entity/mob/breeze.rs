@@ -128,6 +128,9 @@ impl Mob for BreezeEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        if self.mob_entity.replaced_attack_brain() {
+            return;
+        }
         // Retry a transient veto on the next step, then back off for persistent vetoes.
         const RETRY_INTERVAL: u8 = 20;
         if let Some((pose, delay)) = self.pending_pose_cleanup.take()
@@ -153,7 +156,11 @@ impl Mob for BreezeEntity {
     }
 
     fn can_attack(&self, target: &dyn EntityBase) -> bool {
-        is_breeze_target_type(target.get_entity().entity_type) && self.can_attack_base(target)
+        if self.mob_entity.replaced_attack_brain() {
+            self.mob_entity.accepts_target(target) && self.can_attack_base(target)
+        } else {
+            is_breeze_target_type(target.get_entity().entity_type) && self.can_attack_base(target)
+        }
     }
 
     fn cause_fall_damage(
@@ -306,6 +313,79 @@ mod tests {
         mob.set_target(None);
         assert!(!mob.brain_has_memory_value(types::ATTACK_TARGET.id()));
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replaced_breeze_uses_weak_targets_without_recreating_carrier_brain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::api::events::entity::entity_target::TargetReason;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let other_folder = tempfile::tempdir()?;
+        let other_world = test_support::world(&other_folder);
+        let position = Vector3::new(0.0, 64.0, 0.0);
+        let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
+        let mob = breeze.get_mob_entity();
+        let target = crate::entity::r#type::from_type(
+            &EntityType::SNOW_GOLEM,
+            position,
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        let other = crate::entity::r#type::from_type(
+            &EntityType::IRON_GOLEM,
+            position,
+            &other_world,
+            uuid::Uuid::new_v4(),
+        );
+
+        assert!(!breeze.can_attack(target.as_ref()));
+        let mut native_save = NbtCompound::new();
+        breeze.write_custom_nbt(&mut native_save);
+        assert!(native_save.get_compound("Brain").is_some());
+        mob.clear_ai_goals(breeze.as_ref());
+        assert!(mob.replaced_attack_brain());
+        assert!(breeze.can_attack(target.as_ref()));
+        let owners = Arc::strong_count(&target);
+        assert!(breeze.try_apply_mob_target(Some(target.clone())));
+        assert_eq!(Arc::strong_count(&target), owners);
+        assert!(
+            mob.raw_target()
+                .and_then(|weak| weak.upgrade())
+                .is_some_and(|current| Arc::ptr_eq(&current, &target))
+        );
+
+        assert!(!breeze.try_apply_mob_target(Some(other.clone())));
+        assert!(!breeze.set_mob_target(Some(other.clone()), TargetReason::Unknown));
+        mob.set_target(Some(other));
+        assert!(
+            mob.get_target()
+                .is_some_and(|current| Arc::ptr_eq(&current, &target))
+        );
+        assert!(breeze.set_mob_target(None, TargetReason::Unknown));
+        assert!(mob.get_target().is_none());
+        assert!(breeze.set_mob_target(Some(target.clone()), TargetReason::Unknown));
+        assert_eq!(Arc::strong_count(&target), owners);
+        drop(target);
+        assert!(mob.get_target().is_none());
+
+        breeze.read_custom_nbt(&native_save);
+        mob.refresh_brain(breeze.as_ref());
+        breeze.custom_server_ai_step(breeze.as_ref());
+        let mut replaced_save = NbtCompound::new();
+        breeze.write_custom_nbt(&mut replaced_save);
+        assert!(replaced_save.get_compound("Brain").is_none());
+        assert!(mob.brain.get().is_none_or(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        }));
+
+        world.level.shutdown().await;
+        other_world.level.shutdown().await;
         Ok(())
     }
 
