@@ -189,12 +189,17 @@ async fn saved_due_tick(lazy: BlockStateId) -> Result<(), Box<dyn std::error::Er
     drop(warm);
 
     let cold = world(folder.path())?;
+    // The bare World::load does not start the chunk scheduler. A real cold
+    // disk fetch needs its listener serviced just as on server startup.
+    cold.level.ensure_chunk_system_started();
     let cold_ticket = cold.chunk_load_ticket(chunk_pos, false);
-    let restored = cold
-        .level
-        .try_get_or_fetch_chunk(chunk_pos, Arc::clone)
-        .await
-        .ok_or("missing saved falling chunk")?;
+    let restored = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        cold.level.try_get_or_fetch_chunk(chunk_pos, Arc::clone),
+    )
+    .await
+    .map_err(|_| "timed out loading saved falling chunk")?
+    .ok_or("missing saved falling chunk")?;
     assert!(!cold.level.chunk_eviction_in_progress(&chunk_pos));
     assert_eq!(cold.get_block_state_id_if_loaded(&pos), Some(lazy));
     assert_absent_wrapper(&cold, &restored, &pos);
@@ -405,8 +410,8 @@ fn reject_detached_metadata(
             .get_mut(&stale_identity_pos.chunk_position())
             .ok_or("missing fixture live map")?;
         assert!(live.remove(&stale_identity_pos).is_some());
-        assert!(pending.remove(&stale_identity_pos).is_some());
-    }
+        assert!(pending.remove(&stale_identity_pos).is_some())
+    };
     assert!(guards.get_live_block_entity(&stale_identity_pos).is_none());
     reject_fall(guards, stale_identity_pos, lazy);
     // An unsuccessful takeoff must not silently clear the stale identity.
