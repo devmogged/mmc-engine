@@ -5,7 +5,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use pumpkin_config::world::LevelConfig;
+use pumpkin_config::{lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_core::{
     block::{
         blocks::falling::FallingBlock,
@@ -58,9 +58,16 @@ fn definition(name: &str, lazy_entity: bool, carrier: &Block) -> BlockDefinition
 
 fn world(path: &Path) -> Result<Arc<World>, Box<dyn std::error::Error>> {
     let dimension = Dimension::OVERWORLD.clone();
+    // This synthetic full chunk tests persisted falling state, not lighting.
+    // Use the native uniform-light mode so loading does not regenerate it
+    // from the Features stage solely to relight its empty fixture sections.
+    let config = LevelConfig {
+        lighting: LightingEngineConfig::Full,
+        ..LevelConfig::default()
+    };
     let world = World::load(
         Level::from_root_folder(
-            &LevelConfig::default(),
+            &config,
             path.to_path_buf(),
             0,
             dimension.clone(),
@@ -189,8 +196,38 @@ async fn saved_due_tick(lazy: BlockStateId) -> Result<(), Box<dyn std::error::Er
     drop(warm);
 
     let cold = world(folder.path())?;
-    // The bare World::load does not start the chunk scheduler. A real cold
-    // disk fetch needs its listener serviced just as on server startup.
+    // Inspect the durable image before any cold activation ticket. This
+    // distinguishes missing or corrupt persisted state from scheduler loading.
+    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
+    let stored = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        cold.level.fetch_saved_chunk(chunk_pos),
+    )
+    .await
+    .map_err(|_| "timed out reading persisted falling chunk")??
+    .ok_or("missing persisted falling chunk before activation")?;
+    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
+    assert_eq!(stored.status, pumpkin_data::chunk::ChunkStatus::Full);
+    let relative = pos.chunk_relative_position();
+    assert_eq!(
+        stored.section.get_block_absolute_y(
+            relative.x as usize,
+            relative.y,
+            relative.z as usize,
+        ),
+        Some(lazy)
+    );
+    assert_absent_wrapper(&cold, &stored, &pos);
+    let saved_ticks = stored.block_ticks.to_vec();
+    let [saved_tick] = saved_ticks.as_slice() else {
+        return Err("expected exactly one saved native falling tick".into());
+    };
+    assert_eq!(saved_tick.position, pos);
+    assert_eq!(saved_tick.value.id, lazy.to_block().id);
+    assert_eq!(saved_tick.delay, 1);
+    drop(stored);
+
+    // Exercise the same real scheduler load (tickets also start it lazily).
     cold.level.ensure_chunk_system_started();
     let cold_ticket = cold.chunk_load_ticket(chunk_pos, false);
     let restored = tokio::time::timeout(
@@ -400,7 +437,7 @@ fn reject_detached_metadata(
         .ok_or("missing fixture metadata identity")?;
     assert_eq!(state, lazy);
     assert_ne!(identity, 0);
-    {
+    let pending_removed = {
         let mut pending = chunk
             .pending_block_entities
             .lock()
@@ -410,8 +447,9 @@ fn reject_detached_metadata(
             .get_mut(&stale_identity_pos.chunk_position())
             .ok_or("missing fixture live map")?;
         assert!(live.remove(&stale_identity_pos).is_some());
-        assert!(pending.remove(&stale_identity_pos).is_some())
+        pending.remove(&stale_identity_pos).is_some()
     };
+    assert!(pending_removed);
     assert!(guards.get_live_block_entity(&stale_identity_pos).is_none());
     reject_fall(guards, stale_identity_pos, lazy);
     // An unsuccessful takeoff must not silently clear the stale identity.
