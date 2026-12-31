@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn frozen_iteration_does_not_adopt_a_sprint_requested_after_admission() {
         // Reproduce both observed +1 shapes with the actual manager and completed fence.
-        for (base, ticks, expected) in [(80_i64, 20_i64, 100_i64), (39, 24, 63)] {
+        for (base, ticks, expected) in [(80i64, 20i64, 100i64), (39, 24, 63)] {
             let manager = ServerTickRateManager::new(20.0);
             let boundary = TickBoundary::default();
             let mut age = base;
