@@ -299,27 +299,29 @@ impl AbstractMinecart {
         let picks_up = self.minecart_type() == MinecartType::Rideable
             && entity.velocity.load().horizontal_length_squared() >= RIDEABLE_THRESHOLD;
         if !picks_up {
-            for other in world.get_entities_of_type_at_box(&hitbox, is_minecart) {
+            world.visit_entities_of_type_at_box(&hitbox, is_minecart, |other| {
                 if other.get_entity().entity_id != entity.entity_id
                     && !entity.has_passenger(other.get_entity().entity_id)
                     && other.is_pushable()
                 {
                     other.push(caller);
                 }
-            }
+                std::ops::ControlFlow::Continue(())
+            });
             return;
         }
 
         let own_team = caller.get_team_collision_info();
-        for other in world.get_all_at_box(&hitbox) {
+        world.visit_all_at_box(&hitbox, |other| {
             if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref()) {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
             if !entity.has_passengers() && can_be_picked_up(other.as_ref()) {
                 Self::start_riding(entity, world, other);
             } else {
                 other.push(caller);
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
 }

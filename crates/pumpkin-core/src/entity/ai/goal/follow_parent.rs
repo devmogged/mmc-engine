@@ -38,20 +38,23 @@ impl FollowParentGoal {
         let kind = embedded_kind(mob);
         let mut parent = None;
         let mut nearest = f64::MAX;
-        for candidate in
-            world.get_entities_of_type_at_box(&area.area, |ty| ty == entity.entity_type)
-        {
-            let adult = candidate.get_entity();
-            if adult.age.load(Relaxed) < 0 || embedded_kind(candidate.as_ref()) != kind {
-                continue;
-            }
-            let distance = pos.squared_distance_to_vec(&adult.pos.load());
-            // FollowParentGoal keeps the last adult on a tie, then applies the minimum.
-            if distance <= nearest {
-                nearest = distance;
-                parent = Some(candidate);
-            }
-        }
+        world.visit_entities_of_type_at_box(
+            &area.area,
+            |ty| ty == entity.entity_type,
+            |candidate| {
+                let adult = candidate.get_entity();
+                if adult.age.load(Relaxed) < 0 || embedded_kind(candidate.as_ref()) != kind {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                let distance = pos.squared_distance_to_vec(&adult.pos.load());
+                // FollowParentGoal keeps the last adult on a tie, then applies the minimum.
+                if distance <= nearest {
+                    nearest = distance;
+                    parent = Some(candidate);
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
         parent.filter(|_| nearest >= MIN_DISTANCE_SQ)
     }
 }

@@ -65,28 +65,37 @@ pub(super) fn touch_entities(world: &World, player: &Arc<Player>) {
     if !world.has_entities_in_box(&area) {
         return;
     }
-    let mut orbs = Vec::new();
+    let mut chosen_orb: Option<Arc<dyn EntityBase>> = None;
+    let mut orb_count = 0usize;
+    let mut left_world = false;
     // Removed entities may still be indexed; vanilla's section lookup no longer has them
-    for entity in world.get_entities_of_type_at_box(&area, may_receive_player_touch) {
+    world.visit_entities_of_type_at_box(&area, may_receive_player_touch, |entity| {
         if !entity.receives_player_touch() || entity.get_entity().is_removed() {
-            continue;
+            return std::ops::ControlFlow::Continue(());
         }
         if entity.get_entity().entity_type == &EntityType::EXPERIENCE_ORB {
-            orbs.push(entity);
+            orb_count += 1;
+            if orb_count == 1 || rand::rng().random_range(0..orb_count) == 0 {
+                chosen_orb = Some(entity);
+            }
         } else {
             if !pickup_area(player).intersects(&entity.get_entity().bounding_box.load()) {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
             entity.on_player_collision(player);
             if player.world().uuid != world.uuid {
-                return;
+                left_world = true;
+                return std::ops::ControlFlow::Break(());
             }
         }
+        std::ops::ControlFlow::Continue(())
+    });
+    if left_world {
+        return;
     }
-    if !orbs.is_empty() {
-        let orb = &orbs[rand::rng().random_range(0..orbs.len())];
-        if pickup_area(player).intersects(&orb.get_entity().bounding_box.load()) {
-            orb.on_player_collision(player);
-        }
+    if let Some(orb) = chosen_orb
+        && pickup_area(player).intersects(&orb.get_entity().bounding_box.load())
+    {
+        orb.on_player_collision(player);
     }
 }

@@ -577,16 +577,19 @@ impl AbstractMinecart {
         }
         let world = entity.world.load();
         let own_team = caller.get_team_collision_info();
-        for other in world.get_all_at_box(&hitbox) {
+        let mut picked_up = false;
+        world.visit_all_at_box(&hitbox, |other| {
             if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
                 && !entity.has_passengers()
                 && can_be_picked_up(other.as_ref())
                 && Self::start_riding(entity, &world, other)
             {
-                return true;
+                picked_up = true;
+                return std::ops::ControlFlow::Break(());
             }
-        }
-        false
+            std::ops::ControlFlow::Continue(())
+        });
+        picked_up
     }
 
     /// Vanilla `NewMinecartBehavior.pushEntities`.
@@ -600,16 +603,17 @@ impl AbstractMinecart {
         let mut pushed = false;
         if self.minecart_type() == MinecartType::Rideable {
             let own_team = caller.get_team_collision_info();
-            for other in world.get_all_at_box(&hitbox) {
+            world.visit_all_at_box(&hitbox, |other| {
                 if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
                     && (entity.has_passengers() || !can_be_picked_up(other.as_ref()))
                 {
                     other.push(caller);
                     pushed = true;
                 }
-            }
+                std::ops::ControlFlow::Continue(())
+            });
         } else {
-            for other in world.get_entities_of_type_at_box(&hitbox, is_minecart) {
+            world.visit_entities_of_type_at_box(&hitbox, is_minecart, |other| {
                 if other.get_entity().entity_id != entity.entity_id
                     && !entity.has_passenger(other.get_entity().entity_id)
                     && other.is_pushable()
@@ -617,7 +621,8 @@ impl AbstractMinecart {
                     other.push(caller);
                     pushed = true;
                 }
-            }
+                std::ops::ControlFlow::Continue(())
+            });
         }
         pushed
     }

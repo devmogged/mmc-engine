@@ -267,13 +267,21 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         {
             continue;
         }
-        if world
-            .get_entities_of_type_at_box(&search_box, |ty| ty.id == entity_type.id)
-            .iter()
-            .filter(|e| matches_spawn_target(entity_type, custom_kind, e.as_ref()))
-            .count() as i32
-            >= params.max_nearby_entities
-        {
+        let mut nearby = 0i32;
+        world.visit_entities_of_type_at_box(
+            &search_box,
+            |ty| ty.id == entity_type.id,
+            |e| {
+                if matches_spawn_target(entity_type, custom_kind, e.as_ref()) {
+                    nearby += 1;
+                    if nearby >= params.max_nearby_entities {
+                        return std::ops::ControlFlow::Break(());
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
+        if nearby >= params.max_nearby_entities {
             reset_spawner_delay(delay, params.min_delay, params.max_delay, on_reset);
             return;
         }

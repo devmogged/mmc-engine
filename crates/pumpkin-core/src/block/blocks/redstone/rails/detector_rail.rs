@@ -66,9 +66,11 @@ impl DetectorRailBlock {
         // Search bounding box matching vanilla AABB (0.2 to 0.8 on X and Z, 0.0 to 0.8 on Y)
         let search_box = BoundingBox::new_array([0.2, 0.0, 0.2], [0.8, 0.8, 0.8]).at_pos(*pos);
 
-        let has_minecart = !world
-            .get_entities_of_type_at_box(&search_box, is_minecart)
-            .is_empty();
+        let mut has_minecart = false;
+        world.visit_entities_of_type_at_box(&search_box, is_minecart, |_| {
+            has_minecart = true;
+            std::ops::ControlFlow::Break(())
+        });
 
         let mut props = DetectorRailProperties::from_state_id(state_id);
         let was_pressed = props.powered;
@@ -198,26 +200,37 @@ impl BlockBehaviour for DetectorRailBlock {
         }
         let search_box =
             BoundingBox::new_array([0.2, 0.0, 0.2], [0.8, 0.8, 0.8]).at_pos(*args.position);
-        let found = args
-            .world
-            .get_entities_of_type_at_box(&search_box, is_minecart);
-        let carts = || {
-            found
-                .iter()
-                .filter_map(|cart| cart.cast_any().downcast_ref::<AbstractMinecart>())
-        };
-        if let Some(command_block) = carts().find_map(AbstractMinecart::command_block) {
-            // Vanilla passes the count on unclamped; saturate instead of wrapping.
-            let count = command_block.get_success_count().max(0);
-            return Some(u8::try_from(count).unwrap_or(u8::MAX));
-        }
-        if let Some(output) = carts().find_map(AbstractMinecart::native_detector_output) {
-            return Some(output.min(15));
-        }
+        let mut command_output = None;
+        let mut native_output = None;
+        let mut container_output = None;
+        args.world
+            .visit_entities_of_type_at_box(&search_box, is_minecart, |cart| {
+                let Some(cart) = cart.cast_any().downcast_ref::<AbstractMinecart>() else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                if let Some(command_block) = cart.command_block() {
+                    // Vanilla passes the count on unclamped; saturate instead of wrapping.
+                    let count = command_block.get_success_count().max(0);
+                    command_output = Some(u8::try_from(count).unwrap_or(u8::MAX));
+                    return std::ops::ControlFlow::Break(());
+                }
+                if native_output.is_none()
+                    && let Some(output) = cart.native_detector_output()
+                {
+                    native_output = Some(output.min(15));
+                }
+                if container_output.is_none()
+                    && cart.vehicle.entity.is_alive()
+                    && let Some(signal) = cart.container_signal()
+                {
+                    container_output = Some(signal);
+                }
+                std::ops::ControlFlow::Continue(())
+            });
         Some(
-            carts()
-                .filter(|cart| cart.vehicle.entity.is_alive())
-                .find_map(AbstractMinecart::container_signal)
+            command_output
+                .or(native_output)
+                .or(container_output)
                 .unwrap_or(0),
         )
     }

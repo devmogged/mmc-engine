@@ -243,21 +243,19 @@ impl PistonBlockEntity {
             return;
         };
         let aabb = self.move_by_position_and_progress(bounds);
-        let entities = world
-            .get_all_at_box(&Self::movement_area(aabb, movement, delta_progress).minmax(&aabb));
-        if entities.is_empty() {
-            return;
-        }
-        let cause_bounce = world
-            .block_registry
-            .launches_entities_when_moved(self.pushed_block());
+        let search_box = Self::movement_area(aabb, movement, delta_progress).minmax(&aabb);
+        let mut cause_bounce: Option<bool> = None;
 
-        for entity in &entities {
+        world.visit_all_at_box(&search_box, |entity| {
             let entity = entity.as_ref();
             if entity.piston_push_reaction() == PistonBehavior::Ignore {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
-            if cause_bounce {
+            if *cause_bounce.get_or_insert_with(|| {
+                world
+                    .block_registry
+                    .launches_entities_when_moved(self.pushed_block())
+            }) {
                 if !entity.is_client_authoritative() {
                     let base = entity.get_entity();
                     base.velocity
@@ -290,7 +288,8 @@ impl PistonBlockEntity {
                     self.fix_entity_within_piston_base(entity, movement, delta_progress);
                 }
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
 
     /// Vanilla `fixEntityWithinPistonBase`: a retracting head shoves entities it pulled into
@@ -339,11 +338,12 @@ impl PistonBlockEntity {
             Vector3::new(1.0, STICKY_BOX_TOP, 1.0),
         ));
         let delta_progress = f64::from(new_progress - self.current_progress.load());
-        for entity in world.get_all_at_box(&aabb) {
+        world.visit_all_at_box(&aabb, |entity| {
             if self.matches_sticky_criteria(&aabb, entity.as_ref()) {
                 Self::move_entity_by_piston(movement, entity.as_ref(), delta_progress, movement);
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
 
     /// Vanilla `matchesStickyCritera`.
