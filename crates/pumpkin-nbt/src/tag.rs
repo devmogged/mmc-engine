@@ -99,50 +99,49 @@ impl NbtTag {
     ///
     /// A *wrapper compound* is a compound that stores exactly one
     /// key-value pair, an empty string key (`""`) and an `NbtTag`.
-    fn is_wrapper_compound(compound: &NbtCompound) -> bool {
+    pub(crate) fn is_wrapper_compound(compound: &NbtCompound) -> bool {
         compound.child_tags.len() == 1 && compound.child_tags.contains_key("")
-    }
-
-    /// Wraps the provided tag if needed with the provided element type of list
-    /// the wrapped tag, if any, would be added to.
-    fn wrap_tag_if_needed(element_type: u8, tag: Self) -> Self {
-        if element_type == COMPOUND_ID {
-            if let Self::Compound(compound) = &tag
-                && !Self::is_wrapper_compound(compound)
-            {
-                tag
-            } else {
-                Self::wrap_tag(tag)
-            }
-        } else {
-            tag
-        }
-    }
-
-    fn wrap_tag(tag: Self) -> Self {
-        let mut compound = NbtCompound::new();
-        compound.put("", tag);
-        Self::Compound(compound)
     }
 
     /// Serializes the tag payload without writing its type ID.
     pub fn serialize_data<W: NbtWriteHelper>(self, w: &mut W) -> serializer::Result<()> {
+        self.serialize_data_ref(w)
+    }
+
+    /// Serializes the tag payload by reference without writing its type ID.
+    pub fn serialize_data_ref<W: NbtWriteHelper>(&self, w: &mut W) -> serializer::Result<()> {
         self.serialize_data_with(w, false)
     }
 
+    /// Serializes an element of a compound list, wrapping it in `{ "": element }` when required.
+    pub fn serialize_compound_list_element_ref<W: NbtWriteHelper>(
+        compound: &NbtCompound,
+        w: &mut W,
+    ) -> serializer::Result<()> {
+        if Self::is_wrapper_compound(compound) {
+            w.write_u8(COMPOUND_ID)?;
+            w.write_string("")?;
+            compound.serialize_content_with(w, false)?;
+            w.write_u8(END_ID)?;
+            Ok(())
+        } else {
+            compound.serialize_content_with(w, false)
+        }
+    }
+
     pub(crate) fn serialize_data_with<W: NbtWriteHelper>(
-        self,
+        &self,
         w: &mut W,
         sorted: bool,
     ) -> serializer::Result<()> {
         match self {
             Self::End => {}
-            Self::Byte(byte) => w.write_i8(byte)?,
-            Self::Short(short) => w.write_i16(short)?,
-            Self::Int(int) => w.write_i32(int)?,
-            Self::Long(long) => w.write_i64(long)?,
-            Self::Float(float) => w.write_f32(float)?,
-            Self::Double(double) => w.write_f64(double)?,
+            Self::Byte(byte) => w.write_i8(*byte)?,
+            Self::Short(short) => w.write_i16(*short)?,
+            Self::Int(int) => w.write_i32(*int)?,
+            Self::Long(long) => w.write_i64(*long)?,
+            Self::Float(float) => w.write_f32(*float)?,
+            Self::Double(double) => w.write_f64(*double)?,
             Self::ByteArray(byte_array) => {
                 let len = byte_array.len();
                 if len > i32::MAX as usize {
@@ -157,7 +156,7 @@ impl NbtTag {
                 w.write_slice(bytes)?;
             }
             Self::String(string) => {
-                w.write_string(&string)?;
+                w.write_string(string)?;
             }
             Self::List(list) => {
                 let len = list.len();
@@ -165,7 +164,7 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
-                let list_element_id = Self::get_list_element_type_id(&list);
+                let list_element_id = Self::get_list_element_type_id(list);
 
                 w.write_u8(list_element_id)?;
                 w.write_i32(len as i32)?;
@@ -173,8 +172,21 @@ impl NbtTag {
                     // Since tags in the same list tag must have the same type,
                     // we need to handle those of different tag types by
                     // wrapping them in `NbtCompound`s if needed.
-                    Self::wrap_tag_if_needed(list_element_id, nbt_tag)
-                        .serialize_data_with(w, sorted)?;
+                    if list_element_id == COMPOUND_ID {
+                        match nbt_tag {
+                            Self::Compound(compound) if !Self::is_wrapper_compound(compound) => {
+                                compound.serialize_content_with(w, sorted)?;
+                            }
+                            _ => {
+                                w.write_u8(nbt_tag.get_type_id())?;
+                                w.write_string("")?;
+                                nbt_tag.serialize_data_with(w, sorted)?;
+                                w.write_u8(END_ID)?;
+                            }
+                        }
+                    } else {
+                        nbt_tag.serialize_data_with(w, sorted)?;
+                    }
                 }
             }
             Self::Compound(compound) => {
@@ -187,7 +199,7 @@ impl NbtTag {
                 }
 
                 w.write_i32(len as i32)?;
-                for int in int_array {
+                for &int in int_array {
                     w.write_i32(int)?;
                 }
             }
@@ -198,7 +210,7 @@ impl NbtTag {
                 }
 
                 w.write_i32(len as i32)?;
-                for long in long_array {
+                for &long in long_array {
                     w.write_i64(long)?;
                 }
             }

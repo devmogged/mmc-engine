@@ -223,13 +223,16 @@ impl Nbt {
     #[must_use]
     pub fn write_unnamed(self) -> Bytes {
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperJava::new(&mut bytes);
-
-        if writer.write_u8(COMPOUND_ID).is_ok() {
-            let _ = self.root_tag.serialize_content(&mut writer);
-        }
-
+        Self::write_unnamed_ref_into(&self.root_tag, &mut bytes);
         bytes.into()
+    }
+
+    /// Appends an unnamed root compound directly into `out` without cloning.
+    pub fn write_unnamed_ref_into(compound: &NbtCompound, out: &mut Vec<u8>) {
+        let mut writer = NbtWriteHelperJava::new(out);
+        if writer.write_u8(COMPOUND_ID).is_ok() {
+            let _ = compound.serialize_content_ref(&mut writer);
+        }
     }
 
     /// Serializes this document without the root compound's name, sorting compound keys
@@ -280,5 +283,43 @@ where
 impl AsMut<NbtCompound> for Nbt {
     fn as_mut(&mut self) -> &mut NbtCompound {
         &mut self.root_tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deserializer::NbtReadHelperJava;
+
+    #[test]
+    fn write_unnamed_ref_into_round_trips_mixed_lists_and_wrappers() {
+        let mut wrapper = NbtCompound::new();
+        wrapper.put_int("", 7);
+
+        let mut inner = NbtCompound::new();
+        inner.put_string("id", "minecraft:pig".into());
+
+        let mut root = NbtCompound::new();
+        root.put_list(
+            "mixed",
+            vec![
+                NbtTag::Int(1),
+                NbtTag::String("two".into()),
+                NbtTag::Compound(wrapper.clone()),
+                NbtTag::Compound(inner.clone()),
+            ],
+        );
+        root.put_list(
+            "compounds",
+            vec![NbtTag::Compound(wrapper), NbtTag::Compound(inner)],
+        );
+
+        let mut streamed = Vec::new();
+        Nbt::write_unnamed_ref_into(&root, &mut streamed);
+
+        let mut cursor = io::Cursor::new(streamed.as_slice());
+        let mut reader = NbtReadHelperJava::new(&mut cursor);
+        let decoded = Nbt::read_unnamed(&mut reader).unwrap();
+        assert_eq!(decoded.root_tag, root);
     }
 }
