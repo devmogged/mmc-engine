@@ -224,6 +224,14 @@ impl Animal for HorseEntity {
 impl Mob for HorseEntity {
     crate::abstract_horse_mob_hooks!();
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::passive::abstract_horse::horse_audited_brain_reach(self))
+    }
+
     fn mob_hurt_gear_slots(&self, gear: GearDamage) -> &'static [EquipmentSlot] {
         match gear {
             GearDamage::Armor => &[EquipmentSlot::BODY],

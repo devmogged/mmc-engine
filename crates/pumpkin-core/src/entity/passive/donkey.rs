@@ -104,6 +104,14 @@ impl Animal for DonkeyEntity {
 impl Mob for DonkeyEntity {
     crate::abstract_horse_mob_hooks!();
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::passive::abstract_horse::horse_audited_brain_reach(self))
+    }
+
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
         crate::entity::passive::abstract_horse::can_use_slot(self, slot)
     }

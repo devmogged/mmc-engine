@@ -1116,6 +1116,20 @@ fn is_wood_sound_type(sound_type: &SoundType) -> bool {
         .is_some_and(|sets| sets.contains(sound_type.name))
 }
 
+/// Extra entity reach from `AbstractHorse::follow_mommy` for bred foals.
+pub(crate) fn horse_audited_brain_reach<H: AbstractHorse>(
+    horse: &H,
+) -> crate::entity::ai::goal::GoalReach {
+    if horse.is_bred() && horse.is_baby() && !horse.is_eating() {
+        crate::entity::ai::goal::GoalReach {
+            entities: MOMMY_RANGE,
+            ..Default::default()
+        }
+    } else {
+        crate::entity::ai::goal::GoalReach::default()
+    }
+}
+
 /// The path is dropped on purpose; only the navigator target is kept, so the foal heads for
 /// its parent on the next path recompute.
 pub fn follow_mommy<H: AbstractHorse>(horse: &H) {

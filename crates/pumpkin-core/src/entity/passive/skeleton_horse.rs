@@ -127,6 +127,14 @@ impl Animal for SkeletonHorseEntity {
 impl Mob for SkeletonHorseEntity {
     crate::abstract_horse_mob_hooks!();
 
+    fn has_audited_tick(&self) -> bool {
+        !self.is_trap()
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::passive::abstract_horse::horse_audited_brain_reach(self))
+    }
+
     fn mob_play_step_sound(&self, pos: &BlockPos, state: &BlockState) {
         play_horse_step_sound(self, pos, state);
     }

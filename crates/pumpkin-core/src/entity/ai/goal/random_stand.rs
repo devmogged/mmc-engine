@@ -1,4 +1,4 @@
-use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::goal::{Controls, Goal, GoalReach};
 use crate::entity::mob::Mob;
 use rand::RngExt;
 
@@ -45,5 +45,9 @@ impl Goal for RandomStandGoal {
 
     fn controls(&self) -> Controls {
         Controls::empty()
+    }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
     }
 }

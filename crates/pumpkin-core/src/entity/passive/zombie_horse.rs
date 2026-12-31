@@ -145,6 +145,14 @@ impl Animal for ZombieHorseEntity {
 impl Mob for ZombieHorseEntity {
     crate::abstract_horse_mob_hooks!();
 
+    fn has_audited_tick(&self) -> bool {
+        true
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::passive::abstract_horse::horse_audited_brain_reach(self))
+    }
+
     fn charge_speed_modifier(&self) -> f32 {
         1.4
     }

@@ -2,7 +2,7 @@ use pumpkin_data::entity::EntityStatus;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use rand::RngExt;
 
-use super::{Controls, Goal};
+use super::{Controls, Goal, GoalReach};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::util::default_random_pos;
 use crate::entity::mob::Mob;
@@ -118,5 +118,9 @@ impl Goal for RunAroundLikeCrazyGoal {
 
     fn controls(&self) -> Controls {
         self.goal_control
+    }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        (!running && !mob.get_entity().has_passengers()).then(GoalReach::default)
     }
 }
