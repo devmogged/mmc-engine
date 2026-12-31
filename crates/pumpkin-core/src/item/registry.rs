@@ -435,6 +435,13 @@ impl ItemRegistry {
                 .is_some_and(|handler| handler.fixed_potion_at_hand_finish(item))
     }
 
+    pub(crate) fn reset_time_since_rest_at_hand_finish(item: u16) -> bool {
+        item >= Item::VANILLA_COUNT
+            && CONTENT_BEHAVIOUR
+                .get()
+                .is_some_and(|handler| handler.reset_time_since_rest_at_hand_finish(item))
+    }
+
     pub(crate) fn content_use(
         stack: &ItemStack,
         player: &Player,
