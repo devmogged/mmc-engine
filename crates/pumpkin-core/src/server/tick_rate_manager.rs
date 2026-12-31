@@ -425,7 +425,9 @@ impl ServerTickRateManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{OFFER_SHIFT, RUN_MASK, RUN_NORMAL, RUN_SPRINT, ServerTickRateManager, SprintReport};
+    use super::{
+        OFFER_SHIFT, RUN_MASK, RUN_NORMAL, RUN_SPRINT, ServerTickRateManager, SprintReport,
+    };
     use crate::server::tick_boundary::TickBoundary;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
