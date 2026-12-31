@@ -572,6 +572,36 @@ pub struct WornClickBefore {
     pub epoch: u64,
 }
 
+/// Exact owner-side pre-listener image for an ordinary cursor return. A client
+/// state ID is carried only as a match to the native revision, never as a
+/// proposed item image.
+pub struct PlayerReturnBefore {
+    pub screen_slot: i32,
+    pub inventory_slot: usize,
+    pub revision: i32,
+    pub player: crate::native_menu::PlayerSnapshot,
+    pub cursor: ItemStack,
+}
+
+/// The opt-in stale-presentation return is either an unchanged ordinary
+/// click path, a checked payment, or a refusal without client hash admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerReturnClick {
+    Ordinary,
+    Committed,
+    Refused,
+}
+
+/// An opaque, owner-local lease. Its lifetime protects an exact current
+/// native view through the already staged player-only durable commit.
+pub trait PlayerReturnCommitLease {}
+
+/// The native packet handler lends this one-use fence only for its actual
+/// pre-listener return image. Acquisition must not wait with a screen locked.
+pub trait PlayerReturnCommitFence {
+    fn try_enter(&mut self) -> Option<Box<dyn PlayerReturnCommitLease + '_>>;
+}
+
 /// Native `RecipeBook` placement quote for a negotiated private inventory.
 ///
 /// Ordinary placement still uses the existing native planner. An extension
@@ -653,6 +683,42 @@ pub trait ScreenHandler: Send + Sync {
         _player: &dyn InventoryPlayer,
         _before: &WornClickBefore,
     ) -> bool {
+        false
+    }
+
+    /// Observe a narrow ordinary player return before blocking click listeners.
+    /// Ordinary handlers do not opt in.
+    fn player_return_before(
+        &self,
+        _slot: i32,
+        _button: i32,
+        _action: &SlotActionType,
+        _player: &dyn InventoryPlayer,
+        _revision: i32,
+    ) -> Option<PlayerReturnBefore> {
+        None
+    }
+
+    /// The native owner has checked the actual packet revision again, and
+    /// lends the same active-view fence to this single gesture.
+    fn on_player_return_slot_click(
+        &mut self,
+        slot: i32,
+        button: i32,
+        action: SlotActionType,
+        player: &dyn InventoryPlayer,
+        _before: &PlayerReturnBefore,
+        _fence: &mut dyn PlayerReturnCommitFence,
+    ) -> PlayerReturnClick {
+        self.on_slot_click(slot, button, action, player);
+        PlayerReturnClick::Ordinary
+    }
+
+    /// Mark an opt-in view retired before an actual close can publish or settle.
+    /// Existing ordinary and negotiated handlers retain their close behavior.
+    fn begin_ordinary_close(&mut self) {}
+
+    fn player_return_unretired(&self) -> bool {
         false
     }
 
