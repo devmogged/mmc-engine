@@ -8048,7 +8048,9 @@ mod hand_rest_reset_tests {
         let not_drink = ItemStack::new(1, &Item::STONE);
 
         assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 0);
-        assert!(!ItemRegistry::reset_time_since_rest_at_hand_finish(drink.item.id));
+        assert!(!ItemRegistry::reset_time_since_rest_at_hand_finish(
+            drink.item.id
+        ));
         player.set_custom_stat(CustomStatistic::TimeSinceRest, 600);
         player.set_custom_stat(CustomStatistic::PlayTime, 900);
         other.set_custom_stat(CustomStatistic::TimeSinceRest, 700);
