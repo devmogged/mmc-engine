@@ -73,12 +73,10 @@ impl Ticker {
             // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
             let manager = &server.tick_rate_manager;
-            let sprinting = manager.is_sprinting();
-            let this_tick_nanos = if sprinting {
-                0
-            } else {
-                manager.nanoseconds_per_tick()
-            };
+            // The completed fence includes the control decision and the entire workload.
+            server.tick_boundary.begin();
+            let iteration = manager.begin_tick();
+            let this_tick_nanos = iteration.nanoseconds;
 
             // Vanilla `MinecraftServer.runServer`: skip ticks when more than
             // `OVERLOADED_THRESHOLD + 20 * nanosecondsPerTick` behind (~2s at 20 TPS).
@@ -95,9 +93,6 @@ impl Ticker {
             // following iteration catch-up-runs with no park.
             schedule.next_tick_nanos += this_tick_nanos;
 
-            server.tick_boundary.begin();
-            manager.tick();
-
             let tick_number = server.tick_count.load(Ordering::Relaxed);
             if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
                 server
@@ -108,15 +103,12 @@ impl Ticker {
             #[cfg(feature = "gametest")]
             let should_tick_game_tests = server.game_test_driver.has_work(server);
 
-            if sprinting {
-                manager.start_sprint_tick_work();
-                server.tick();
-
-                if manager.end_sprint_tick_work() {
-                    manager.finish_tick_sprint(server);
-                }
-            } else {
-                server.tick();
+            let sprint_work = iteration
+                .sprint_generation
+                .map(|generation| (generation, Instant::now()));
+            server.tick();
+            if let Some((generation, sprint_start)) = sprint_work {
+                manager.complete_sprint_tick(server, generation, sprint_start.elapsed());
             }
 
             #[cfg(feature = "gametest")]
