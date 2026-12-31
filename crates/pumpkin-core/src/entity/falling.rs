@@ -272,22 +272,36 @@ impl FallingEntity {
     ) -> Option<Arc<Self>> {
         let (falling, leftover) = Self::prepare_transition(world, position, block_state)?;
 
-        // Every registered custom block has a host-managed block entity, even
-        // stateless blocks such as corium. Allow the empty storage wrapper,
-        // but do not move arbitrary inventories or other persistent machines.
-        if !block_state.is_vanilla() && block_state.to_state().has_block_entity() {
-            let stored = world.get_block_entity(&position)?;
-            let mut data = NbtCompound::new();
-            stored.write_nbt(&mut data);
-            if !data.child_tags.is_empty() {
-                return None;
-            }
-        }
+        // A stateless custom block may have either an empty storage wrapper
+        // or a registered lazy wrapper that has never been materialized.
+        // Neither permits discarding arbitrary persistent machine data.
+        let absent_wrapper =
+            if !block_state.is_vanilla() && block_state.to_state().has_block_entity() {
+                let stored = world.get_block_entity(&position);
+                if let Some(stored) = &stored {
+                    let mut data = NbtCompound::new();
+                    stored.write_nbt(&mut data);
+                    if !data.child_tags.is_empty() {
+                        return None;
+                    }
+                }
+                stored.is_none()
+            } else {
+                false
+            };
 
         // An event handler may have run long enough for another task to change the source block.
-        world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
-            current == observed
-        })?;
+        if absent_wrapper {
+            // A recomputed falling state is not proof about a missing source entity.
+            if block_state != observed {
+                return None;
+            }
+            world.replace_absent_lazy_falling_source(&position, observed, leftover)?;
+        } else {
+            world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
+                current == observed
+            })?;
+        }
         falling.falls_upward.store(falls_upward, Ordering::Relaxed);
         let falling = Arc::new(falling);
         world.spawn_entity_non_save(falling.clone());
