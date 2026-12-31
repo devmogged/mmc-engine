@@ -229,8 +229,7 @@ pub trait TamableAnimal: Animal {
         let owner = nbt.get_uuid("Owner");
         self.set_owner(owner);
         let tame = owner.is_some() || nbt.get_bool("IsTame").unwrap_or(false);
-        if tame
-            || (self.get_entity().entity_type == &EntityType::WOLF && has_saved_max_health(nbt))
+        if tame || (self.get_entity().entity_type == &EntityType::WOLF && has_saved_max_health(nbt))
         {
             // Hydration has already restored the explicit attributes and health.
             // Do not replay the wolf's gameplay tame/untame health side effects.
@@ -329,18 +328,18 @@ mod tests {
 
         tamable.set_tame(true);
         assert!(tamable.is_tame());
-        assert_eq!(living.get_max_health().to_bits(), 40.0_f32.to_bits());
-        assert_eq!(living.health.load().to_bits(), 40.0_f32.to_bits());
+        assert_eq!(living.get_max_health().to_bits(), 40.0f32.to_bits());
+        assert_eq!(living.health.load().to_bits(), 40.0f32.to_bits());
         tamable.set_tame(false);
         assert!(!tamable.is_tame());
-        assert_eq!(living.get_max_health().to_bits(), 8.0_f32.to_bits());
+        assert_eq!(living.get_max_health().to_bits(), 8.0f32.to_bits());
 
         // Old ownerless NBT with no saved max-health row retains the legacy
         // default restoration instead of keeping a stale tamed value.
         tamable.set_tame(true);
         tamable.read_tamable_nbt(&NbtCompound::new());
         assert!(!tamable.is_tame());
-        assert_eq!(living.get_max_health().to_bits(), 8.0_f32.to_bits());
+        assert_eq!(living.get_max_health().to_bits(), 8.0f32.to_bits());
 
         // Loading an actual owned wolf still restores its flag and wounds
         // without replaying the ordinary tame healing side effect.
@@ -358,9 +357,9 @@ mod tests {
         assert_eq!(restored_tamable.get_owner(), Some(owner));
         assert_eq!(
             restored_living.get_max_health().to_bits(),
-            40.0_f32.to_bits()
+            40.0f32.to_bits()
         );
-        assert_eq!(restored_living.health.load().to_bits(), 17.0_f32.to_bits());
+        assert_eq!(restored_living.health.load().to_bits(), 17.0f32.to_bits());
 
         world.level.shutdown().await;
         Ok(())
