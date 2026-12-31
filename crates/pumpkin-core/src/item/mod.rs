@@ -121,6 +121,11 @@ pub trait ItemBehaviour: Send + Sync {
         false
     }
 
+    /// An explicitly registered drink resets the consuming player's rest clock at native hand finish.
+    fn reset_time_since_rest_at_hand_finish(&self, _item: u16) -> bool {
+        false
+    }
+
     /// Handles a content item use and replaces the default completion when it returns true.
     fn content_use(
         &self,
