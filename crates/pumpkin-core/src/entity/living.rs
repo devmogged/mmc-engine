@@ -6961,33 +6961,10 @@ impl EntityBase for LivingEntity {
         }
 
         // Current active item
-        if self.item_use_time.load(Ordering::Relaxed) > 0
-            && self.item_use_time.fetch_sub(1, Ordering::Relaxed) <= 1
-        {
-            let item_in_use = self
-                .item_in_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let hand = *self
-                .active_hand
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let (Some(item), Some(hand)) = (item_in_use.as_ref(), hand) {
-                let handled = caller.get_player().is_some_and(|player| {
-                    crate::item::registry::ItemRegistry::content_use(
-                        item,
-                        player,
-                        hand,
-                        crate::item::ContentItemUse::Finish,
-                    )
-                });
-                if !handled {
-                    self.finish_active_consumable(caller, hand, item);
-                }
-            }
-            self.clear_active_hand();
-        }
+        self.tick_active_item_stack(
+            caller,
+            crate::item::registry::ItemRegistry::reset_time_since_rest_at_hand_finish,
+        );
 
         if self.hurt_cooldown.load(Relaxed) > 0 {
             self.hurt_cooldown.fetch_sub(1, Relaxed);
@@ -7183,7 +7160,47 @@ impl LivingEntity {
             .emit_game_event(event.name(), self.entity.pos.load());
     }
 
-    fn finish_active_consumable(&self, caller: &dyn EntityBase, hand: Hand, expected: &ItemStack) {
+    fn tick_active_item_stack(
+        &self,
+        caller: &dyn EntityBase,
+        reset_rest: impl FnOnce(u16) -> bool,
+    ) {
+        if self.item_use_time.load(Ordering::Relaxed) > 0
+            && self.item_use_time.fetch_sub(1, Ordering::Relaxed) <= 1
+        {
+            let item_in_use = self
+                .item_in_use
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let hand = *self
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let (Some(item), Some(hand)) = (item_in_use.as_ref(), hand) {
+                let handled = caller.get_player().is_some_and(|player| {
+                    crate::item::registry::ItemRegistry::content_use(
+                        item,
+                        player,
+                        hand,
+                        crate::item::ContentItemUse::Finish,
+                    )
+                });
+                if !handled {
+                    self.finish_active_consumable(caller, hand, item, reset_rest(item.item.id));
+                }
+            }
+            self.clear_active_hand();
+        }
+    }
+
+    fn finish_active_consumable(
+        &self,
+        caller: &dyn EntityBase,
+        hand: Hand,
+        expected: &ItemStack,
+        reset_time_since_rest: bool,
+    ) {
         if expected.get_data_component::<ConsumableImpl>().is_none() {
             return;
         }
@@ -7228,6 +7245,12 @@ impl LivingEntity {
         }
         let potion = completed_hand_potion_source(expected, use_registered);
         self.complete_consumption(caller, expected, &potion);
+        if reset_time_since_rest
+            && let Some(player) = player
+            && !player.is_connectionless_actor()
+        {
+            player.set_custom_stat(CustomStatistic::TimeSinceRest, 0);
+        }
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
@@ -7988,6 +8011,108 @@ pub fn source_weapon_item(source: Option<&dyn EntityBase>) -> Option<ItemStack> 
     source
         .get_living_entity()
         .map(|living| living.weapon_item(source))
+}
+
+#[cfg(test)]
+mod hand_rest_reset_tests {
+    use super::{CustomStatistic, Hand, NbtCompound};
+    use crate::entity::EntityBase;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::player::statistics::Statistics;
+    use crate::item::registry::ItemRegistry;
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rest_reset_requires_committed_native_player_hand_finish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "RestFinish")?;
+        let (other, _other_peer) = java_sound_recipient(&server, &world, "RestControl")?;
+        let living = &player.living_entity;
+        let drink = ItemStack::new(1, &Item::HONEY_BOTTLE);
+        let not_drink = ItemStack::new(1, &Item::STONE);
+
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 0);
+        assert!(!ItemRegistry::reset_time_since_rest_at_hand_finish(
+            drink.item.id
+        ));
+        player.set_custom_stat(CustomStatistic::TimeSinceRest, 600);
+        player.set_custom_stat(CustomStatistic::PlayTime, 900);
+        other.set_custom_stat(CustomStatistic::TimeSinceRest, 700);
+
+        player.inventory.set_stack(0, drink.clone());
+        living.set_active_hand(Hand::Right, drink.clone(), 40);
+        for _ in 0..16 {
+            living.tick_active_item_stack(player.as_ref(), |_| true);
+        }
+        living.clear_active_hand();
+        for _ in 0..40 {
+            living.tick_active_item_stack(player.as_ref(), |_| true);
+        }
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 600);
+        assert_eq!(player.inventory.get_stack(0).item, &Item::HONEY_BOTTLE);
+
+        player.inventory.set_stack(0, not_drink.clone());
+        living.finish_active_consumable(player.as_ref(), Hand::Right, &drink, true);
+        living.finish_active_consumable(player.as_ref(), Hand::Right, &not_drink, true);
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 600);
+        assert_eq!(player.inventory.get_stack(0).item, &Item::STONE);
+
+        player.inventory.set_stack(0, drink.clone());
+        living.set_active_hand(Hand::Right, drink.clone(), 40);
+        for _ in 0..40 {
+            living.tick_active_item_stack(
+                player.as_ref(),
+                ItemRegistry::reset_time_since_rest_at_hand_finish,
+            );
+        }
+        assert_eq!(player.inventory.get_stack(0).item, &Item::GLASS_BOTTLE);
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 600);
+
+        // Exercise the exact same private native timer/finish with a selected policy.
+        // The actual vanilla registration above is the default-off control.
+        player.inventory.set_stack(0, drink.clone());
+        living.set_active_hand(Hand::Right, drink, 40);
+        for _ in 0..39 {
+            living.tick_active_item_stack(player.as_ref(), |_| true);
+        }
+        assert_eq!(player.inventory.get_stack(0).item, &Item::HONEY_BOTTLE);
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 600);
+        living.tick_active_item_stack(player.as_ref(), |_| true);
+        assert_eq!(player.inventory.get_stack(0).item, &Item::GLASS_BOTTLE);
+        assert_eq!(player.get_custom_stat(CustomStatistic::TimeSinceRest), 0);
+        assert_eq!(player.get_custom_stat(CustomStatistic::PlayTime), 900);
+        assert_eq!(other.get_custom_stat(CustomStatistic::TimeSinceRest), 700);
+
+        let mut saved = NbtCompound::new();
+        player.write_custom_nbt(&mut saved);
+        let mut restored = Statistics::default();
+        restored.read_nbt(&saved);
+        assert_eq!(
+            restored.get(
+                super::StatisticCategory::Custom,
+                CustomStatistic::TimeSinceRest as i32,
+            ),
+            0
+        );
+        assert_eq!(
+            restored.get(
+                super::StatisticCategory::Custom,
+                CustomStatistic::PlayTime as i32,
+            ),
+            900
+        );
+        assert_eq!(
+            saved
+                .get_compound("Statistics")
+                .and_then(|stats| stats.get_int("8:4")),
+            Some(0)
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
