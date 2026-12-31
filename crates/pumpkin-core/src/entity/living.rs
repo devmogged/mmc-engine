@@ -371,7 +371,7 @@ pub fn install_equipment_drop_actor_policy(hook: EquipmentDropActorPolicy) -> bo
     EQUIPMENT_DROP_ACTOR_POLICY.set(hook).is_ok()
 }
 
-fn equipment_drop_actor_kind(
+const fn equipment_drop_actor_kind(
     client: Option<&crate::net::ClientPlatform>,
 ) -> EquipmentDropActorKind {
     use crate::net::ClientPlatform;
@@ -8318,9 +8318,13 @@ mod equipment_drop_actor_tests {
         );
         assert_eq!(draws.get(), 3);
         assert_eq!(
-            resolve_equipment_drop_decision(true, || None, || None, || None, || {
-                panic!("random draw without a chance rule")
-            }),
+            resolve_equipment_drop_decision(
+                true,
+                || None,
+                || None,
+                || None,
+                || { panic!("random draw without a chance rule") }
+            ),
             None
         );
     }
