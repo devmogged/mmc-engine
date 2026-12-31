@@ -12512,6 +12512,75 @@ impl World {
         }
     }
 
+    /// Remove the exact source of a stateless fall when its registered lazy content
+    /// entity has never been materialized. A missing lookup alone is not sufficient:
+    /// a malformed saved record or an unrelated live entity must remain intact.
+    pub(crate) fn replace_absent_lazy_falling_source(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        leftover: BlockStateId,
+    ) -> Option<BlockStateId> {
+        let _mutation = self.block_mutation();
+        if !self.is_in_build_limit(*position)
+            || !pumpkin_data::content::is_lazy_entity(expected)
+            || !expected.to_state().has_block_entity()
+        {
+            return None;
+        }
+        let expected_leftover = if expected.to_block().is_waterlogged(expected) {
+            Block::WATER.default_state.id
+        } else {
+            BlockStateId::AIR
+        };
+        if leftover != expected_leftover || expected == leftover {
+            return None;
+        }
+        let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
+        let previous = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            // Use the same pending -> live map -> section lock order as content
+            // entity CAS. Even a vacant map entry holds its shard until the cell
+            // is replaced, so a concurrent lazy creation cannot slip through.
+            let pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entities = self.block_entities.entry(chunk_pos);
+            if pending.contains_key(position)
+                || matches!(
+                    &entities,
+                    dashmap::mapref::entry::Entry::Occupied(entry)
+                        if entry.get().contains_key(position)
+                )
+            {
+                return None;
+            }
+            let previous = chunk.set_block_absolute_y_if(
+                relative.x as usize,
+                relative.y,
+                relative.z as usize,
+                leftover,
+                |current| {
+                    current == expected
+                        && ordinary_cell_write_allowed(current, leftover)
+                        && !self.level.chunk_eviction_in_progress(&chunk_pos)
+                        && !self.custom_block_entity_data.contains_key(position)
+                        && !self.native_block_entity_identities.contains_key(position)
+                },
+            )?;
+            self.bump_block_change_gen(position);
+            if !chunk.is_dirty() {
+                chunk.mark_dirty(true);
+            }
+            drop(entities);
+            drop(pending);
+            Some(previous)
+        })??;
+        // The old entity was absent at the atomic replacement. Do not look
+        // for or remove a new entity installed by a subsequent callback.
+        Some(self.on_block_state_set(position, previous, leftover, BlockFlags::NOTIFY_ALL, true))
+    }
+
     /// Keep the live identity stable while we change the physical half. Both ordinary and
     /// opted-in owners supersede their predecessor inside the exact same chunk-section CAS.
     /// Match the existing map-to-cell order used by restore; release the map before callbacks.
