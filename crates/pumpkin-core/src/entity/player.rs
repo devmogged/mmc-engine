@@ -465,7 +465,8 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener,
+    ClickType, InventoryPlayer, PlayerReturnClick, PlayerReturnCommitFence,
+    PlayerReturnCommitLease, ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener,
     SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
@@ -1318,6 +1319,98 @@ impl Drop for OrdinaryScreenOpening<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Release);
     }
+}
+
+/// Called with the observed screen already locked. A contended transition or
+/// current-pointer lock must refuse, never reverse the existing lock order.
+fn try_player_return_transition<'a, T: ?Sized>(
+    transition: &'a Mutex<()>,
+    active: &Mutex<Arc<Mutex<T>>>,
+    expected: &Arc<Mutex<T>>,
+    openings: &AtomicU32,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    let guard = transition.try_lock().ok()?;
+    let current = active.try_lock().ok()?;
+    if !Arc::ptr_eq(&current, expected) || openings.load(Ordering::Acquire) != 0 {
+        return None;
+    }
+    Some(guard)
+}
+
+struct NativePlayerReturnFence<'a> {
+    player: &'a Player,
+    view: &'a SharedScreenHandler,
+    world: &'a Arc<World>,
+    attempted: bool,
+}
+
+struct NativePlayerReturnLease<'a> {
+    _transition: std::sync::MutexGuard<'a, ()>,
+    _dimension: tokio::sync::MutexGuard<'a, CancellationToken>,
+    _respawn: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl PlayerReturnCommitLease for NativePlayerReturnLease<'_> {}
+
+impl PlayerReturnCommitFence for NativePlayerReturnFence<'_> {
+    fn try_enter(&mut self) -> Option<Box<dyn PlayerReturnCommitLease + '_>> {
+        if std::mem::replace(&mut self.attempted, true) {
+            return None;
+        }
+        let player = self.player;
+        let respawn = player.respawn_in_progress.try_lock().ok()?;
+        let dimension = player.dimension_transfer.try_lock().ok()?;
+        let transition = try_player_return_transition(
+            &player.menu_cursor_transition,
+            &player.current_screen_handler,
+            self.view,
+            &player.ordinary_screen_openings,
+        )?;
+        if !Arc::ptr_eq(&player.world(), self.world)
+            || player.as_java().is_none()
+            || player.is_connectionless_actor()
+            || player.is_spectator()
+            || player.is_creative()
+            || !player.living_entity.is_alive()
+            || player.get_entity().is_removed()
+        {
+            return None;
+        }
+        Some(Box::new(NativePlayerReturnLease {
+            _transition: transition,
+            _dimension: dimension,
+            _respawn: respawn,
+        }))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn exceptional_player_return_transition_is_exact_and_nonblocking() {
+    let transition = Mutex::new(());
+    let expected = Arc::new(Mutex::new(()));
+    let active = Mutex::new(expected.clone());
+    let openings = AtomicU32::new(0);
+    let enter = || try_player_return_transition(&transition, &active, &expected, &openings);
+    let guard = enter();
+    assert!(guard.is_some());
+    assert!(enter().is_none());
+    drop(guard);
+    // A frame-only check releases both native locks before publication.
+    assert!(enter().is_some());
+    assert!(transition.try_lock().is_ok());
+    let pointer = active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(enter().is_none());
+    drop(pointer);
+    openings.store(1, Ordering::Release);
+    assert!(enter().is_none());
+    openings.store(0, Ordering::Release);
+    *active
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(Mutex::new(()));
+    assert!(enter().is_none());
 }
 
 /// Only successful Java restoration of a different native screen needs
@@ -10240,9 +10333,11 @@ impl Player {
             if !Arc::ptr_eq(&current_handler_guard, current) {
                 return;
             }
-            let handler = current_handler_guard
+            let mut handler = current_handler_guard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Mark an opt-in ordinary view before its close packet is queued.
+            handler.begin_ordinary_close();
             let sync_id = handler.sync_id();
             let window_type = handler.window_type();
             let block = self
@@ -10454,6 +10549,7 @@ impl Player {
         {
             self.queue_recipe_inputs(&server, None);
         }
+        handler.begin_ordinary_close();
         handler.on_closed(self);
         // A failed owned-grid close may not drop its paid physical inputs
         // merely because the GUI is discarded. Move just the active
@@ -11265,6 +11361,7 @@ impl Player {
         let (
             observed_view,
             worn_before,
+            return_before,
             sync_id,
             can_use,
             is_slot_valid,
@@ -11315,10 +11412,29 @@ impl Player {
             );
 
             let window_type = screen_handler.window_type();
+            let return_before = if worn_before.is_none()
+                && i32::from(sync_id) == packet.sync_id.0
+                && can_use
+                && is_slot_valid
+                && packet.revision.0 == b.revision.load(Ordering::Relaxed) as i32
+            {
+                screen_handler
+                    .player_return_before(
+                        i32::from(packet.slot),
+                        i32::from(packet.button),
+                        &packet.mode,
+                        self.as_ref(),
+                        packet.revision.0,
+                    )
+                    .map(|before| (before, self.world()))
+            } else {
+                None
+            };
 
             (
                 screen_handler_arc.clone(),
                 worn_before,
+                return_before,
                 sync_id,
                 can_use,
                 is_slot_valid,
@@ -11629,6 +11745,7 @@ impl Player {
         if RECIPE_TAKEN_HOOK.get().is_some() {
             let _ = TAKEN_RECIPES.with(|taken| taken.replace(Some(Vec::new())));
         }
+        let mut return_result = PlayerReturnClick::Ordinary;
         let accepted = if let Some(before) = worn_before.as_ref() {
             screen_handler.on_worn_slot_click(
                 i32::from(slot),
@@ -11637,6 +11754,24 @@ impl Player {
                 self.as_ref(),
                 before,
             )
+        } else if let Some((before, world)) = return_before.as_ref()
+            && !not_in_sync
+        {
+            let mut fence = NativePlayerReturnFence {
+                player: self.as_ref(),
+                view: &screen_handler_arc,
+                world,
+                attempted: false,
+            };
+            return_result = screen_handler.on_player_return_slot_click(
+                i32::from(slot),
+                i32::from(packet.button),
+                packet.mode.clone(),
+                self.as_ref(),
+                before,
+                &mut fence,
+            );
+            return_result != PlayerReturnClick::Refused
         } else {
             screen_handler.on_slot_click(
                 i32::from(slot),
@@ -11647,6 +11782,22 @@ impl Player {
             true
         };
         let taken = TAKEN_RECIPES.with(std::cell::RefCell::take);
+        if return_result != PlayerReturnClick::Ordinary
+            && (!screen_handler.player_return_unretired()
+                || try_player_return_transition(
+                    &self.menu_cursor_transition,
+                    &self.current_screen_handler,
+                    &screen_handler_arc,
+                    &self.ordinary_screen_openings,
+                )
+                .is_none())
+        {
+            // A preexisting ordinary opening can still replace this handler.
+            // Never publish a new result or refusal to an unverified window.
+            // The short transition check is dropped before any frame callback.
+            screen_handler.enable_sync();
+            return;
+        }
         if !accepted {
             // Refused paid gestures never acknowledge the client's proposed
             // hashes or publish speculative result/inventory notifications.
