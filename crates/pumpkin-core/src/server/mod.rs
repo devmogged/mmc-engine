@@ -2671,8 +2671,7 @@ impl Server {
     pub(crate) fn completed_frozen_game_time(&self) -> Option<i64> {
         self.tick_boundary.snapshot(|| {
             let manager = &self.tick_rate_manager;
-            let frozen_idle =
-                || manager.is_frozen() && !manager.is_stepping_forward() && !manager.is_sprinting();
+            let frozen_idle = || manager.is_frozen_idle();
             if !frozen_idle() {
                 return None;
             }
@@ -2696,8 +2695,7 @@ impl Server {
     ) -> Option<CompletedActiveItemUse> {
         self.tick_boundary.snapshot(|| {
             let manager = &self.tick_rate_manager;
-            let frozen_idle =
-                || manager.is_frozen() && !manager.is_stepping_forward() && !manager.is_sprinting();
+            let frozen_idle = || manager.is_frozen_idle();
             let same_player = || {
                 !player.get_entity().is_removed()
                     && player.living_entity.is_alive()
