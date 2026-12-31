@@ -353,6 +353,54 @@ pub fn install_equipment_drop_policy(hook: EquipmentDropPolicy) -> bool {
     EQUIPMENT_DROP_POLICY.set(hook).is_ok()
 }
 
+/// The actual lethal actor's native player class, not historical kill credit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquipmentDropActorKind {
+    NonPlayer,
+    ClientBackedPlayer,
+    SimulatedPlayer,
+}
+
+type EquipmentDropActorPolicy = fn(&ItemStack, EquipmentDropActorKind, u32) -> Option<f32>;
+static EQUIPMENT_DROP_ACTOR_POLICY: std::sync::OnceLock<EquipmentDropActorPolicy> =
+    std::sync::OnceLock::new();
+
+/// A pure owned-equipment chance rule with the actual lethal actor class.
+/// The original equipment override and legacy chance rule remain available.
+pub fn install_equipment_drop_actor_policy(hook: EquipmentDropActorPolicy) -> bool {
+    EQUIPMENT_DROP_ACTOR_POLICY.set(hook).is_ok()
+}
+
+const fn equipment_drop_actor_kind(
+    client: Option<&crate::net::ClientPlatform>,
+) -> EquipmentDropActorKind {
+    use crate::net::ClientPlatform;
+    match client {
+        None => EquipmentDropActorKind::NonPlayer,
+        Some(ClientPlatform::Java(_) | ClientPlatform::Bedrock(_)) => {
+            EquipmentDropActorKind::ClientBackedPlayer
+        }
+        Some(ClientPlatform::SimulatedPlayer(_)) => EquipmentDropActorKind::SimulatedPlayer,
+    }
+}
+
+fn resolve_equipment_drop_decision(
+    content_item: bool,
+    override_drop: impl FnOnce() -> Option<bool>,
+    actor_chance: impl FnOnce() -> Option<f32>,
+    legacy_chance: impl FnOnce() -> Option<f32>,
+    random: impl FnOnce() -> f32,
+) -> Option<bool> {
+    override_drop().or_else(|| {
+        if !content_item {
+            return None;
+        }
+        actor_chance()
+            .or_else(legacy_chance)
+            .map(|chance| random() < chance.clamp(0.0, 1.0))
+    })
+}
+
 /// Observe the native death animation counter before entity removal.
 pub fn install_death_tick_hook(hook: DeathTickHook) -> bool {
     DEATH_TICK_HOOK.set(hook).is_ok()
@@ -4377,6 +4425,11 @@ impl LivingEntity {
                 self.drop_equipment(
                     cause.and_then(EntityBase::get_player).is_some(),
                     killer.is_some_and(|base| base.get_player().is_some()),
+                    equipment_drop_actor_kind(
+                        killer
+                            .and_then(EntityBase::get_player)
+                            .map(|player| player.client.as_ref()),
+                    ),
                     looting_level,
                     crate::world::loot::looting_bonus(&params),
                     &mut drop_stack,
@@ -4447,6 +4500,7 @@ impl LivingEntity {
         &self,
         caused_by_player: bool,
         player_kill: bool,
+        actor_kind: EquipmentDropActorKind,
         looting_level: u32,
         native_looting: u32,
         mut drop_stack: impl FnMut(ItemStack),
@@ -4483,24 +4537,23 @@ impl LivingEntity {
             else {
                 continue;
             };
-            let decision = EQUIPMENT_DROP_HOOK
-                .get()
-                .and_then(|hook| {
-                    hook(
-                        stack,
-                        slot,
-                        caused_by_player,
-                        looting_level,
-                        &mut rand::random,
-                    )
-                })
-                .or_else(|| {
-                    if stack.item.id < pumpkin_data::item::Item::VANILLA_COUNT {
-                        return None;
-                    }
-                    EQUIPMENT_DROP_POLICY.get()?(stack, player_kill, total_looting)
-                        .map(|chance| rand::random::<f32>() < chance.clamp(0.0, 1.0))
-                });
+            let decision = resolve_equipment_drop_decision(
+                stack.item.id >= pumpkin_data::item::Item::VANILLA_COUNT,
+                || {
+                    EQUIPMENT_DROP_HOOK.get().and_then(|hook| {
+                        hook(
+                            stack,
+                            slot,
+                            caused_by_player,
+                            looting_level,
+                            &mut rand::random,
+                        )
+                    })
+                },
+                || EQUIPMENT_DROP_ACTOR_POLICY.get()?(stack, actor_kind, total_looting),
+                || EQUIPMENT_DROP_POLICY.get()?(stack, player_kill, total_looting),
+                rand::random::<f32>,
+            );
             let preserved = if let Some(drop) = decision {
                 if !drop {
                     continue;
@@ -8181,5 +8234,98 @@ mod fall_distance_tests {
                 accumulated.to_bits()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod equipment_drop_actor_tests {
+    use super::*;
+    use crate::net::ClientPlatform;
+    use std::cell::Cell;
+
+    #[test]
+    fn absent_and_native_simulated_clients_are_distinct_actor_kinds() {
+        assert_eq!(
+            equipment_drop_actor_kind(None),
+            EquipmentDropActorKind::NonPlayer
+        );
+        for persistent in [false, true] {
+            let client = ClientPlatform::simulated_player(persistent);
+            assert_eq!(
+                equipment_drop_actor_kind(Some(&client)),
+                EquipmentDropActorKind::SimulatedPlayer
+            );
+        }
+    }
+
+    #[test]
+    fn existing_override_and_vanilla_items_do_not_consult_new_chance() {
+        for decision in [false, true] {
+            assert_eq!(
+                resolve_equipment_drop_decision(
+                    true,
+                    || Some(decision),
+                    || panic!("actor chance after explicit override"),
+                    || panic!("legacy chance after explicit override"),
+                    || panic!("random draw after explicit override"),
+                ),
+                Some(decision)
+            );
+        }
+        assert_eq!(
+            resolve_equipment_drop_decision(
+                false,
+                || None,
+                || panic!("actor chance on vanilla item"),
+                || panic!("legacy chance on vanilla item"),
+                || panic!("random draw on vanilla item"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn actor_chance_precedes_legacy_and_fallback_draws_once() {
+        let draws = Cell::new(0);
+        for (chance, expected) in [(0.0, false), (1.0, true)] {
+            assert_eq!(
+                resolve_equipment_drop_decision(
+                    true,
+                    || None,
+                    || Some(chance),
+                    || panic!("legacy chance after actor decision"),
+                    || {
+                        draws.set(draws.get() + 1);
+                        0.5
+                    },
+                ),
+                Some(expected)
+            );
+        }
+        assert_eq!(draws.get(), 2);
+        assert_eq!(
+            resolve_equipment_drop_decision(
+                true,
+                || None,
+                || None,
+                || Some(0.75),
+                || {
+                    draws.set(draws.get() + 1);
+                    0.5
+                },
+            ),
+            Some(true)
+        );
+        assert_eq!(draws.get(), 3);
+        assert_eq!(
+            resolve_equipment_drop_decision(
+                true,
+                || None,
+                || None,
+                || None,
+                || { panic!("random draw without a chance rule") }
+            ),
+            None
+        );
     }
 }
