@@ -66,12 +66,7 @@ fn world(path: &Path) -> Result<Arc<World>, Box<dyn std::error::Error>> {
         ..LevelConfig::default()
     };
     let world = World::load(
-        Level::from_root_folder(
-            &config,
-            path.to_path_buf(),
-            0,
-            dimension.clone(),
-        )?,
+        Level::from_root_folder(&config, path.to_path_buf(), 0, dimension.clone())?,
         Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
         dimension,
         default_registry(),
@@ -196,36 +191,7 @@ async fn saved_due_tick(lazy: BlockStateId) -> Result<(), Box<dyn std::error::Er
     drop(warm);
 
     let cold = world(folder.path())?;
-    // Inspect the durable image before any cold activation ticket. This
-    // distinguishes missing or corrupt persisted state from scheduler loading.
-    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
-    let stored = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        cold.level.fetch_saved_chunk(chunk_pos),
-    )
-    .await
-    .map_err(|_| "timed out reading persisted falling chunk")??
-    .ok_or("missing persisted falling chunk before activation")?;
-    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
-    assert_eq!(stored.status, pumpkin_data::chunk::ChunkStatus::Full);
-    let relative = pos.chunk_relative_position();
-    assert_eq!(
-        stored.section.get_block_absolute_y(
-            relative.x as usize,
-            relative.y,
-            relative.z as usize,
-        ),
-        Some(lazy)
-    );
-    assert_absent_wrapper(&cold, &stored, &pos);
-    let saved_ticks = stored.block_ticks.to_vec();
-    let [saved_tick] = saved_ticks.as_slice() else {
-        return Err("expected exactly one saved native falling tick".into());
-    };
-    assert_eq!(saved_tick.position, pos);
-    assert_eq!(saved_tick.value.id, lazy.to_block().id);
-    assert_eq!(saved_tick.delay, 1);
-    drop(stored);
+    assert_saved_due_tick_preimage(&cold, pos, lazy).await?;
 
     // Exercise the same real scheduler load (tickets also start it lazily).
     cold.level.ensure_chunk_system_started();
@@ -266,6 +232,43 @@ async fn saved_due_tick(lazy: BlockStateId) -> Result<(), Box<dyn std::error::Er
     drop(cold_ticket);
     cold.level.shutdown().await;
 
+    Ok(())
+}
+
+async fn assert_saved_due_tick_preimage(
+    cold: &World,
+    pos: BlockPos,
+    lazy: BlockStateId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let chunk_pos = pos.chunk_position();
+    // Inspect the durable image before any cold activation ticket. This
+    // distinguishes missing or corrupt persisted state from scheduler loading.
+    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
+    let stored = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        cold.level.fetch_saved_chunk(chunk_pos),
+    )
+    .await
+    .map_err(|_| "timed out reading persisted falling chunk")??
+    .ok_or("missing persisted falling chunk before activation")?;
+    assert!(!cold.level.is_chunk_loaded(&chunk_pos));
+    assert_eq!(stored.status, pumpkin_data::chunk::ChunkStatus::Full);
+    let relative = pos.chunk_relative_position();
+    assert_eq!(
+        stored
+            .section
+            .get_block_absolute_y(relative.x as usize, relative.y, relative.z as usize,),
+        Some(lazy)
+    );
+    assert_absent_wrapper(cold, &stored, &pos);
+    let saved_ticks = stored.block_ticks.to_vec();
+    let [saved_tick] = saved_ticks.as_slice() else {
+        return Err("expected exactly one saved native falling tick".into());
+    };
+    assert_eq!(saved_tick.position, pos);
+    assert_eq!(saved_tick.value.id, lazy.to_block().id);
+    assert_eq!(saved_tick.delay, 1);
+    drop(stored);
     Ok(())
 }
 
