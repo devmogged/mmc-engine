@@ -465,8 +465,9 @@ use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
-    ClickType, InventoryPlayer, PlayerReturnClick, PlayerReturnCommitFence, PlayerReturnCommitLease,
-    ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener, SharedScreenHandler,
+    ClickType, InventoryPlayer, PlayerReturnClick, PlayerReturnCommitFence,
+    PlayerReturnCommitLease, ScreenHandler, ScreenHandlerFactory, ScreenHandlerListener,
+    SharedScreenHandler,
 };
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_nbt::compound::NbtCompound;
